@@ -17,7 +17,7 @@ import type {
 } from '../../contracts/domain-models'
 
 import { metersBetween } from './position-distance'
-import { JAMMER_CALC_DEFAULTS, isJammerPlatformType, JAMMER_RANGE_METERS } from './jammer-settings'
+import { JAMMER_CALC_DEFAULTS, isJammerPlatformType, JAMMER_MAX_POWER_DBW, JAMMER_MAX_POWER_WATTS, JAMMER_RANGE_METERS } from './jammer-settings'
 import { CHANNEL_ENCODING_OPTIONS, directionalDataRateBounds, JAMMING_RANGE_KM, LASER_LINK_MODULATION, RAIN_RATE_MAX, RAIN_TIER_RATES, SEA_STATE_MAX, TRAFFIC_DISTANCE_FIELDS, TRAFFIC_DISTANCE_KEYS } from './link-calc-defaults'
 import { hotLinkChainError } from './hot-links'
 import { PLATFORM_POSITION_RULES, SATELLITE_GEO_POSITION } from './platform-position-rules'
@@ -939,6 +939,8 @@ function inspectJammer(value: unknown, index: number, platformIds: ReadonlySet<s
   if (typeof value.type !== 'string' || !(JAMMER_TYPES as readonly string[]).includes(value.type)) addError(errors, 'JAMMER_TYPE_INVALID', '干扰设备类型不正确。', `${path}.type`)
   if (mode === 'write' ? !isPositiveFiniteNumber(value.defaultPower) : !isFiniteNumber(value.defaultPower, 0)) {
     addError(errors, 'JAMMER_POWER_INVALID', mode === 'write' ? '干扰功率必须大于 0 W。' : '干扰功率不能小于 0 W。', `${path}.defaultPower`)
+  } else if (mode === 'write' && (value.defaultPower as number) > JAMMER_MAX_POWER_WATTS) {
+    addError(errors, 'JAMMER_POWER_INVALID', `干扰功率不能超过 ${JAMMER_MAX_POWER_WATTS} W（${JAMMER_MAX_POWER_DBW} dBW）。`, `${path}.defaultPower`)
   }
   if (!isPositiveFiniteNumber(value.frequency)) addError(errors, 'JAMMER_FREQUENCY_INVALID', '干扰频率必须大于 0 MHz。', `${path}.frequency`)
   if (!isPositiveFiniteNumber(value.bandwidth)) addError(errors, 'JAMMER_BANDWIDTH_INVALID', '干扰带宽必须大于 0 MHz。', `${path}.bandwidth`)

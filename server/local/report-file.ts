@@ -77,6 +77,11 @@ export async function readLocalReport(eventPath: string | undefined, positionPat
   // 两份文件分别读取后再次比对，拒绝读到正在替换的文件；不修改源文件或回放游标。
   const latest = await Promise.all([readLocalFileDigest(eventPath), readLocalFileDigest(positionPath)])
   if (latest[0]!.source.sha256 !== log.source.sha256 || latest[1]!.source.sha256 !== replay.sha256) throw new Error('来源文件已变化，请重新加载。')
+  return buildLocalReport(log, replay)
+}
+
+export function buildLocalReport(log: Awaited<ReturnType<typeof readAfsimLogFile>>, replay: Awaited<ReturnType<typeof readLocalReplay>>): Report {
+  if (!log.valid || !log.summary.timeRange || log.source.sha256 !== replay.initial.sha256) throw new Error('事件文件快照不一致或无有效事件。')
   const tracks = new Map(replay.tracks.map(track => [track.platformId, track.positions]))
   const evidence: LocalReportEvidence = {
     eventFile: { fileName: log.source.fileName, sha256: log.source.sha256 },

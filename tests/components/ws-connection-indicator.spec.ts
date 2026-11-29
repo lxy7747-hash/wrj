@@ -3,6 +3,7 @@ import ElementPlus, { ElMessage } from 'element-plus'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import WsConnectionIndicator from '../../src/components/situation/WsConnectionIndicator.vue'
+import * as download from '../../src/features/shared/download'
 import { useTelemetryStore } from '../../src/stores/telemetry'
 
 class FakeWebSocket {
@@ -200,6 +201,58 @@ describe('WebSocket 连接状态指示与断连恢复面板', () => {
     } finally {
       wrapper.unmount()
       telemetry.disconnectAndReset()
+      vi.useRealTimers()
+    }
+  })
+
+  it('定时记录接收和显示时刻，运行结束后导出且换次运行不混入旧记录', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(new Date('2026-11-28T07:15:02.000Z'))
+    const pinia = createPinia()
+    const telemetry = useTelemetryStore(pinia)
+    telemetry.connectionState = 'SUBSCRIBED'
+    const saveBlob = vi.spyOn(download, 'saveBlob').mockImplementation(() => undefined)
+    const positionTimes = {
+      receivedPositionTimesS: [10, 20], receivedPositionCount: 2, receivedPositionSource: 'REST' as const,
+      wsPositionTimesS: [10, 15], engineTickTimeS: 20, displayedLinkTimeS: 10,
+      displayedPositionTimeS: 10, displayedProgressTimeS: 10,
+    }
+    const readDiagnostics = vi.fn(() => positionTimes)
+    const wrapper = mount(WsConnectionIndicator, {
+      props: { simulationActive: true, diagnosticRunId: 'RUN-1', readDiagnostics },
+      global: { plugins: [pinia, ElementPlus], stubs: { teleport: true } },
+    })
+    const downloadLog = async (runId: string) => {
+      await wrapper.get('[data-testid="ws-download-diagnostics"]').trigger('click')
+      const [blob, fileName] = saveBlob.mock.lastCall!
+      expect(fileName).toBe(`situation-diagnostics-${runId}.jsonl`)
+      const text = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result))
+        reader.onerror = () => reject(reader.error)
+        reader.readAsText(blob)
+      })
+      return text.trim().split('\n').map(line => JSON.parse(line))
+    }
+    try {
+      telemetry.topicSequences['link.metric'] = 26
+      telemetry.topicSequences['position.update'] = 8
+      await vi.advanceTimersByTimeAsync(1000)
+      await wrapper.setProps({ simulationActive: false } as never)
+      await vi.advanceTimersByTimeAsync(2000)
+
+      const rows = await downloadLog('RUN-1')
+      expect(rows).toHaveLength(3)
+      expect(rows[1]).toMatchObject({
+        time: '2026-11-28T07:15:03.000Z', runId: 'RUN-1', wsState: 'SUBSCRIBED',
+        linkMetricSequence: 26, positionUpdateSequence: 8, simulationActive: true, ...positionTimes,
+      })
+      expect(rows.at(-1)).toMatchObject({ simulationActive: false })
+
+      await wrapper.setProps({ simulationActive: true, diagnosticRunId: 'RUN-2' } as never)
+      expect(await downloadLog('RUN-2')).toMatchObject([{ runId: 'RUN-2' }])
+    } finally {
+      wrapper.unmount()
       vi.useRealTimers()
     }
   })

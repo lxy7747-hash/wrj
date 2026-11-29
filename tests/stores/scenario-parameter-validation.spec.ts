@@ -339,10 +339,19 @@ describe('V1.2 干扰功率（W）、带宽及瞄准频率', () => {
     expect(config).toEqual(before)
   })
 
-  it.each([0.0001, 1, 200, 500, 1000, 10_000])('任意正瓦特功率 %s W 可直接写入', powerW => {
+  it.each([0.0001, 1, 200, 500, 1000])('合法范围（≤ 1000 W / 30 dBW）干扰功率 %s W 可直接写入', powerW => {
     const config = createTemplateScenario().config
     config.jammers[0]!.defaultPower = powerW
     expect(inspectScenarioConfig(config, 'write').result.errors).toEqual([])
+  })
+
+  it.each([1000.01, 1001, 10_000])('超过 30 dBW（1000 W）的干扰功率 %s W 写入被拒绝', powerW => {
+    const config = createTemplateScenario().config
+    config.jammers[0]!.defaultPower = powerW
+    expect(inspectScenarioConfig(config, 'write').result.errors).toEqual([
+      expect.objectContaining({ code: 'JAMMER_POWER_INVALID', fieldPath: 'jammers[0].defaultPower',
+        message: '干扰功率不能超过 1000 W（30 dBW）。' }),
+    ])
   })
 
   it('档位容差为 1e-6 dB，拒绝非有限或非数值输入', () => {
@@ -350,11 +359,16 @@ describe('V1.2 干扰功率（W）、带宽及瞄准频率', () => {
     for (const value of [-10 - 2e-6, 5 + 2e-6, 30 + 2e-6, NaN, Infinity, '5', null]) expect(isControlledPowerDbm(value)).toBe(false)
   })
 
-  it('场景支持大功率 W 值和自定义正数带宽，读写均可通过', () => {
+  it('场景支持最大 30 dBW（1000 W）和自定义正数带宽，超限历史值仅可读不可写', () => {
     const config = createTemplateScenario().config
-    Object.assign(config.jammers[0]!, { defaultPower: 10_000, bandwidth: 50 })
+    Object.assign(config.jammers[0]!, { defaultPower: 1000, bandwidth: 50 })
     expect(inspectScenarioConfig(config, 'read').result.errors).toEqual([])
     expect(inspectScenarioConfig(config, 'write').result.errors).toEqual([])
+    config.jammers[0]!.defaultPower = 10_000
+    expect(inspectScenarioConfig(config, 'read').result.errors).toEqual([])
+    expect(inspectScenarioConfig(config, 'write').result.errors).toEqual([
+      expect.objectContaining({ code: 'JAMMER_POWER_INVALID', fieldPath: 'jammers[0].defaultPower' }),
+    ])
   })
 
   it.each([

@@ -34,6 +34,8 @@ export interface MissionProcess {
   readConsoleLog?(): Promise<{ text: string; bytes: number; truncated: boolean }>
   /** 将后端启动诊断同时写入终端和本次运行目录。 */
   reportStartupDiagnostic?(line: string): void
+  /** 记录本次运行的收尾阶段耗时，保留原操作结果。 */
+  measureFinalization?<T>(stage: '时序留存' | '结果生成' | '引擎帧归档', work: () => Promise<T>): Promise<T>
   /** 已启用的墙钟运行超时（毫秒）；未启用时缺省。 */
   timeoutMs?: number
   /** 由具备运行中控制接口的引擎实现；缺失时调用方必须拒绝命令，不能只改投影状态。 */

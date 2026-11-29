@@ -8,7 +8,7 @@ import {
 } from '../../src/contracts/domain-models.js'
 import type { AfsimEventLog } from '../../src/features/data-exchange/afsim-event-log.js'
 import { inspectCsvText, parseCsvLine } from '../../src/features/data-exchange/csv-contract.js'
-import { readLocalFileSnapshot } from './afsim-log-reader.js'
+import { readLocalFileSnapshot, readStableUtf8Lines } from './afsim-log-reader.js'
 import { renameWithRetry } from './file-publication.js'
 
 export const TIME_SERIES_CONTRACTS: readonly ContractDescriptor[] = [
@@ -23,6 +23,7 @@ export interface TimeSeriesContext {
 }
 
 const checksum = (text: string) => createHash('sha256').update(text).digest('hex')
+const taskIdPattern = /^TASK-[A-Za-z0-9][A-Za-z0-9._-]*$/u
 const csvCell = (text: string) => {
   if (/[\r\n]/.test(text)) throw new Error('规范 CSV 单元格不接受未编码的换行。')
   return /[",]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text
@@ -59,11 +60,40 @@ function validateDataset(contract: ContractDescriptor, text: string, taskId: str
   return result.rowCount
 }
 
+/** 复用已核验清单的连续事件文件；存在独立质量输入时仍执行原有完整校验。 */
+export async function verifyReusableContinuousTimeSeries(
+  outputDirectory: string, archivedEvents: { path: string; taskId: string; sha256: string }, expectedRows: number,
+): Promise<void> {
+  if (!taskIdPattern.test(archivedEvents.taskId) || expectedRows <= 0) throw new Error('连续时序归档的任务标识或行数无效。')
+  for (const { name } of TIME_SERIES_CONTRACTS) {
+    if (name === 'events.csv') continue
+    try { await lstat(join(outputDirectory, name)) }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+      throw error
+    }
+    throw new Error(`${name} 存在，需按原有流程独立核验。`)
+  }
+  let rows = 0
+  const prefix = `${archivedEvents.taskId},1.1,`
+  const csv = await readStableUtf8Lines(archivedEvents.path, (line, lineNumber) => {
+    if (lineNumber === 1) {
+      if (line !== EVENTS_CSV_HEADER) throw new Error('连续时序 events.csv 表头不符合规范。')
+      return
+    }
+    if (!line.startsWith(prefix)) throw new Error('连续时序 events.csv 含其他任务或版本的数据。')
+    rows += 1
+  }, { maxLines: expectedRows + 1 })
+  if (csv.waitingForLine || rows !== expectedRows || csv.source.sha256 !== archivedEvents.sha256) {
+    throw new Error('连续时序 events.csv 实际行数、尾行或摘要与完整来源不一致。')
+  }
+}
+
 /** 在任务独占输出目录原子发布规范 CSV；缺少质量数据时只留明确的待引擎项，不造空表。 */
 export async function writeTimeSeries(
   outputDirectory: string, context: TimeSeriesContext, log: AfsimEventLog, sourceSha256: string, names?: Map<string, string>,
 ): Promise<string> {
-  if (!/^TASK-[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(context.taskId)
+  if (!taskIdPattern.test(context.taskId)
     || !/^RUN-[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(context.runId)
     || !/^[a-f0-9]{64}$/.test(sourceSha256) || !log.valid) throw new Error('时序任务标识或来源无效。')
   const root = resolve(outputDirectory)

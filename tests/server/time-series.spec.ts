@@ -8,7 +8,8 @@ const { mkdtemp, readFile, writeFile, readdir, rm, mkdir } = await import('node:
 const { tmpdir } = await import('node:' + 'os')
 const { join } = await import('node:' + 'path')
 const { createHash } = await import('node:' + 'crypto')
-const { writeTimeSeries, TIME_SERIES_CONTRACTS: timeSeriesContracts } = await import('../../server/local/' + 'time-series.js')
+const { writeTimeSeries, verifyReusableContinuousTimeSeries, TIME_SERIES_CONTRACTS: timeSeriesContracts } = await import('../../server/local/' + 'time-series.js')
+const { ContinuousTimeSeriesWriter } = await import('../../server/local/' + 'continuous-time-series.js')
 const TIME_SERIES_CONTRACTS: readonly ContractDescriptor[] = timeSeriesContracts
 const directories: string[] = []
 const context = { taskId: 'TASK-EVENTS', runId: 'RUN-EVENTS' }
@@ -18,6 +19,39 @@ async function directory() { const path = await mkdtemp(join(tmpdir(), 'wrj-time
 afterEach(async () => { for (const path of directories.splice(0)) await rm(path, { recursive: true, force: true }) })
 
 describe('任务规范时序 CSV 实际文件留存', () => {
+  it('核验已有连续留存而不重复写入，独立质量来源仍走原有流程', async () => {
+    const root = await directory(), raw = join(root, 'raw')
+    await mkdir(raw)
+    const writer = await ContinuousTimeSeriesWriter.create(root, context, raw)
+    try {
+      await writeFile(join(raw, 'scenario_events.csv'), REPORT_EVENT_CSV)
+      const archived = await writer.close('COMPLETED')
+      const manifest = JSON.parse(await readFile(join(archived, 'manifest.json'), 'utf8'))
+      const { sha256, rowCount } = manifest.files[0]
+      const events = { path: join(archived, 'events.csv'), taskId: context.taskId, sha256 }
+      await expect(verifyReusableContinuousTimeSeries(raw, events, rowCount)).resolves.toBeUndefined()
+      expect(await readdir(raw)).toEqual(['scenario_events.csv'])
+      await writeFile(join(raw, 'link_quality.csv'), 'bad')
+      await expect(verifyReusableContinuousTimeSeries(raw, events, rowCount)).rejects.toThrow('link_quality.csv')
+    } finally { await writer.close('INCOMPLETE').catch(() => undefined) }
+  })
+
+  it('核验拒绝错误任务、版本、摘要及未换行尾部', async () => {
+    const root = await directory(), published = await writeTimeSeries(root, context, log, sourceSha)
+    const path = join(published, 'events.csv'), source: string = await readFile(path, 'utf8')
+    const count = log.events.length, sha256 = createHash('sha256').update(source).digest('hex')
+    await expect(verifyReusableContinuousTimeSeries(root, { path, taskId: context.taskId, sha256: '0'.repeat(64) }, count)).rejects.toThrow('摘要')
+    for (const [text, issue] of [
+      [source.replace(context.taskId, 'TASK-OTHER'), '其他任务'],
+      [source.replace(`${context.taskId},1.1,`, `${context.taskId},1.0,`), '版本'],
+      [source.trimEnd(), '尾行'],
+    ] as const) {
+      await writeFile(path, text)
+      const digest = createHash('sha256').update(text).digest('hex')
+      await expect(verifyReusableContinuousTimeSeries(root, { path, taskId: context.taskId, sha256: digest }, count)).rejects.toThrow(issue)
+    }
+  })
+
   it('从真实事件结构生成 UTF-8 CSV，保留任务与原始字段，缺少引擎质量不造空表', async () => {
     const root = await directory()
     const first = await writeTimeSeries(root, context, log, sourceSha)

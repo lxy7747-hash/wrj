@@ -2,15 +2,64 @@
 import { ElMessage } from 'element-plus'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { WsConnectionState, WsTopic } from '../../contracts/domain-models'
+import { saveBlob } from '../../features/shared/download'
 import { formatSimulationTime } from '../../features/situation/situation-model'
 import { useTelemetryStore } from '../../stores/telemetry'
+
+interface SituationDiagnosticTimes {
+  receivedPositionTimesS: number[]
+  receivedPositionCount: number | null
+  receivedPositionSource: 'WS' | 'REST' | null
+  wsPositionTimesS: number[]
+  engineTickTimeS: number | null
+  displayedLinkTimeS: number | null
+  displayedPositionTimeS: number | null
+  displayedProgressTimeS: number | null
+}
 
 const props = withDefaults(defineProps<{
   /** 当前是否存在运行中或暂停中的仿真，用于区分「待连接」与「运行中断开」。 */
   simulationActive?: boolean
+  diagnosticRunId?: string
+  readDiagnostics?: () => SituationDiagnosticTimes
 }>(), { simulationActive: false })
 
 const telemetry = useTelemetryStore()
+const diagnosticLines = ref<string[]>([])
+let recordedRunId: string | undefined
+const DIAGNOSTIC_LIMIT = 600
+
+watch([() => props.diagnosticRunId, () => props.simulationActive], ([runId, active], _, onCleanup) => {
+  const read = props.readDiagnostics
+  if (!runId || !read) return
+  if (recordedRunId !== runId) {
+    recordedRunId = runId
+    diagnosticLines.value = []
+  }
+  const sample = (): void => {
+    diagnosticLines.value.push(JSON.stringify({
+      time: new Date().toISOString(),
+      runId,
+      simulationActive: active,
+      wsState: telemetry.connectionState,
+      wsEpoch: telemetry.requestEpoch,
+      linkMetricSequence: telemetry.topicSequences['link.metric'],
+      positionUpdateSequence: telemetry.topicSequences['position.update'],
+      ...read(),
+    }))
+    if (diagnosticLines.value.length > DIAGNOSTIC_LIMIT) diagnosticLines.value.shift()
+  }
+  sample()
+  if (!active) return
+  const timer = setInterval(sample, 1000)
+  onCleanup(() => clearInterval(timer))
+}, { immediate: true, flush: 'post' })
+
+function downloadDiagnostics(): void {
+  if (!diagnosticLines.value.length || !recordedRunId) return
+  saveBlob(new Blob([diagnosticLines.value.join('\n') + '\n'], { type: 'text/plain;charset=utf-8' }),
+    `situation-diagnostics-${recordedRunId}.jsonl`)
+}
 
 const CORE_TOPICS: Array<{ id: WsTopic; label: string }> = [
   { id: 'simulation.frame', label: '仿真帧' },
@@ -243,6 +292,9 @@ function stateBadgeLabel(state: WsConnectionState): string {
           </ul>
           <p v-else class="ws-panel__empty">暂无连接变更记录。</p>
         </section>
+        <el-button v-if="diagnosticLines.length" size="small" data-testid="ws-download-diagnostics" @click="downloadDiagnostics">
+          下载态势诊断日志
+        </el-button>
       </div>
     </el-popover>
 

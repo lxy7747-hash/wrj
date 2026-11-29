@@ -976,6 +976,13 @@ describe('态势主界面', () => {
     await flushPromises()
     expect(mapControllerMock.latestOptions!.initialNodes![0]).toMatchObject(node(10))
     expect(quality.engineFrame?.simulationTime).toBe(10)
+    const indicator = wrapper.getComponent({ name: 'WsConnectionIndicator' })
+    expect(indicator.props('diagnosticRunId')).toBe(run.runId)
+    expect(indicator.props('readDiagnostics')()).toMatchObject({
+      receivedPositionTimesS: [20], wsPositionTimesS: [20],
+      receivedPositionCount: 2, receivedPositionSource: 'WS',
+      displayedLinkTimeS: 10, displayedPositionTimeS: 10, displayedProgressTimeS: 10,
+    })
     quality.acceptEngineFrame(quality.epoch, { ...base, frameId: 20, simulationTime: 20 })
     await flushPromises()
     expect(mapControllerMock.latestOptions!.initialNodes![0]).toMatchObject(node(20))

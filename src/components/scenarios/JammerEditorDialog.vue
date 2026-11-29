@@ -2,7 +2,7 @@
 import { computed, ref, toRaw, watch } from 'vue'
 import type { Jammer, JammerUiExtension, Link, Platform, ValidationIssue } from '../../contracts/domain-models'
 import { fieldValidationMessage } from '../../features/scenarios/validation-fields'
-import { BARRAGE_BANDWIDTH_OPTIONS_MHZ, JAMMER_CALC_DEFAULTS, computeJammerEirpDbw, computeJammerEirpDbwFromWatts, dbmInputToWatts, formatJammerPowerValue, readJammerBands, readJammerParameters, type ResolvedJammerBandParam, isJammerPlatformType, METERS_PER_KILOMETER, readJammerReleaseRange, SPOT_BANDWIDTH_MHZ, JAMMER_DEFAULTS, wattsToDisplayDbm } from '../../features/scenarios/jammer-settings'
+import { BARRAGE_BANDWIDTH_OPTIONS_MHZ, JAMMER_CALC_DEFAULTS, JAMMER_MAX_POWER_DBW, JAMMER_MAX_POWER_WATTS, computeJammerEirpDbwFromDbw, computeJammerEirpDbwFromWatts, dbwInputToWatts, formatJammerPowerValue, readJammerBands, readJammerParameters, type ResolvedJammerBandParam, isJammerPlatformType, METERS_PER_KILOMETER, readJammerReleaseRange, SPOT_BANDWIDTH_MHZ, JAMMER_DEFAULTS, wattsToDisplayDbw } from '../../features/scenarios/jammer-settings'
 import { jammerPowerUnit, setJammerPowerUnit } from '../../features/scenarios/jammer-power-unit'
 import { scenarioPlatformLabel } from '../../features/scenarios/scenario-basic'
 
@@ -81,47 +81,52 @@ const detectionMinimumRangeKm = computed<number | undefined>({
 })
 const eirpManualOverride = ref(false)
 const powerTouched = ref(false)
-const powerDbmDraft = ref<number | undefined>(undefined)
-function syncPowerDbmDraftFromWatts(): void {
-  powerDbmDraft.value = editor.value ? wattsToDisplayDbm(editor.value.defaultPower) : undefined
+const powerDbwDraft = ref<number | undefined>(undefined)
+function syncPowerDbwDraftFromWatts(): void {
+  powerDbwDraft.value = editor.value ? wattsToDisplayDbw(editor.value.defaultPower) : undefined
 }
 function resetPowerState(): void {
   powerTouched.value = false
   eirpManualOverride.value = false
-  syncPowerDbmDraftFromWatts()
+  syncPowerDbwDraftFromWatts()
 }
 watch(jammerPowerUnit, (unit) => {
-  if (unit === 'dBm') syncPowerDbmDraftFromWatts()
+  if (unit === 'dBW') syncPowerDbwDraftFromWatts()
 })
 const powerInputValue = computed<number | undefined>(() => (
-  jammerPowerUnit.value === 'dBm' ? powerDbmDraft.value : editor.value?.defaultPower
+  jammerPowerUnit.value === 'dBW' ? powerDbwDraft.value : editor.value?.defaultPower
 ))
 const powerHintText = computed(() => {
-  if (jammerPowerUnit.value === 'W') return '单位 W，须大于 0。'
+  if (jammerPowerUnit.value === 'W') return `单位 W，须大于 0 且不超过 ${JAMMER_MAX_POWER_WATTS} W（${JAMMER_MAX_POWER_DBW} dBW）。`
   const watts = editor.value?.defaultPower
   if (typeof watts === 'number' && Number.isFinite(watts) && watts > 0) {
-    return `单位 dBm，约 ${formatJammerPowerValue(watts, 'W')}（保存为 W）。`
+    return `单位 dBW，最大 ${JAMMER_MAX_POWER_DBW} dBW（${JAMMER_MAX_POWER_WATTS} W），约 ${formatJammerPowerValue(watts, 'W')}（保存为 W）。`
   }
-  return '单位 dBm，须为有效数值（保存为 W）。'
+  return `单位 dBW，最大 ${JAMMER_MAX_POWER_DBW} dBW（${JAMMER_MAX_POWER_WATTS} W），须为有效数值（保存为 W）。`
 })
 const powerError = computed(() => {
   if (!editor.value || !powerTouched.value) return ''
   const watts = editor.value.defaultPower
   if (typeof watts !== 'number' || !Number.isFinite(watts) || watts <= 0) {
-    return jammerPowerUnit.value === 'dBm' ? '请填写有效的干扰功率（dBm）。' : '干扰功率必须大于 0 W。'
+    return jammerPowerUnit.value === 'dBW' ? '请填写有效的干扰功率（dBW）。' : '干扰功率必须大于 0 W。'
+  }
+  if (watts > JAMMER_MAX_POWER_WATTS) {
+    return jammerPowerUnit.value === 'dBW'
+      ? `干扰功率不能超过 ${JAMMER_MAX_POWER_DBW} dBW（${JAMMER_MAX_POWER_WATTS} W）。`
+      : `干扰功率不能超过 ${JAMMER_MAX_POWER_WATTS} W（${JAMMER_MAX_POWER_DBW} dBW）。`
   }
   return ''
 })
-/** 按 LinkCalcManager 插件公式同步干扰辐射功率（dBW）：10·log10(功率 W) + 天线增益(dBi) - 发射损耗(dB)。 */
-function syncEirpFromPower(force = false, dbmOverride?: number): void {
+/** 按 LinkCalcManager 插件公式同步干扰辐射功率（dBW）：功率(dBW) + 天线增益(dBi) - 发射损耗(dB)。 */
+function syncEirpFromPower(force = false, dbwOverride?: number): void {
   if (!editor.value || (!force && eirpManualOverride.value)) return
   const gain = editor.value.antennaGainDbi
   if (typeof gain !== 'number' || !Number.isFinite(gain)) return
   const txLoss = typeof editor.value.txLossDb === 'number' && Number.isFinite(editor.value.txLossDb)
     ? editor.value.txLossDb
     : JAMMER_CALC_DEFAULTS.txLossDb
-  if (typeof dbmOverride === 'number' && Number.isFinite(dbmOverride)) {
-    editor.value.eirpDbw = computeJammerEirpDbw(dbmOverride, gain, txLoss)
+  if (typeof dbwOverride === 'number' && Number.isFinite(dbwOverride)) {
+    editor.value.eirpDbw = computeJammerEirpDbwFromDbw(dbwOverride, gain, txLoss)
     return
   }
   const watts = editor.value.defaultPower
@@ -131,28 +136,28 @@ function syncEirpFromPower(force = false, dbmOverride?: number): void {
 function setPowerInput(value: number | null | undefined): void {
   powerTouched.value = true
   if (!editor.value) return
-  if (jammerPowerUnit.value === 'dBm') {
+  if (jammerPowerUnit.value === 'dBW') {
     if (typeof value === 'number' && Number.isFinite(value)) {
-      powerDbmDraft.value = value
-      editor.value.defaultPower = dbmInputToWatts(value)
+      powerDbwDraft.value = value
+      editor.value.defaultPower = dbwInputToWatts(value)
       eirpManualOverride.value = false
       syncEirpFromPower(true, value)
     } else {
-      powerDbmDraft.value = undefined
+      powerDbwDraft.value = undefined
       editor.value.defaultPower = Number.NaN
     }
     return
   }
   if (typeof value === 'number' && Number.isFinite(value)) {
     editor.value.defaultPower = value
-    powerDbmDraft.value = wattsToDisplayDbm(value)
+    powerDbwDraft.value = wattsToDisplayDbw(value)
     if (value > 0) {
       eirpManualOverride.value = false
       syncEirpFromPower(true)
     }
   } else {
     editor.value.defaultPower = Number.NaN
-    powerDbmDraft.value = undefined
+    powerDbwDraft.value = undefined
   }
 }
 const weaponBands = computed<ResolvedJammerBandParam[]>(() => {
@@ -326,6 +331,12 @@ function apply(): void {
     localError.value = '干扰功率必须大于 0 W。'
     return
   }
+  if (editor.value.defaultPower > JAMMER_MAX_POWER_WATTS) {
+    localError.value = jammerPowerUnit.value === 'dBW'
+      ? `干扰功率不能超过 ${JAMMER_MAX_POWER_DBW} dBW（${JAMMER_MAX_POWER_WATTS} W）。`
+      : `干扰功率不能超过 ${JAMMER_MAX_POWER_WATTS} W（${JAMMER_MAX_POWER_DBW} dBW）。`
+    return
+  }
   const eirpReady = typeof editor.value.eirpDbw === 'number' && Number.isFinite(editor.value.eirpDbw)
   if (!eirpReady) {
     localError.value = '请填写干扰辐射功率。'
@@ -472,7 +483,7 @@ watch(() => props.modelValue, (visible) => {
                 @update:model-value="setJammerPowerUnit"
               >
                 <el-radio-button value="W">W</el-radio-button>
-                <el-radio-button value="dBm">dBm</el-radio-button>
+                <el-radio-button value="dBW">dBW</el-radio-button>
               </el-radio-group>
             </div>
             <small class="field-hint" data-testid="jammer-power-hint">{{ powerHintText }}</small>

@@ -2,6 +2,7 @@ import { toScenarioId } from './engine-name-mapping.js'
 import { parseCsvLine } from '../../src/features/data-exchange/csv-contract.js'
 import { POSITION_HEADER, parsePositionLine, positionOrderIssue, type PositionUpdate } from '../../src/features/situation/position-updates.js'
 import type { LocalReplaySnapshot } from '../../src/features/replays/local-replay.js'
+import type { InitialNodeSnapshot } from '../../src/features/situation/initial-nodes.js'
 import { readInitialNodes, readStableUtf8Lines } from './afsim-log-reader.js'
 
 // 快照要能通过 JSON 接口完整回放，因此位置记录数设有明确上限而非无限堆积。
@@ -15,7 +16,10 @@ const MAX_REPLAY_POSITION_RECORDS = 1_000_000
  */
 export async function readLocalReplay(initialPath: string, positionPath: string | undefined, completed = false, names?: Map<string, string>, displayNames?: Map<string, string>): Promise<LocalReplaySnapshot> {
   if (!positionPath) throw new Error('尚未配置位置文件。')
-  const initial = await readInitialNodes(initialPath, names, displayNames)
+  return readReplayPositions(await readInitialNodes(initialPath, names, displayNames), positionPath, completed, names)
+}
+
+export async function readReplayPositions(initial: InitialNodeSnapshot, positionPath: string, completed: boolean, names?: Map<string, string>): Promise<LocalReplaySnapshot> {
   const nodes = new Map(initial.nodes.map((node) => [node.platformId, node]))
   const tracks = new Map<string, PositionUpdate[]>()
   let issueCount = 0

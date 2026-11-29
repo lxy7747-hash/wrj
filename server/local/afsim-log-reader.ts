@@ -8,7 +8,7 @@ import { parseCsvLine } from '../../src/features/data-exchange/csv-contract.js'
 import { isInitialNodeSnapshot, type InitialNodeSnapshot } from '../../src/features/situation/initial-nodes.js'
 import { FILE_COMMUNICATION_LABELS, fileConnectionTypes, type FileCommunicationConnection, type FileCommunicationType } from '../../src/features/situation/file-communication-links.js'
 import { buildFileDeviceEvents } from '../../src/features/situation/file-device-events.js'
-import { buildFileMessageLinks } from '../../src/features/situation/file-message-links.js'
+import { buildFileMessageLinks, type FileMessageLink } from '../../src/features/situation/file-message-links.js'
 import { buildFilePlatformDeletions } from '../../src/features/situation/platform-lifecycle.js'
 
 // 仅作界面显示别名；位置、事件及连接仍使用日志中的原始平台名称关联。
@@ -170,20 +170,24 @@ export async function readLocalFileSnapshot(inputPath: string) {
 }
 
 /** 只读解析 AFSIM 事件日志；inputPath 为本机配置或命令行明确指定的路径。 */
-export async function readAfsimLogFile(inputPath: string, names?: Map<string, string>) {
+export async function readAfsimLogFile(
+  inputPath: string, names?: Map<string, string>,
+  measure: <T>(stage: string, work: () => T | Promise<T>) => Promise<T> = async (_stage, work) => work(),
+): Promise<(AfsimEventLog & { source: StableTextSource['source'] }) | Awaited<ReturnType<typeof readLargeAfsimLogFile>>> {
   const info = await stat(resolve(inputPath), { bigint: true })
-  if (info.size > BigInt(FULL_SNAPSHOT_LIMIT_BYTES)) return toScenarioLog(names, await readLargeAfsimLogFile(inputPath))
-  const { source, bytes } = await readLocalFileSnapshot(inputPath)
-  let text: string
-  try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-  } catch {
-    throw new Error('日志不是有效的 UTF-8 文本，请确认文件编码。')
+  if (info.size > BigInt(FULL_SNAPSHOT_LIMIT_BYTES)) {
+    return measure('流式读取与解析原生事件 CSV', async () => toScenarioLog(names, await readLargeAfsimLogFile(inputPath)))
   }
-  return {
-    source,
-    ...toScenarioLog(names, parseAfsimEventLog(text)),
-  }
+  const { source, bytes } = await measure('读取原生事件 CSV', () => readLocalFileSnapshot(inputPath))
+  return measure('解码与解析原生事件 CSV', () => {
+    let text: string
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    } catch {
+      throw new Error('日志不是有效的 UTF-8 文本，请确认文件编码。')
+    }
+    return { source, ...toScenarioLog(names, parseAfsimEventLog(text)) }
+  })
 }
 
 /**
@@ -359,7 +363,13 @@ export async function readInitialNodes(inputPath: string, names?: Map<string, st
 }
 
 async function loadInitialNodes(inputPath: string, names?: Map<string, string>, displayNames?: Map<string, string>): Promise<InitialNodeSnapshot> {
-  const parsed = await readAfsimLogFile(inputPath, names)
+  return buildInitialNodes(await readAfsimLogFile(inputPath, names), displayNames)
+}
+
+export async function buildInitialNodes(
+  parsed: Awaited<ReturnType<typeof readAfsimLogFile>>, displayNames?: Map<string, string>,
+  measureMessageLinks: (work: () => FileMessageLink[]) => FileMessageLink[] | Promise<FileMessageLink[]> = work => work(),
+): Promise<InitialNodeSnapshot> {
   if (!parsed.valid) throw new Error('日志解析失败，请先检查来源行号。')
   const nodes = parsed.nodes.map((node) => {
     const state = node.initialState
@@ -374,7 +384,7 @@ async function loadInitialNodes(inputPath: string, names?: Map<string, string>, 
   const connections = resolveManifestConnections(parsed)
   const deviceEvents = buildFileDeviceEvents(parsed.events, new Set(nodes.map(node => node.platformId)))
   // 业务链路在服务端推导：浏览器不接触原始事件，且 systems 的键与设备类型索引同形。
-  const messageLinks = buildFileMessageLinks(parsed.events, new Set(nodes.map(node => node.platformId)), systems).links
+  const messageLinks = await measureMessageLinks(() => buildFileMessageLinks(parsed.events, new Set(nodes.map(node => node.platformId)), systems).links)
   const platformDeletions = buildFilePlatformDeletions(parsed.events, new Set(nodes.map(node => node.platformId)))
   const incompleteMessages = 'messageDetailsComplete' in parsed && parsed.messageDetailsComplete === false
   const snapshot = { fileName: parsed.source.fileName, sha256: parsed.source.sha256, nodes, connections, deviceEvents, messageLinks, platformDeletions,

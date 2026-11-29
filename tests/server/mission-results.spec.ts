@@ -15,12 +15,13 @@ const { setImmediate: yieldToReads } = await import('node:timers/' + 'promises')
 const { createHash } = await import('node:' + 'crypto')
 const { default: request } = await import('super' + 'test')
 const { LocalMissionResults } = await import('../../server/local/' + 'mission-results.js')
+const { ContinuousTimeSeriesWriter } = await import('../../server/local/' + 'continuous-time-series.js')
 const { createEngineFrameArchive } = await import('../../server/local/' + 'engine-frame-archive.js')
 const { createRunQualityStore } = await import('../../server/local/' + 'run-quality.js')
 const { LocalMissionRunner } = await import('../../server/local/' + 'mission-runner.js')
 const { ScenarioProjection } = await import('../../server/scenarios/' + 'projection.js')
 const { AuthSqliteStorage } = await import('../../server/local/' + 'auth-sqlite.js')
-const { exportLocalReport } = await import('../../server/local/' + 'report-file.js')
+const { exportLocalReport, readLocalReport } = await import('../../server/local/' + 'report-file.js')
 const { readAfsimLogFile } = await import('../../server/local/' + 'afsim-log-reader.js')
 const { readLocalReplay } = await import('../../server/local/' + 'afsim-replay-reader.js')
 const { createMockServer } = await import('../../server/' + 'app.js')
@@ -219,9 +220,33 @@ describe('真实仿真结果闭环', () => {
     expect(canonical).not.toMatch(/rear_comm_vehicle|mission_uav_01/)
   })
 
-  it('完成任务自动留存带 task_id 的事件 CSV，并明确标记缺少的引擎质量文件', async () => {
+  it('完成任务记录结果生成各步骤并留存带 task_id 的事件 CSV', async () => {
     const { entry, output, draft, results } = await setup()
-    await results.capture(entry, draft, start, end, () => true, { taskId: 'TASK-CAPTURE', runId: 'RUN-CAPTURE' })
+    const steps: string[] = []
+    const measure = async <T>(step: string, work: () => T | Promise<T>): Promise<T> => {
+      steps.push(step)
+      return work()
+    }
+    const context = { taskId: 'TASK-CAPTURE', runId: 'RUN-CAPTURE' }
+    await results.capture(entry, draft, start, end, () => true, context, undefined, measure)
+    expect(steps).toEqual([
+      '校验结果源文件',
+      '解析原生事件',
+      '读取原生事件 CSV',
+      '解码与解析原生事件 CSV',
+      '读取回放数据',
+      '关联回放消息链路',
+      '读取、解析与校验 position.csv',
+      '构建基础报告',
+      '构建并校验快照',
+      '写入规范时序文件',
+      '生成报告筛选索引',
+      '序列化并写入结果快照',
+      '发布结果快照',
+      '写入结果列表索引',
+      '生成轻量报告视图',
+      '写入轻量报告视图',
+    ])
     const published = (await readdir(output)).find((name: string) => name.startsWith('time-series-'))!
     expect(published).toBeTruthy()
     const manifest = JSON.parse(await readFile(join(output, published, 'manifest.json'), 'utf8'))
@@ -229,6 +254,49 @@ describe('真实仿真结果闭环', () => {
     expect(manifest.files[0]).toMatchObject({ fileName: 'events.csv', rowCount: 9 })
     expect(await readFile(join(output, published, 'events.csv'), 'utf8')).toContain('TASK-CAPTURE,1.1,')
     expect(await results.list()).toHaveLength(1)
+  })
+
+  it.each([false, true])('连续留存可用时避免重复写入并保持回放和报告一致（归档损坏：%s）', async corrupt => {
+    const { root, entry, output, draft, results } = await setup()
+    const eventPath = join(output, 'scenario_events.csv'), positionPath = join(output, 'position.csv')
+    const loadedReplay = await readLocalReplay(eventPath, positionPath, true)
+    const loadedReport = await readLocalReport(eventPath, positionPath)
+    const context = { taskId: 'TASK-REUSE', runId: 'RUN-REUSE' }
+    const writer = await ContinuousTimeSeriesWriter.create(root, context, output)
+    const archive = await writer.close('COMPLETED')
+    const events = join(archive, 'events.csv')
+    if (corrupt) await writeFile(events, (await readFile(events, 'utf8')).replace('SIMULATION_COMPLETE', 'SIMULATION_CORRUPTE'))
+    const steps: string[] = []
+    const measure = async <T>(step: string, work: () => T | Promise<T>): Promise<T> => {
+      steps.push(step)
+      return work()
+    }
+    await results.capture(entry, draft, start, end, () => true, context, archive, measure)
+    expect(steps).toContain('核验并复用规范时序文件')
+    expect(steps.includes('写入规范时序文件')).toBe(corrupt)
+    expect((await readdir(output)).filter((name: string) => name.startsWith('time-series-'))).toHaveLength(corrupt ? 1 : 0)
+    const [record] = await results.list()
+    const snapshot = await results.get(record.resultId)
+    expect(snapshot.replay).toEqual(loadedReplay)
+    expect(snapshot.report).toEqual({ ...loadedReport, generatedTime: expect.any(String) })
+    const filtered = await results.filter(record.resultId, snapshot.report.reportId, {})
+    const { events: nativeEvents }: AfsimEventLog = await readAfsimLogFile(eventPath)
+    nativeEvents.sort((a, b) => a.time - b.time || a.id.localeCompare(b.id))
+    expect(filtered.timeline.map((item: { id: string }) => item.id)).toEqual(nativeEvents.map(item => item.id))
+  })
+
+  it.each(['scenario_events.csv', 'position.csv'])('完成态解析后来源 %s 变化时拒绝发布', async name => {
+    const { entry, output, draft, results } = await setup()
+    const measure = async <T>(step: string, work: () => T | Promise<T>): Promise<T> => {
+      const value = await work()
+      if (step === '读取回放数据') {
+        const path = join(output, name)
+        await writeFile(path, (await readFile(path, 'utf8')) + '\n')
+      }
+      return value
+    }
+    await expect(results.capture(entry, draft, start, end, undefined, undefined, undefined, measure)).rejects.toThrow('来源文件已变化')
+    expect(await results.list()).toEqual([])
   })
 
   it('重复执行独立编号；源文件变化、服务重建后仍读取已绑定快照', async () => {
@@ -363,7 +431,12 @@ describe('真实仿真结果闭环', () => {
     await writeFile(join(entry, 'mapping.json'), JSON.stringify({ scenarioId: draft.config.scenario.id, revision: draft.revision, output: { resolvedDirectory: '..' } }))
     await expect(results.capture(entry, draft, start, end)).rejects.toThrow('超出')
     await writeFile(join(entry, 'mapping.json'), JSON.stringify({ scenarioId: 'SCN-WRONG', revision: draft.revision, output: { resolvedDirectory: 'nested' } }))
-    await expect(results.capture(entry, draft, start, end)).rejects.toThrow('版本')
+    const steps: string[] = []
+    await expect(results.capture(entry, draft, start, end, undefined, undefined, undefined, async <T>(step: string, work: () => T | Promise<T>) => {
+      steps.push(step)
+      return work()
+    })).rejects.toThrow('版本')
+    expect(steps).toEqual(['校验结果源文件'])
     expect(await results.list()).toEqual([])
   })
 

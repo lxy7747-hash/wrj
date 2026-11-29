@@ -167,7 +167,12 @@ describe('本地报告读取和真实文件导出', () => {
     expect(report?.localEvidence?.eventCounts).toContainEqual({ type: 'MESSAGE_RECEIVED', count: rows })
     expect(report?.localEvidence?.nodes.map((node: { platformId: string }) => node.platformId).sort()).toEqual(['AIR-01', 'CMD-01'])
     expect(report?.localEvidence?.connections[0]).toMatchObject({ sourcePlatformId: 'CMD-01', targetPlatformId: 'AIR-01' })
-    const parsed = await readAfsimLogFile(events, names)
+    const steps: string[] = []
+    const parsed = await readAfsimLogFile(events, names, async <T>(step: string, work: () => T | Promise<T>) => {
+      steps.push(step)
+      return work()
+    })
+    expect(steps).toEqual(['流式读取与解析原生事件 CSV'])
     expect(parsed.events.find((event: { type: string; sourceLine: number }) => event.type === 'SIMULATION_COMPLETE')?.sourceLine).toBe(rows + 15)
     const exported = await exportLocalReport(join(dir, 'exports'), report!, 'CSV', 'operator')
     expect(await readFile(exported.filePath, 'utf8')).toContain(String(rows))

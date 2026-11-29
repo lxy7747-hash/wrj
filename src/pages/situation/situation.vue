@@ -415,6 +415,29 @@ const simulationRunProgress = computed(() => {
   const percent = Math.min(100, Math.max(0, currentTime / totalDuration * 100))
   return { percent, currentTime, totalDuration }
 })
+
+function readSituationDiagnostics() {
+  const runId = simulationRun.value?.runId
+  const positionSnapshot = missionPositions.value
+  const wsPosition = telemetryStore.missionPositionUpdate
+  const engineTick = telemetryStore.engineFrameTick
+  const displayedFrame = runtimeQualityStore.engineFrame
+  const received = positionSnapshot && positionSnapshot.runId === runId ? positionSnapshot.positions : null
+  const receivedPositionSource: 'WS' | 'REST' | null = received
+    ? (received.fileName === 'mission-position-ws' ? 'WS' : 'REST') : null
+  const positionTimes = (nodes: readonly PositionUpdate[] = []) => [...new Set(nodes.map(node => node.time))].sort((a, b) => a - b)
+  return {
+    receivedPositionTimesS: positionTimes(received?.nodes),
+    receivedPositionCount: received?.recordCount ?? null,
+    receivedPositionSource,
+    wsPositionTimesS: positionTimes(wsPosition && wsPosition.runId === runId ? wsPosition.nodes : undefined),
+    engineTickTimeS: engineTick && engineTick.runId === runId ? engineTick.simulationTime : null,
+    displayedLinkTimeS: displayedFrame && displayedFrame.runId === runId ? displayedFrame.simulationTime : null,
+    displayedPositionTimeS: hasMapData.value && sourceState.value === 'SCENE' && !showInitialSceneMap.value ? missionPositionTime.value : null,
+    displayedProgressTimeS: simulationRunProgress.value?.currentTime ?? null,
+  }
+}
+
 function freezeMissionDisplay(): void {
   if (!realMissionMode.value || !simulationRun.value?.configLocked || pausedMission.value) return
   pausedMission.value = { nodes: displayedMissionPositions.value, time: simulationRunProgress.value?.currentTime ?? simulationTime.value }
@@ -1491,7 +1514,11 @@ function eventDescription(event: DetectionEvent | SwitchEvent): string {
         />
       </template>
       <template #status>
-        <WsConnectionIndicator :simulation-active="simulationStatus === 'RUNNING' || simulationStatus === 'PAUSED'" />
+        <WsConnectionIndicator
+          :simulation-active="simulationStatus === 'RUNNING' || simulationStatus === 'PAUSED'"
+          :diagnostic-run-id="sourceState === 'SCENE' && missionPositionSource ? simulationRun?.runId : undefined"
+          :read-diagnostics="readSituationDiagnostics"
+        />
       </template>
     </SimulationToolbar>
     <div v-if="combinedPlayback" class="parameter-reference" data-testid="file-parameter-reference">
@@ -1839,7 +1866,7 @@ function eventDescription(event: DetectionEvent | SwitchEvent): string {
                 @update:model-value="setJammerPowerUnit"
               >
                 <el-radio-button value="W">W</el-radio-button>
-                <el-radio-button value="dBm">dBm</el-radio-button>
+                <el-radio-button value="dBW">dBW</el-radio-button>
               </el-radio-group>
               <span class="panel-heading__more">{{ runtimeQualityStore.engineFrame ? `${runtimeQualityStore.engineFrame.jammers.length} 台` : sourceState === 'FILE' ? (displayedJammers.length ? `${displayedJammers.length} 台` : '暂无数据') : `${displayedJammers.length} 台` }}</span>
             </div>

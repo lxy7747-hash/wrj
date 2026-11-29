@@ -795,10 +795,15 @@ export function createMockServer(options: MockServerOptions = {}): MockServer {
       if (slot.messages) slot.messages.ended = true
       slot.logStreamer?.stop(); slot.logStreamer = undefined
       slot.positionStreamer?.stop(); slot.positionStreamer = undefined
-      if (engineSnapshots?.drainAndStop) await engineSnapshots.drainAndStop(runId)
-      else engineSnapshots?.stop(runId)
-      slot.receiving = false
-      await closeEngineArchive(runId, slot)
+      const finalizeFrames = async () => {
+        if (engineSnapshots?.drainAndStop) await engineSnapshots.drainAndStop(runId)
+        else engineSnapshots?.stop(runId)
+        slot.receiving = false
+        await closeEngineArchive(runId, slot)
+      }
+      if (slot.receiving || slot.engineArchiveScope) {
+        await (slot.mission?.measureFinalization?.('引擎帧归档', finalizeFrames) ?? finalizeFrames())
+      } else await finalizeFrames()
       slot.engineArchive = undefined; slot.engineArchiveScope = undefined
     })().catch(error => { slot.finalizing = undefined; throw error })
   }

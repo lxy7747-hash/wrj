@@ -1,7 +1,7 @@
 import { engineNameMap } from './engine-name-mapping.js'
 import { execFile, spawn } from 'node:child_process'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -188,7 +188,8 @@ export class LocalMissionRunner implements MissionExecution {
     const cwd = dirname(entryPath)
     const logPath = join(cwd, 'mission-console.log')
     const log = await open(logPath, 'wx')
-    const startupLog = createWriteStream(join(cwd, 'mission-startup.log'), { flags: 'wx' })
+    const startupLogPath = join(cwd, 'mission-startup.log')
+    const startupLog = createWriteStream(startupLogPath, { flags: 'wx' })
     const startupLogClosed = finished(startupLog).catch((error: Error) => {
       console.warn(missionStartupMessage(run, '启动诊断文件写入失败', { error: error.message }))
     })
@@ -199,6 +200,22 @@ export class LocalMissionRunner implements MissionExecution {
     const closeLogs = () => {
       startupLog.end()
       return Promise.all([log.close(), startupLogClosed])
+    }
+    let finalizationLogWrites = Promise.resolve()
+    const reportFinalizationDiagnostic = async (line: string): Promise<void> => {
+      if (!startupLog.destroyed && !startupLog.writableEnded) {
+        reportStartupDiagnostic(line)
+        return
+      }
+      console.info(line)
+      // 流的缓冲区写完后再追加，避免并行阶段覆盖同一日志。
+      finalizationLogWrites = finalizationLogWrites.then(async () => {
+        await startupLogClosed
+        await appendFile(startupLogPath, line + '\n', 'utf8')
+      }).catch((error: Error) => {
+        console.warn(missionStartupMessage(run, '收尾诊断文件写入失败', { error: error.message }))
+      })
+      await finalizationLogWrites
     }
     reportStartupDiagnostic(missionStartupMessage(run, '运行目录已就绪，等待创建进程', { pid: null }))
     const startedAt = new Date().toISOString()
@@ -232,6 +249,22 @@ export class LocalMissionRunner implements MissionExecution {
       await this.clearGuard()
       throw error
     }
+    const measurePhase = async <T>(event: '收尾阶段耗时' | '结果生成步骤耗时', stage: string, work: () => T | Promise<T>): Promise<T> => {
+      const startedAt = new Date().toISOString()
+      const started = performance.now()
+      let status = 'SUCCESS'
+      try { return await work() }
+      catch (error) { status = 'FAILED'; throw error }
+      finally {
+        const logged = reportFinalizationDiagnostic(missionStartupMessage(run, event, {
+          pid: child.pid ?? null, stage, startedAt, durationMs: Math.round(performance.now() - started), status,
+        }))
+        // 由外层阶段等待日志写完，避免每个结果步骤都等待磁盘追加。
+        if (event === '收尾阶段耗时') await logged
+      }
+    }
+    const measureFinalization: NonNullable<MissionProcess['measureFinalization']> = (stage, work) =>
+      measurePhase('收尾阶段耗时', stage, work)
     let exited = false
     let stopped = false
     let stopError: string | undefined
@@ -275,7 +308,8 @@ export class LocalMissionRunner implements MissionExecution {
           }
           if (stopError) outcome.errorMessage = stopError
           try {
-            continuousArchiveDirectory = await continuous.close(code === 0 && !outcome.errorMessage && !stopped ? 'COMPLETED' : 'INCOMPLETE', { stopped })
+            continuousArchiveDirectory = await measureFinalization('时序留存', () =>
+              continuous.close(code === 0 && !outcome.errorMessage && !stopped ? 'COMPLETED' : 'INCOMPLETE', { stopped }))
           } catch (error) {
             const reason = error instanceof Error ? error.message.replace(/[。；]+$/u, '') : '未知错误'
             const archiveError = `连续时序留存失败：${reason}。运行目录保留未完成数据。`
@@ -289,8 +323,13 @@ export class LocalMissionRunner implements MissionExecution {
             executable: this.executable, pid: child.pid ?? null, startedAt, ...outcome,
           }
           await writeFile(join(cwd, 'execution.json'), JSON.stringify(receipt, null, 2), { flag: 'wx' })
-          if (code === 0 && !outcome.errorMessage && !stopped && this.results) {
-            try { await this.results.capture(cwd, draft, startedAt, outcome.completedAt!, () => !stopped, { taskId, runId }, continuousArchiveDirectory) }
+          const results = this.results
+          if (code === 0 && !outcome.errorMessage && !stopped && results) {
+            try {
+              await measureFinalization('结果生成', () =>
+                results.capture(cwd, draft, startedAt, outcome.completedAt!, () => !stopped, { taskId, runId }, continuousArchiveDirectory,
+                  (stage, work) => measurePhase('结果生成步骤耗时', stage, work)))
+            }
             catch (error) {
               const reason = error instanceof Error ? error.message.replace(/[。；]+$/u, '') : '未知错误'
               outcome.errorMessage = `仿真结果保存失败：${reason}。未发布回放和报告。`
@@ -332,6 +371,7 @@ export class LocalMissionRunner implements MissionExecution {
       exited: processExited, completed,
       readConsoleLog: () => readConsoleLogTail(logPath),
       reportStartupDiagnostic,
+      measureFinalization,
       ...(this.runTimeoutMs > 0 ? { timeoutMs: this.runTimeoutMs } : {}),
       dataFailure: continuous.failed.then(error => `连续时序留存失败：${error.message}；已请求停止本任务。`),
       stop: async () => {

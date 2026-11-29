@@ -710,7 +710,7 @@ describe('干扰带宽档位和链路对准', () => {
   it('宽带压制提供 100/200/400 MHz 快捷带宽并提示功率填写范围', async () => {
     const { wrapper } = openJammer(200, 'BARRAGE')
     expect(wrapper.find('[data-testid="jammer-timing-advanced"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="jammer-power-hint"]').text()).toBe('单位 W，须大于 0。')
+    expect(wrapper.get('[data-testid="jammer-power-hint"]').text()).toBe('单位 W，须大于 0 且不超过 1000 W（30 dBW）。')
     await wrapper.get('[data-testid="jammer-bandwidth-preset-400"]').trigger('click')
     expect(inputNumber(wrapper, 'jammer-bandwidth').props('modelValue')).toBe(400)
     await wrapper.get('[data-testid="jammer-bandwidth-preset-100"]').trigger('click')
@@ -919,7 +919,7 @@ it('调整干扰功率、天线增益与发射损耗时自动联动更新干扰�
   wrapper.unmount()
 })
 
-it('干扰功率支持在 W 与 dBm 之间切换显示和编辑，保存仍输出合同瓦数', async () => {
+it('干扰功率支持在 W 与 dBW 之间切换显示和编辑，保存仍输出合同瓦数', async () => {
   setJammerPowerUnit('W')
   try {
     const draft = createTemplateScenario()
@@ -931,27 +931,36 @@ it('干扰功率支持在 W 与 dBm 之间切换显示和编辑，保存仍输�
     })
     expect(inputNumber(wrapper, 'jammer-power').props('modelValue')).toBe(1000)
 
-    // 切换到 dBm：1000 W 显示为 60 dBm，不改写原 eirpDbw
+    // 切换到 dBW：1000 W 显示为 30 dBW，不改写原 eirpDbw
     const unitSwitch = wrapper.findAllComponents({ name: 'ElRadioGroup' })
       .find(item => item.attributes('data-testid') === 'jammer-power-unit-switch')!
-    unitSwitch.vm.$emit('update:modelValue', 'dBm')
+    unitSwitch.vm.$emit('update:modelValue', 'dBW')
     await flushPromises()
-    expect(inputNumber(wrapper, 'jammer-power').props('modelValue')).toBe(60)
+    expect(inputNumber(wrapper, 'jammer-power').props('modelValue')).toBe(30)
     expect(wrapper.get('[data-testid="jammer-power-hint"]').text()).toContain('1000 W')
     expect(inputNumber(wrapper, 'jammer-eirpDbw').props('modelValue')).toBe(54)
 
-    // 在 dBm 下输入 20 dBm（0.1 W）：自动换算 W 并联动 EIRP（20 - 30 + 25 - 1 = 14 dBW）
+    // 在 dBW 下输入 20 dBW（100 W）：自动换算 W 并联动 EIRP（20 + 25 - 1 = 44 dBW）
     inputNumber(wrapper, 'jammer-power').vm.$emit('update:modelValue', 20)
     await flushPromises()
-    expect(inputNumber(wrapper, 'jammer-eirpDbw').props('modelValue')).toBe(14)
+    expect(inputNumber(wrapper, 'jammer-eirpDbw').props('modelValue')).toBe(44)
 
-    // 切回 W 后显示 0.1 W
+    // 超过 30 dBW（1000 W）被拦截且不可提交
+    inputNumber(wrapper, 'jammer-power').vm.$emit('update:modelValue', 31)
+    await flushPromises()
+    await wrapper.get('[data-testid="apply-jammer"]').trigger('click')
+    expect(wrapper.emitted('apply')).toBeUndefined()
+    expect(wrapper.text()).toContain('不能超过 30 dBW（1000 W）')
+
+    // 恢复为 20 dBW（100 W）并切回 W 后显示 100 W
+    inputNumber(wrapper, 'jammer-power').vm.$emit('update:modelValue', 20)
+    await flushPromises()
     unitSwitch.vm.$emit('update:modelValue', 'W')
     await flushPromises()
-    expect(inputNumber(wrapper, 'jammer-power').props('modelValue')).toBe(0.1)
+    expect(inputNumber(wrapper, 'jammer-power').props('modelValue')).toBe(100)
 
     await wrapper.get('[data-testid="apply-jammer"]').trigger('click')
-    expect(wrapper.emitted('apply')![0]![0]).toMatchObject({ defaultPower: 0.1, eirpDbw: 14 })
+    expect(wrapper.emitted('apply')![0]![0]).toMatchObject({ defaultPower: 100, eirpDbw: 44 })
     wrapper.unmount()
   } finally {
     setJammerPowerUnit('W')

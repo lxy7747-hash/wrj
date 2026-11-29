@@ -182,7 +182,7 @@ function detectionProbabilityText(detection: EngineFrameSnapshot['jammers'][numb
   const min = Math.min(...probs), max = Math.max(...probs)
   return Math.abs(max - min) < 1e-9 ? formatPercent(min) : `${formatPercent(min)} ～ ${formatPercent(max)}`
 }
-/** 按当前界面单位偏好（W / dBm）展示干扰功率。 */
+/** 按当前界面单位偏好（W / dBW）展示干扰功率。 */
 function formatJammerPower(watts: number | null | undefined): string {
   return formatJammerPowerValue(watts, jammerPowerUnit.value)
 }
@@ -652,7 +652,7 @@ function alarmTooltip(item: MergedAlarm): string {
             @update:model-value="setJammerPowerUnit"
           >
             <el-radio-button value="W">W</el-radio-button>
-            <el-radio-button value="dBm">dBm</el-radio-button>
+            <el-radio-button value="dBW">dBW</el-radio-button>
           </el-radio-group>
         </div>
         <div class="jammer-card-list" role="list" aria-label="干扰与侦测设备">

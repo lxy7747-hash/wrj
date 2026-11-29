@@ -931,7 +931,11 @@ describe('本机 mission 执行器', () => {
       return child
     })
     try {
-      const capture = vi.fn(async () => {})
+      const capture = vi.fn(async (...args: unknown[]) => {
+        const measure = args[7] as (stage: string, work: () => string) => Promise<string>
+        await measure('读取回放数据', () => 'replay')
+        await expect(measure('写入结果列表索引', () => { throw new Error('索引写入失败') })).rejects.toThrow('索引写入失败')
+      })
       const runner = new LocalMissionRunner(join(root, 'mission.exe'), root, { capture })
       const process = await runner.start(draftForMission())
       expect(spawn).toHaveBeenCalledWith(join(root, 'mission.exe'), ['-es', 'comm_SimSetup.txt'], expect.objectContaining({
@@ -945,6 +949,25 @@ describe('本机 mission 执行器', () => {
       expect(Boolean(outcome.errorMessage)).toBe(failed)
       expect(capture).toHaveBeenCalledTimes(failed ? 0 : 1)
       expect(JSON.parse(await readFile(join(dirname(process.entryPath), 'execution.json'), 'utf8'))).toMatchObject({ pid: 8765, code })
+      if (!failed) {
+        await expect(process.measureFinalization!('引擎帧归档', async () => 'archived')).resolves.toBe('archived')
+      }
+      const startupLines: string = await readFile(join(dirname(process.entryPath), 'mission-startup.log'), 'utf8')
+      const steps = startupLines.split('\n').filter(line => line.includes('"event":"结果生成步骤耗时"'))
+        .map(line => JSON.parse(line.slice(line.indexOf('{'))))
+      expect(steps).toEqual(failed ? [] : [expect.objectContaining({
+        runId: 'RUN-LOCAL', stage: '读取回放数据', status: 'SUCCESS', startedAt: expect.any(String), durationMs: expect.any(Number),
+      }), expect.objectContaining({
+        runId: 'RUN-LOCAL', stage: '写入结果列表索引', status: 'FAILED', startedAt: expect.any(String), durationMs: expect.any(Number),
+      })])
+      const timings = startupLines.split('\n').filter(line => line.includes('"event":"收尾阶段耗时"'))
+        .map(line => JSON.parse(line.slice(line.indexOf('{'))))
+      expect(timings.map(entry => entry.stage)).toEqual(failed ? ['时序留存'] : ['时序留存', '结果生成', '引擎帧归档'])
+      for (const entry of timings) {
+        expect(entry).toMatchObject({ runId: 'RUN-LOCAL', pid: 8765, status: 'SUCCESS', durationMs: expect.any(Number) })
+        expect(entry.durationMs).toBeGreaterThanOrEqual(0)
+        expect(Date.parse(entry.time)).toBeGreaterThanOrEqual(Date.parse(entry.startedAt))
+      }
       await process.stop()
       expect(child.kill).not.toHaveBeenCalled()
     } finally { await rm(root, { recursive: true, force: true }) }
@@ -1065,6 +1088,9 @@ describe('本机 mission 执行器', () => {
       })
       expect(outcome.errorMessage).toContain(archiveError)
       expect(JSON.parse(await readFile(join(directory, 'execution.json'), 'utf8'))).toMatchObject(outcome)
+      const startupLines = await readFile(join(directory, 'mission-startup.log'), 'utf8')
+      expect(startupLines).toMatch(/"stage":"时序留存".*"durationMs":\d+,"status":"FAILED"/u)
+      expect(startupLines).not.toContain('"stage":"结果生成"')
       expect(await readFile(output, 'utf8')).toBe(raw)
       expect(capture).not.toHaveBeenCalled()
     } finally { await rm(root, { recursive: true, force: true }) }

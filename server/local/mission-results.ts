@@ -6,10 +6,10 @@ import type { Report, ScenarioDraft, SimulationRun } from '../../src/contracts/d
 import { fileReceptionMapping } from '../../src/features/situation/file-reception.js'
 import { snapshotReplayMap } from '../../src/features/replays/replay-map-config.js'
 import { isMissionResultId, isMissionResultRecord, isMissionResultSnapshot, normalizeMissionResultSnapshot, snapshotMissionResultParameters, type MissionResultParameters, type MissionResultRecord, type MissionResultSnapshot } from '../../src/features/results/mission-result.js'
-import { readLocalReplay } from './afsim-replay-reader.js'
-import { readLocalReport } from './report-file.js'
-import { readAfsimLogFile, resolveManifestConnections } from './afsim-log-reader.js'
-import { writeTimeSeries, type TimeSeriesContext } from './time-series.js'
+import { readLocalReplay, readReplayPositions } from './afsim-replay-reader.js'
+import { buildLocalReport, readLocalReport } from './report-file.js'
+import { buildInitialNodes, readAfsimLogFile, resolveManifestConnections, sameFileVersion } from './afsim-log-reader.js'
+import { verifyReusableContinuousTimeSeries, writeTimeSeries, type TimeSeriesContext } from './time-series.js'
 import type { EquipmentPublishedReference } from '../../src/features/admin/equipment-history-contract.js'
 import { filterMissionReport, publishReportFilterIndex, type ContinuousEventArchive } from './report-filter.js'
 import { isLocalReport, parseLocalReportFilter } from '../../src/features/reports/local-report.js'
@@ -34,6 +34,7 @@ export interface MissionResultReportView {
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 const MAX_CACHED_SNAPSHOTS = 4
+type ResultStepTimer = <T>(step: string, work: () => T | Promise<T>) => Promise<T>
 
 function lruSet<K, V>(cache: Map<K, V>, key: K, value: V, limit = MAX_CACHED_SNAPSHOTS): void {
   if (cache.has(key)) cache.delete(key)
@@ -119,68 +120,103 @@ export class LocalMissionResults implements MissionResults {
     try { await this.writeReportView(await this.buildReportView(snapshot)) } catch { /* 报告视图写入失败时打开时回退完整快照 */ }
   }
 
-  async capture(entryDirectory: string, draft: ScenarioDraft, startedAt: string, completedAt: string, canPublish: () => boolean = () => true, context?: TimeSeriesContext, continuousArchiveDirectory?: string): Promise<void> {
-    const manifest = JSON.parse(await readFile(join(entryDirectory, 'mapping.json'), 'utf8'))
-    if (manifest.scenarioId !== draft.config.scenario.id || manifest.revision !== draft.revision
-      || typeof manifest.output?.resolvedDirectory !== 'string') throw new Error('生成包与执行场景版本不一致。')
-    const names = engineNameMap(manifest)
-    const displayNames = names ? new Map(draft.config.platforms.map(platform => [platform.id, platform.name])) : undefined
-    const devices = toScenarioDevices(names, manifest.devices)
-    const root = await realpath(entryDirectory)
-    const output = await realpath(resolve(root, manifest.output.resolvedDirectory))
-    const within = relative(root, output)
-    if (isAbsolute(within) || within === '..' || within.startsWith('..\\') || within.startsWith('../')) throw new Error('结果目录超出本次执行目录。')
-    const eventPath = join(output, 'scenario_events.csv')
-    const positionPath = join(output, 'position.csv')
-    for (const path of [eventPath, positionPath]) {
-      const stat = await lstat(path)
-      if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('结果文件不是普通文件。')
-    }
-    const [replay, report, log] = await Promise.all([readLocalReplay(eventPath, positionPath, true, names, displayNames), readLocalReport(eventPath, positionPath, names, displayNames), readAfsimLogFile(eventPath, names)])
-    // 归档的通用射频编号保持原样；只有 manifest 端点对精确匹配时才补充显示类型。
-    const mappedConnections = resolveManifestConnections(log, devices)
-    const mappedReplay = { ...replay, initial: { ...replay.initial, connections: mappedConnections },
-      durationS: Math.max(replay.durationS, ...mappedConnections.map(connection => connection.time)) }
+  async capture(entryDirectory: string, draft: ScenarioDraft, startedAt: string, completedAt: string,
+    canPublish: () => boolean = () => true, context?: TimeSeriesContext, continuousArchiveDirectory?: string,
+    measure: ResultStepTimer = async (_step, work) => work(),
+  ): Promise<void> {
+    const { names, displayNames, devices, output, eventPath, positionPath, sources } = await measure('校验结果源文件', async () => {
+      const manifest = JSON.parse(await readFile(join(entryDirectory, 'mapping.json'), 'utf8'))
+      if (manifest.scenarioId !== draft.config.scenario.id || manifest.revision !== draft.revision
+        || typeof manifest.output?.resolvedDirectory !== 'string') throw new Error('生成包与执行场景版本不一致。')
+      const names = engineNameMap(manifest)
+      const displayNames = names ? new Map(draft.config.platforms.map(platform => [platform.id, platform.name])) : undefined
+      const devices = toScenarioDevices(names, manifest.devices)
+      const root = await realpath(entryDirectory)
+      const output = await realpath(resolve(root, manifest.output.resolvedDirectory))
+      const within = relative(root, output)
+      if (isAbsolute(within) || within === '..' || within.startsWith('..\\') || within.startsWith('../')) throw new Error('结果目录超出本次执行目录。')
+      const eventPath = join(output, 'scenario_events.csv')
+      const positionPath = join(output, 'position.csv')
+      const sources = await Promise.all([eventPath, positionPath].map(async path => {
+        const version = await lstat(path, { bigint: true })
+        if (!version.isFile() || version.isSymbolicLink()) throw new Error('结果文件不是普通文件。')
+        return { path, version }
+      }))
+      return { names, displayNames, devices, output, eventPath, positionPath, sources }
+    })
+    const log = await measure('解析原生事件', () => readAfsimLogFile(eventPath, names, measure))
+    const replay = await measure('读取回放数据', async () => {
+      const initial = await buildInitialNodes(log, displayNames, work => measure('关联回放消息链路', work))
+      return measure('读取、解析与校验 position.csv', () => readReplayPositions(initial, positionPath, true, names))
+    })
+    const report = await measure('构建基础报告', async () => {
+      // 同一已结束运行的两份源文件分别只读一次，仍要求两者在整个读取期间保持同一版本。
+      const unchanged = await Promise.all(sources.map(async ({ path, version }) => sameFileVersion(version, await lstat(path, { bigint: true }))))
+      if (unchanged.includes(false)) throw new Error('来源文件已变化，请重新加载。')
+      return buildLocalReport(log, replay)
+    })
     const record: MissionResultRecord = {
       resultId: `RESULT-${randomUUID()}`, scenarioId: draft.config.scenario.id,
       scenarioName: draft.config.scenario.name, revision: draft.revision, startedAt, completedAt,
       ...(context === undefined ? {} : { runId: context.runId, taskId: context.taskId }),
     }
-    // 只冻结 capture 时已保存草稿的可比输入；不得从输出 CSV 推断功率、频段或质量结果。
-    const snapshot = { record, replay: mappedReplay, replayMap: snapshotReplayMap(draft.config), report, parameters: snapshotMissionResultParameters(draft) }
-    if (!isMissionResultSnapshot(snapshot)) throw new Error('结果未完整结束，或回放与报告的来源不一致。')
+    const snapshot = await measure('构建并校验快照', () => {
+      // 归档的通用射频编号保持原样；只有 manifest 端点对精确匹配时才补充显示类型。
+      const mappedConnections = resolveManifestConnections(log, devices)
+      const mappedReplay = { ...replay, initial: { ...replay.initial, connections: mappedConnections },
+        durationS: Math.max(replay.durationS, ...mappedConnections.map(connection => connection.time)) }
+      // 只冻结 capture 时已保存草稿的可比输入；不得从输出 CSV 推断功率、频段或质量结果。
+      const value = { record, replay: mappedReplay, replayMap: snapshotReplayMap(draft.config), report, parameters: snapshotMissionResultParameters(draft) }
+      if (!isMissionResultSnapshot(value)) throw new Error('结果未完整结束，或回放与报告的来源不一致。')
+      return value
+    })
     if (!canPublish()) return
     if (log.source.sha256 !== snapshot.report.localEvidence?.eventFile.sha256) throw new Error('筛选索引前事件来源已变化。')
     let canonicalEvents: ContinuousEventArchive | undefined
     if (context) {
       if ('messageDetailsComplete' in log && log.messageDetailsComplete === false) {
         if (!continuousArchiveDirectory) throw new Error('大型事件来源缺少经核验的连续时序归档，拒绝发布不完整 CSV 快照。')
-        canonicalEvents = await readContinuousEventArchive(continuousArchiveDirectory, context, log.source, log.summary.eventCount)
+        canonicalEvents = await measure('核验连续事件归档', () =>
+          readContinuousEventArchive(continuousArchiveDirectory, context, log.source, log.summary.eventCount))
       } else {
-        await writeTimeSeries(output, context, log, log.source.sha256, names)
+        const reused = continuousArchiveDirectory && await measure('核验并复用规范时序文件', async () => {
+          const archive = await readContinuousEventArchive(continuousArchiveDirectory, context, log.source, log.summary.eventCount)
+          await verifyReusableContinuousTimeSeries(output, archive, log.summary.eventCount)
+          return true
+        }).catch(() => false)
+        if (!reused && canPublish()) await measure('写入规范时序文件', () => writeTimeSeries(output, context, log, log.source.sha256, names))
       }
     }
     if (!canPublish()) return
     // Index is published before the result snapshot. A read can therefore never mistake a partial index for a filterable result.
-    await mkdir(this.directory, { recursive: true })
-    await publishReportFilterIndex(this.directory, record, snapshot.report, snapshot.replay, log, { devices, canonicalEvents })
+    await measure('生成报告筛选索引', async () => {
+      await mkdir(this.directory, { recursive: true })
+      await publishReportFilterIndex(this.directory, record, snapshot.report, snapshot.replay, log, { devices, canonicalEvents })
+    })
     if (!canPublish()) return
-    const payload = JSON.stringify(snapshot)
     const pending = join(this.directory, `${record.resultId}.pending`)
-    await writeFile(pending, JSON.stringify({ sha256: hash(payload), payload }), { flag: 'wx' })
+    await measure('序列化并写入结果快照', () => {
+      const payload = JSON.stringify(snapshot)
+      return writeFile(pending, JSON.stringify({ sha256: hash(payload), payload }), { flag: 'wx' })
+    })
     if (!canPublish()) { await unlink(pending); return }
-    // 归档发布时冻结装备参数来源；登记失败则不发布本次结果（与发布目标一致）。
-    let inserted: EquipmentPublishedReference[] | void
-    try { inserted = this.onPublished?.(draft, record) } catch (error) { await unlink(pending); throw error }
-    // 只有快照写入完成后才出现在目录中；不会暴露半份报告。
-    try { await rename(pending, join(this.directory, `${record.resultId}.json`)) } catch (error) {
-      // 提交失败只撤销本次登记并丢弃待发布文件，不删除已重命名的不可变结果。
-      if (inserted) this.onDiscarded?.(inserted)
-      await unlink(pending)
-      throw error
-    }
-    try { await this.writeRecordIndex(record) } catch { /* 索引写入失败时列表回退读取快照 */ }
-    try { await this.writeReportView(await this.buildReportView(snapshot)) } catch { /* 报告视图写入失败时打开时回退完整快照 */ }
+    await measure('发布结果快照', async () => {
+      // 归档发布时冻结装备参数来源；登记失败则不发布本次结果（与发布目标一致）。
+      let inserted: EquipmentPublishedReference[] | void
+      try { inserted = this.onPublished?.(draft, record) } catch (error) { await unlink(pending); throw error }
+      // 只有快照写入完成后才出现在目录中；不会暴露半份报告。
+      try { await rename(pending, join(this.directory, `${record.resultId}.json`)) } catch (error) {
+        // 提交失败只撤销本次登记并丢弃待发布文件，不删除已重命名的不可变结果。
+        if (inserted) this.onDiscarded?.(inserted)
+        await unlink(pending)
+        throw error
+      }
+    })
+    try { await measure('写入结果列表索引', () => this.writeRecordIndex(record)) } catch { /* 索引写入失败时列表回退读取快照 */ }
+    try {
+      const view = await measure('生成轻量报告视图', () => this.buildReportView(snapshot))
+      await measure('写入轻量报告视图', () => this.writeReportView(view))
+    } catch { /* 报告视图写入失败时打开时回退完整快照 */ }
   }
 
   /** 报告视图：优先读轻量快照；缺失时从完整快照构建并回填，打开报告不再加载回放轨迹。 */

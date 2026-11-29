@@ -454,10 +454,17 @@ it.each([true, false])('本机 mission 只向已验证归属的连接发送暂�
   cleanups.push(() => database.close())
   const archive = createEngineFrameArchive(root, () => new Date().toISOString(), { database })
   const finalize = vi.spyOn(archive, 'finalizeCsv')
+  const timedStage = vi.fn<(stage: string) => void>()
+  const measureFinalization = async <T>(stage: string, work: () => Promise<T>): Promise<T> => {
+    timedStage(stage)
+    return work()
+  }
+  let exit!: () => void
+  const exited = new Promise<void>(resolve => { exit = resolve })
   let finish!: (value: { code: number | null }) => void
   const completed = new Promise<{ code: number | null }>(resolve => { finish = resolve })
-  const stop = vi.fn(async () => { finish({ code: 0 }) })
-  const start = vi.fn(async () => ({ pid: 777, startedAt: '2026-11-09T01:00:00Z', entryPath: 'mission.txt', completed, stop }))
+  const stop = vi.fn(async () => { exit(); finish({ code: 0 }) })
+  const start = vi.fn(async () => ({ pid: 777, startedAt: '2026-11-09T01:00:00Z', entryPath: 'mission.txt', exited, completed, stop, measureFinalization }))
   const verifyMissionPeer = vi.fn().mockResolvedValue(owned)
   const server = createMockServer({ port: 0, linkEngineWsUrl: `ws://127.0.0.1:${(upstream.address() as { port: number }).port}/ws/v1`,
     engineFrameArchive: archive,
@@ -505,6 +512,7 @@ it.each([true, false])('本机 mission 只向已验证归属的连接发送暂�
   expect(start).toHaveBeenCalledTimes(1)
   expect(stop).toHaveBeenCalledTimes(1)
   expect(finalize).toHaveBeenCalledTimes(1)
+  expect(timedStage.mock.calls).toEqual([['引擎帧归档']])
   await closed
   expect(messages).toHaveLength(owned ? 2 : 0)
 })

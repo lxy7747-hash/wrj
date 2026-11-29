@@ -657,7 +657,7 @@ describe('EngineFramePanel', () => {
     expect(wrapper.findAll('[data-testid="jammer-action-freq"]').map(el => el.text())).toEqual(['4.5 GHz', '2.5 GHz'])
   })
 
-  it('干扰侦测卡片支持通过开关在 W 与 dBm 之间切换显示干扰功率', async () => {
+  it('干扰侦测卡片支持通过开关在 W 与 dBW 之间切换显示干扰功率', async () => {
     setJammerPowerUnit('W')
     try {
       const runtime = useRuntimeQualityStore()
@@ -685,9 +685,9 @@ describe('EngineFramePanel', () => {
 
       const toggle = mounted.findAllComponents(ElRadioGroup)
         .find(item => item.attributes('data-testid') === 'jammer-power-unit-toggle')!
-      toggle.vm.$emit('update:modelValue', 'dBm')
+      toggle.vm.$emit('update:modelValue', 'dBW')
       await flushPromises()
-      expect(powerValues()).toEqual(['53.01 dBm', '20 dBm'])
+      expect(powerValues()).toEqual(['23.01 dBW', '-10 dBW'])
 
       toggle.vm.$emit('update:modelValue', 'W')
       await flushPromises()
