@@ -27,6 +27,39 @@ async function select(wrapper: VueWrapper, index: number, value: string) {
 afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()) })
 
 describe('本地报告事件时间线筛选', () => {
+  it('精确筛选保留关联节点的名称和实际事件详情，原始代码只在详情中出现', async () => {
+    const { wrapper, evidence } = setup()
+    await wrapper.setProps({
+      sourceNodes: evidence.nodes,
+      evidence: { ...evidence, nodes: evidence.nodes.slice(0, 1) },
+      preciseFilter: true,
+      timeline: [
+        { id: 'LOG-L1', time: 2, type: 'LINK_ADDED_TO_MANAGER', subject: 'A', target: 'B', device: 'tx', stage: 'S1' },
+        { id: 'LOG-L2', time: 3, type: 'PLATFORM_INACTIVE', subject: 'B' },
+        { id: 'LOG-J1', time: 4, type: 'JAMMING_REQUEST_INITIATED', subject: 'B', device: 'jammer-01' },
+      ],
+    })
+    await openTimeline(wrapper)
+    const timeline = wrapper.get('[data-testid="report-event-timeline"]')
+    const titles = timeline.findAll('strong').map(title => title.text())
+    expect(titles[0]).toContain('通信关联登记 · 无人机甲 → 通信车乙')
+    expect(titles[1]).toContain('其他运行事件 · 通信车乙')
+    expect(titles[2]).toContain('干扰请求发起')
+    expect(titles.join(' ')).not.toMatch(/PLATFORM_INACTIVE|JAMMING_REQUEST_INITIATED/)
+    const details = timeline.findAll('details')
+    for (const detail of details) {
+      detail.element.setAttribute('open', '')
+      await detail.trigger('toggle')
+    }
+    expect(details[0]!.text()).toContain('LOG-L1')
+    expect(details[0]!.text()).toContain('tx')
+    expect(details[0]!.text()).toContain('S1')
+    expect(details[1]!.text()).toContain('PLATFORM_INACTIVE')
+    expect(details[2]!.text()).toContain('jammer-01')
+    expect(details[2]!.text()).not.toContain('通信端口')
+    expect(timeline.text()).not.toContain('RUNTIME:')
+  })
+
   it('汇总不显示明细筛选；时间线按节点、关联和时间筛选，空结果可见并可重置', async () => {
     const { wrapper, evidence } = setup()
     const original = structuredClone(evidence)

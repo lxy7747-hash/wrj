@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { apiFetch } from '../../features/shared/api-fetch'
 import { isMissionResultRecord, type MissionResultRecord } from '../../features/results/mission-result'
 import { resolveMockOrigin, useAuthStore } from '../../stores/auth'
@@ -17,8 +18,12 @@ const records = ref<MissionResultRecord[] | null>(null)
 const selected = ref('')
 const loading = ref(false)
 const error = ref('')
+const manageOpen = ref(false)
+const deleting = ref(false)
+const selectedIds = ref<string[]>([])
 let epoch = 0
 const current = computed(() => records.value?.find(r => r.resultId === selected.value))
+const canManage = computed(() => !auth.principal || auth.principal.permissions.includes('SIMULATION_CONTROL'))
 function syncSelected() {
   selected.value = typeof route.query.resultId === 'string' ? route.query.resultId
     : props.view === 'replay' && route.query.source === 'file' ? 'file'
@@ -50,6 +55,80 @@ function select(id: string) {
   if (props.view) void router.push({ path: route.path, query: id === 'file' ? { source: 'file' } : { resultId: id } })
 }
 function refresh() { void load(); emit('refresh') }
+function openManage() {
+  selectedIds.value = []
+  manageOpen.value = true
+}
+function onSelectionChange(rows: MissionResultRecord[]) {
+  selectedIds.value = rows.map(row => row.resultId)
+}
+async function afterDeleted(deletedIds: readonly string[], skippedActiveCount = 0) {
+  const deletedSet = new Set(deletedIds)
+  selectedIds.value = selectedIds.value.filter(id => !deletedSet.has(id))
+  const currentResultId = typeof route.query.resultId === 'string' ? route.query.resultId : ''
+  await load()
+  if (currentResultId && deletedSet.has(currentResultId) && props.view) {
+    const nextId = records.value?.[0]?.resultId
+    if (nextId) await router.replace({ path: route.path, query: { resultId: nextId } })
+    else await router.replace({ path: route.path, query: props.view === 'replay' ? { source: 'file' } : {} })
+  }
+  emit('refresh')
+  if (!records.value?.length) manageOpen.value = false
+  const suffix = skippedActiveCount > 0 ? `（跳过 ${skippedActiveCount} 条正在运行的仿真结果）` : ''
+  ElMessage.success(`已清理 ${deletedIds.length} 条运行结果${suffix}`)
+}
+async function deleteOne(record: MissionResultRecord) {
+  if (deleting.value) return
+  try {
+    await ElMessageBox.confirm(
+      `确定删除「${record.scenarioName}（${formatDateTime(record.completedAt)}）」吗？关联的评估报告、回放快照与引擎帧数据将一并清除且不可恢复。`,
+      '删除运行结果',
+      { type: 'warning', confirmButtonText: '确定删除', cancelButtonText: '取消' },
+    )
+  } catch { return }
+  deleting.value = true
+  try {
+    const response = await apiFetch(`${resolveMockOrigin()}/api/v1/mission-results/${encodeURIComponent(record.resultId)}`, {
+      method: 'DELETE',
+      headers: { 'X-Demo-Role': auth.role },
+    })
+    const payload = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(payload?.error?.message ?? '删除运行结果失败。')
+    await afterDeleted(payload?.data?.deletedIds ?? [record.resultId])
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '删除运行结果失败。')
+  } finally { deleting.value = false }
+}
+async function cleanupResults(clearAll: boolean) {
+  if (deleting.value) return
+  const targetCount = clearAll ? (records.value?.length ?? 0) : selectedIds.value.length
+  if (targetCount === 0) return
+  const message = clearAll
+    ? `确定清空全部 ${targetCount} 条历史运行结果吗？关联的评估报告、回放快照与引擎帧数据将一并清除且不可恢复。`
+    : `确定删除已勾选的 ${targetCount} 条运行结果吗？关联的评估报告、回放快照与引擎帧数据将一并清除且不可恢复。`
+  try {
+    await ElMessageBox.confirm(message, clearAll ? '清空全部运行结果' : '批量删除运行结果', {
+      type: 'warning',
+      confirmButtonText: clearAll ? '确定清空' : '确定删除',
+      cancelButtonText: '取消',
+    })
+  } catch { return }
+  deleting.value = true
+  try {
+    const response = await apiFetch(`${resolveMockOrigin()}/api/v1/mission-results/cleanup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Demo-Role': auth.role },
+      body: JSON.stringify(clearAll ? { clearAll: true } : { resultIds: selectedIds.value }),
+    })
+    const payload = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(payload?.error?.message ?? '运行结果清理失败。')
+    const deletedIds: string[] = Array.isArray(payload?.data?.deletedIds) ? payload.data.deletedIds : []
+    const skipped: string[] = Array.isArray(payload?.data?.skippedActiveIds) ? payload.data.skippedActiveIds : []
+    await afterDeleted(deletedIds, skipped.length)
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '运行结果清理失败。')
+  } finally { deleting.value = false }
+}
 watch(() => [auth.runtimeMode, props.startedAt, props.status], () => { void load() }, { immediate: true })
 watch(() => [route.query.resultId, route.query.archiveId, route.query.source], syncSelected)
 onBeforeUnmount(() => { epoch++ })
@@ -64,13 +143,65 @@ onBeforeUnmount(() => { epoch++ })
         :label="`${record.scenarioName} · 修订 ${record.revision} · ${formatDateTime(record.completedAt)}`" />
     </el-select>
     <el-button :loading="loading || refreshing" @click="refresh">{{ view === 'report' ? '刷新报告' : '刷新结果' }}</el-button>
+    <el-button v-if="canManage && records?.length" data-testid="mission-results-cleanup" @click="openManage">清理结果</el-button>
     <el-button v-if="current && view !== 'replay'" @click="router.push({ path: '/replays', query: { resultId: current.resultId } })">查看回放</el-button>
     <el-button v-if="current && view !== 'report'" @click="router.push({ path: '/reports', query: { resultId: current.resultId } })">查看报告／下载</el-button>
     <span v-if="error" role="alert">{{ error }}</span>
     <span v-else-if="!loading && records?.length === 0">暂无已完成的运行结果</span>
+
+    <el-dialog v-model="manageOpen" title="运行结果清理" width="min(860px, calc(100vw - 2rem))" append-to-body destroy-on-close>
+      <div class="mission-results-dialog__bar">
+        <span>共 {{ records?.length ?? 0 }} 条运行结果{{ selectedIds.length ? `（已选 ${selectedIds.length} 条）` : '' }}</span>
+        <div class="mission-results-dialog__actions">
+          <el-button
+            type="danger"
+            plain
+            data-testid="mission-results-delete-selected"
+            :disabled="!selectedIds.length || deleting"
+            :loading="deleting"
+            @click="cleanupResults(false)"
+          >删除所选{{ selectedIds.length ? `（${selectedIds.length}）` : '' }}</el-button>
+          <el-button
+            type="danger"
+            data-testid="mission-results-clear-all"
+            :disabled="!records?.length || deleting"
+            :loading="deleting"
+            @click="cleanupResults(true)"
+          >清空全部</el-button>
+        </div>
+      </div>
+      <el-table
+        :data="records ?? []"
+        row-key="resultId"
+        max-height="420"
+        stripe
+        empty-text="暂无已完成的运行结果"
+        @selection-change="onSelectionChange"
+      >
+        <el-table-column type="selection" width="46" />
+        <el-table-column prop="scenarioName" label="场景名称" min-width="220" show-overflow-tooltip />
+        <el-table-column prop="revision" label="修订" width="76" />
+        <el-table-column label="完成时间" width="176">
+          <template #default="{ row }">{{ formatDateTime(row.completedAt) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="84" align="right">
+          <template #default="{ row }">
+            <el-button
+              link
+              type="danger"
+              :data-testid="`mission-result-delete-${row.resultId}`"
+              :disabled="deleting"
+              @click="deleteOne(row)"
+            >删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-dialog>
   </div>
 </template>
 
 <style scoped>
 .mission-results { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 10px; min-width: 0; }
+.mission-results-dialog__bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+.mission-results-dialog__actions { display: flex; gap: 8px; }
 </style>

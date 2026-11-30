@@ -252,6 +252,13 @@ describe('引擎帧可靠归档', () => {
     await expect(archive.aggregate('RUN-ARCHIVE', scope, {}, { start: 5, end: 5 })).resolves.toMatchObject({
       missing: ['connectivityDurationS', 'interferenceDurationS'],
     })
+    await expect(archive.loadWithAggregate!(scope.runId, scope, { start: 6, end: 9 })).resolves.toMatchObject({
+      summary: { segmentRows: [] },
+      aggregate: {
+        averageConnectedDurationS: 3, jammingDurationS: 3,
+        jammingDurationTrend: [{ time: 6, value: 0 }, { time: 9, value: 3 }], missing: ['switchCount'],
+      },
+    })
   })
 
   it('节点和链路时长只用所选范围的归档证据，区分明确为零与未记录', async () => {
@@ -295,9 +302,15 @@ describe('引擎帧可靠归档', () => {
     expect(unassociated).toMatchObject({ averageConnectedDurationS: 5, missing: ['interferenceDurationS'] })
     expect(unassociated).not.toHaveProperty('jammingDurationS')
     const noMatch = await archive.aggregate(scope.runId, scope, {}, { ...timeRange, nodeId: 'F' })
-    expect(noMatch).toMatchObject({ missing: ['connectivityDurationS', 'interferenceDurationS'] })
+    expect(noMatch).toMatchObject({ missing: ['connectivityDurationS', 'interferenceDurationS', 'switchCount'] })
     expect(noMatch).not.toHaveProperty('averageConnectedDurationS')
     expect(noMatch).not.toHaveProperty('jammingDurationS')
+    const jammerOnly = await archive.aggregate(scope.runId, scope, {}, { ...timeRange, nodeId: 'Z' })
+    expect(jammerOnly).toMatchObject({ jammingDurationS: 5, missing: ['connectivityDurationS', 'switchCount'] })
+    expect(jammerOnly).not.toHaveProperty('switchCountTrend')
+    await expect(archive.aggregate(scope.runId, scope, {}, { ...timeRange, nodeId: 'B' })).resolves.toMatchObject({
+      averageConnectedDurationS: 0, jammingDurationS: 0, switchCount: 0, missing: [],
+    })
   })
 
   it('累计曲线使用实际归档时刻，保持缺测断点并与当前范围统计一致', async () => {
@@ -335,7 +348,7 @@ describe('引擎帧可靠归档', () => {
     })
     const single = await archive.aggregate(scope.runId, scope, {}, { start: 5, end: 10, includeEnd: false })
     expect(single?.switchCountTrend).toEqual([{ time: 5, value: 0 }])
-    expect(single).not.toHaveProperty('jammingDurationTrend')
+    expect(single?.jammingDurationTrend).toEqual([{ time: 5, value: 0 }, { time: 10, value: 5 }])
     const unknown = await archive.aggregate(scope.runId, scope, {}, { start: 15, end: 20 })
     expect(unknown?.missing).toContain('interferenceDurationS')
     expect(unknown).not.toHaveProperty('jammingDurationS')
@@ -347,6 +360,19 @@ describe('引擎帧可靠归档', () => {
     const empty = await archive.aggregate(scope.runId, scope, {}, { start: 51, end: 60 })
     expect(empty).not.toHaveProperty('switchCountTrend')
     expect(empty).not.toHaveProperty('jammingDurationTrend')
+  })
+
+  it('引擎轮次变化时，即使时刻和帧号相邻也不累计跨轮间隔', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wrj-engine-epoch-')); roots.push(root)
+    const archive = createEngineFrameArchive(root, () => '2026-11-07T00:00:00Z')
+    const scope = { taskId: 'TASK-001', runId: 'RUN-ARCHIVE', scenarioId: 'SCN-001', revision: 1, startedAt: '2026-11-07T00:00:00Z' }
+    const session = await archive.begin(scope)
+    await session.append(frame(5))
+    await session.append({ ...frame(10), engineEpoch: 1 })
+    await session.close()
+    const result = await archive.aggregate(scope.runId, scope, {}, { start: 5, end: 10 })
+    expect(result?.missing).toEqual(['connectivityDurationS', 'interferenceDurationS'])
+    expect(result).not.toHaveProperty('jammingDurationTrend')
   })
 
   it('多段或链路错误不冒充唯一逻辑链路，并按完整归档的筛选范围计算汇总', async () => {
@@ -448,5 +474,56 @@ describe('引擎帧可靠归档', () => {
       expect(fullSegments.body.data.report.localEvidence.engineFrameArchive.segmentRows).toHaveLength(600)
       await api.get(`/api/v1/reports/${baseReport.reportId}/filter?resultId=${resultId}&includeEngineSegments=2`).set(authHeaders).expect(422)
     } finally { await server.close() }
+  })
+
+  it('过滤 GXB -999 哨兵值、纳入卫星中继段，空 jammers 数组补全干扰曲线，跨体制切换不腰斩连通时长', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wrj-engine-report-consistency-')); roots.push(root)
+    const archive = createEngineFrameArchive(root, () => '2026-11-30T00:00:00Z')
+    const scope = { taskId: 'TASK-001', runId: 'RUN-ARCHIVE', scenarioId: 'SCN-001', revision: 1, startedAt: '2026-11-30T00:00:00Z' }
+    const bindings = {
+      'c-1': { type: 'DATALINK' as const, sourcePlatformId: 'R1', targetPlatformId: 'U2' },
+      'sat-1': { type: 'SAT' as const, sourcePlatformId: 'REAR', relayPlatformId: 'SAT', targetPlatformId: 'U2' },
+    }
+    const session = await archive.begin(scope, bindings)
+    const base = frame(0).links[0]!
+    const jamBase = frame(0).jammers[0]!
+    // t=0..1: C-band UP (gxb=-999 无干扰哨兵值, ber=0); jammers=[]
+    // t=2..3: 切到 SAT UP (gxb=20 / 30, ber=0.02 / 0.04); t=2 干扰开启, t=3 干扰结束 jammers=[]
+    const samples: Array<[number, 'c-1' | 'sat-1', number, number, boolean]> = [
+      [0, 'c-1', -999, 0, false],
+      [1, 'c-1', -999, 0, false],
+      [2, 'sat-1', 20, 0.02, true],
+      [3, 'sat-1', 30, 0.04, false],
+    ]
+    for (const [t, lid, gxbDb, ber, jammed] of samples) {
+      const item = frame(t)
+      item.frameId = t
+      item.links = [{
+        ...base,
+        linkId: `SEG-${lid}`,
+        linkIds: [lid],
+        sourcePlatformId: lid === 'c-1' ? 'R1' : 'REAR',
+        targetPlatformId: lid === 'c-1' ? 'U2' : 'SAT',
+        status: 'UP',
+        error: null,
+        quality: { ...base.quality, gxbDb, ber },
+      }]
+      item.jammers = jammed ? [{ ...jamBase, platformId: 'J1', deviceStatus: 'ON' }] : []
+      await session.append(item)
+    }
+    await session.close()
+    const agg = await archive.aggregate(scope.runId, scope, {}, { start: 0, end: 3 })
+    expect(agg).toMatchObject({
+      averageConnectedDurationS: 3,
+      averageGxbDb: 25,
+      averageBer: 0.015,
+      jammingDurationS: 1,
+      jammingDurationTrend: [
+        { time: 0, value: 0 },
+        { time: 2, value: 0 },
+        { time: 3, value: 1 },
+      ],
+      missing: [],
+    })
   })
 })

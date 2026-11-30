@@ -69,9 +69,24 @@ function setConsistency(value: string | number | boolean): void {
 
 const linkCalc = computed(() => readLinkCalcSettings(settings.value.linkCalc))
 const thresholdFields = [
-  { key: 'emergencyThreshold', label: '紧急阈值', hint: '误码率达到或超过紧急阈值时，链路显示中断' },
-  { key: 'warningThreshold', label: '告警阈值', hint: '误码率达到告警阈值且低于紧急阈值时，链路显示劣化' },
-  { key: 'valueThresholdBer', label: '质量阈值', hint: '误码率不高于此值时满足优质链路门限' },
+  {
+    key: 'emergencyThreshold',
+    label: '紧急阈值',
+    hint: '误码率达到或超过此值时，链路判定中断（DOWN）',
+    presets: [1e-3, 1e-4, 1e-5, 1e-6],
+  },
+  {
+    key: 'warningThreshold',
+    label: '告警阈值',
+    hint: '误码率达到此值且低于紧急阈值时，链路判定劣化告警（DEGRADED）',
+    presets: [1e-4, 1e-5, 1e-6, 1e-7],
+  },
+  {
+    key: 'valueThresholdBer',
+    label: '质量阈值',
+    hint: '链路余量与优选计算基准误码率（链路变黄/变红由告警与紧急阈值判定）',
+    presets: [1e-5, 1e-6, 1e-7, 1e-8],
+  },
 ] as const
 type ThresholdKey = (typeof thresholdFields)[number]['key']
 const thresholdRows = computed(() => thresholdFields.map(field => ({
@@ -145,6 +160,54 @@ const thresholdDecimal = new Intl.NumberFormat('en-US', { useGrouping: false, ma
 function thresholdDisplay(value: number): string {
   return Number.isFinite(value) ? thresholdDecimal.format(value) : ''
 }
+
+/** 科学计数法短格式（如 1e-5、2.5e-6），便于在区间标尺、默认徽标与快捷档位中一眼辨识数量级。 */
+function thresholdSci(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '—'
+  if (value >= 0.01) return thresholdDecimal.format(value)
+  const [mantissa, exp] = value.toExponential().split('e')
+  const cleanMantissa = mantissa!.replace(/\.0+$/u, '').replace(/(\.\d*?[1-9])0+$/u, '$1')
+  return `${cleanMantissa}e${Number(exp)}`
+}
+
+function isPresetWithinBounds(key: ThresholdKey, preset: number): boolean {
+  const { emergencyThreshold, warningThreshold, valueThresholdBer } = linkCalc.value
+  const valid = (value: number) => Number.isFinite(value) && value > 0 && value <= 1
+  if (key === 'emergencyThreshold') {
+    const min = valid(warningThreshold) ? warningThreshold : 0
+    return preset >= min && preset <= 1
+  }
+  if (key === 'warningThreshold') {
+    const min = valid(valueThresholdBer) ? valueThresholdBer : 0
+    const max = valid(emergencyThreshold) ? emergencyThreshold : 1
+    return preset >= min && preset <= max
+  }
+  const max = valid(warningThreshold) ? warningThreshold : 1
+  return preset > 0 && preset <= max
+}
+
+function isPresetActive(key: ThresholdKey, preset: number): boolean {
+  const current = linkCalc.value[key]
+  return Number.isFinite(current) && Math.abs(current - preset) <= preset * 1e-9
+}
+
+function selectThresholdPreset(key: ThresholdKey, preset: number): void {
+  if (props.disabled || !isPresetWithinBounds(key, preset)) return
+  updateLinkCalc({ [key]: preset })
+}
+
+const thresholdScale = computed(() => {
+  const { emergencyThreshold, warningThreshold, valueThresholdBer } = linkCalc.value
+  const valid = (value: number) => Number.isFinite(value) && value > 0 && value <= 1
+  const ordered = valid(emergencyThreshold) && valid(warningThreshold) && valid(valueThresholdBer)
+    && emergencyThreshold >= warningThreshold && warningThreshold >= valueThresholdBer
+  return {
+    ordered,
+    emergency: thresholdSci(emergencyThreshold),
+    warning: thresholdSci(warningThreshold),
+    quality: thresholdSci(valueThresholdBer),
+  }
+})
 
 const thresholdRangeText = computed<Record<ThresholdKey, string>>(() => {
   const { emergencyThreshold, warningThreshold, valueThresholdBer } = linkCalc.value
@@ -463,28 +526,66 @@ defineExpose({ revealField })
           <section class="link-settings__subgroup" aria-label="设备失效标定门限">
             <div class="link-settings__subgroup-head">
               <span class="link-settings__subgroup-title">设备失效标定门限</span>
-              <small class="link-settings__hint">按需启用自定义门限（关闭时使用默认误码率，满足 紧急 ≥ 告警 ≥ 质量）</small>
+              <small class="link-settings__hint">误码率（BER）越小通信质量越好；关闭开关时使用默认值（满足 紧急 ≥ 告警 ≥ 质量）</small>
+            </div>
+            <div class="link-settings__ber-scale" :class="{ 'is-invalid': !thresholdScale.ordered }" data-testid="link-calc-ber-scale">
+              <template v-if="thresholdScale.ordered">
+                <div class="link-settings__ber-band is-normal">
+                  <span class="link-settings__ber-band-title">正常</span>
+                  <span class="link-settings__ber-band-range">BER &lt; {{ thresholdScale.warning }}</span>
+                  <small class="link-settings__ber-band-sub">质量基准 ≤ {{ thresholdScale.quality }}</small>
+                </div>
+                <div class="link-settings__ber-band is-warning">
+                  <span class="link-settings__ber-band-title">劣化告警</span>
+                  <span class="link-settings__ber-band-range">{{ thresholdScale.warning }} ≤ BER &lt; {{ thresholdScale.emergency }}</span>
+                </div>
+                <div class="link-settings__ber-band is-emergency">
+                  <span class="link-settings__ber-band-title">中断失效</span>
+                  <span class="link-settings__ber-band-range">BER ≥ {{ thresholdScale.emergency }}</span>
+                </div>
+              </template>
+              <p v-else class="link-settings__ber-scale-warn">当前门限顺序异常，请调整为 紧急 ≥ 告警 ≥ 质量。</p>
             </div>
             <div class="link-settings__failure-list">
               <el-form-item v-for="field in thresholdRows" :key="field.key" class="link-settings__failure-item"
                 :class="{ 'is-enabled': isThresholdEnabled(field.key) }" :error="field.error" :show-message="false">
                 <div class="link-settings__failure-row">
                   <div class="link-settings__failure-head">
-                    <span class="link-settings__failure-label">{{ field.label }}</span>
+                    <div class="link-settings__failure-title">
+                      <span class="link-settings__failure-label">{{ field.label }}</span>
+                      <span v-if="!isThresholdEnabled(field.key)" class="link-settings__failure-badge"
+                        :data-testid="`link-calc-default-${field.key}`">
+                        默认 {{ thresholdDisplay(LINK_CALC_DEFAULTS[field.key]) }}（{{ thresholdSci(LINK_CALC_DEFAULTS[field.key]) }}）
+                      </span>
+                    </div>
                     <el-switch :model-value="isThresholdEnabled(field.key)" :disabled="disabled" :data-testid="`link-calc-enable-${field.key}`"
                       @update:model-value="toggleThreshold(field.key, $event)" />
                   </div>
-                  <el-input v-if="isThresholdEnabled(field.key)" :model-value="thresholdDisplay(linkCalc[field.key])"
-                    :model-modifiers="{ lazy: true }" inputmode="decimal"
-                    :placeholder="`如 ${thresholdDisplay(LINK_CALC_DEFAULTS[field.key])}`" :disabled="disabled"
-                    :aria-describedby="`link-calc-hint-${field.key}`"
-                    :data-testid="`link-calc-${field.key}`" @update:model-value="setThreshold(field.key, $event)" />
+                  <template v-if="isThresholdEnabled(field.key)">
+                    <el-input :model-value="thresholdDisplay(linkCalc[field.key])"
+                      :model-modifiers="{ lazy: true }" inputmode="decimal"
+                      :placeholder="`如 ${thresholdSci(LINK_CALC_DEFAULTS[field.key])} 或 ${thresholdDisplay(LINK_CALC_DEFAULTS[field.key])}`"
+                      :disabled="disabled"
+                      :aria-describedby="`link-calc-hint-${field.key}`"
+                      :data-testid="`link-calc-${field.key}`" @update:model-value="setThreshold(field.key, $event)" />
+                    <div class="link-settings__preset-bar" :data-testid="`link-calc-presets-${field.key}`" role="group"
+                      :aria-label="`${field.label}常用档位`">
+                      <span class="link-settings__preset-caption">常用档位</span>
+                      <button v-for="preset in field.presets" :key="preset" type="button"
+                        class="link-settings__preset-chip"
+                        :class="{ 'is-active': isPresetActive(field.key, preset) }"
+                        :disabled="disabled || !isPresetWithinBounds(field.key, preset)"
+                        :data-testid="`link-calc-preset-${field.key}-${thresholdSci(preset)}`"
+                        @click="selectThresholdPreset(field.key, preset)">
+                        {{ thresholdSci(preset) }}
+                      </button>
+                    </div>
+                  </template>
                   <small :id="`link-calc-hint-${field.key}`" class="link-settings__hint"
                     :class="{ 'link-settings__hint--error': field.error }" aria-live="polite">
                     <template v-if="field.error">{{ field.error }}</template>
                     <template v-else>
                       <span :id="`link-calc-range-${field.key}`">{{ thresholdRangeText[field.key] }}</span>
-                      <template v-if="!isThresholdEnabled(field.key)"> · 默认 {{ thresholdDisplay(LINK_CALC_DEFAULTS[field.key]) }}</template>
                       {{ ` · ${field.hint}` }}
                     </template>
                   </small>
@@ -718,13 +819,96 @@ defineExpose({ revealField })
 .link-settings__strategy-body :deep(.el-form-item__label) { line-height: 1.35; margin-bottom: 0.25rem; font-size: 12px; color: var(--console-text-muted); }
 .link-settings__switch-box { display: flex; align-items: center; gap: 0.5rem; min-height: 32px; padding: 0 0.65rem; border: 1px solid var(--console-border); border-radius: 4px; background: var(--console-bg-elevated); width: 100%; box-sizing: border-box; }
 .link-settings__switch-text { color: var(--console-text-muted); font-size: 12px; }
+.link-settings__ber-scale {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.4rem;
+}
+.link-settings__ber-scale.is-invalid {
+  grid-template-columns: 1fr;
+}
+.link-settings__ber-band {
+  display: grid;
+  align-content: start;
+  gap: 0.12rem;
+  padding: 0.42rem 0.55rem;
+  border-radius: 6px;
+  border: 1px solid var(--console-border);
+  border-top-width: 2px;
+  background: rgb(6 20 34 / 62%);
+}
+.link-settings__ber-band.is-normal { border-top-color: var(--el-color-success); }
+.link-settings__ber-band.is-warning { border-top-color: var(--el-color-warning); }
+.link-settings__ber-band.is-emergency { border-top-color: var(--el-color-danger); }
+.link-settings__ber-band-title { font-size: 12px; font-weight: 600; line-height: 1.3; }
+.link-settings__ber-band.is-normal .link-settings__ber-band-title { color: var(--el-color-success); }
+.link-settings__ber-band.is-warning .link-settings__ber-band-title { color: var(--el-color-warning); }
+.link-settings__ber-band.is-emergency .link-settings__ber-band-title { color: var(--el-color-danger); }
+.link-settings__ber-band-range { color: var(--console-text); font-size: 11px; line-height: 1.35; font-variant-numeric: tabular-nums; }
+.link-settings__ber-band-sub { color: var(--console-text-muted); font-size: 11px; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.link-settings__ber-scale-warn {
+  margin: 0;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid color-mix(in srgb, var(--el-color-danger) 45%, var(--console-border));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--el-color-danger) 10%, transparent);
+  color: var(--el-color-danger);
+  font-size: 12px;
+  line-height: 1.4;
+}
 .link-settings__failure-list { display: grid; gap: 0.5rem; }
 .link-settings__failure-item { margin-bottom: 0 !important; }
 .link-settings__failure-item :deep(.el-form-item__content) { display: block; line-height: normal; }
 .link-settings__failure-row { display: grid; gap: 0.45rem; width: 100%; padding: 0.55rem 0.75rem; border: 1px solid var(--console-border); border-radius: 6px; background: rgb(6 20 34 / 62%); box-sizing: border-box; }
 .link-settings__failure-item.is-enabled .link-settings__failure-row { border-color: color-mix(in srgb, var(--console-cyan) 45%, var(--console-border)); }
 .link-settings__failure-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; min-height: 24px; }
-.link-settings__failure-label { color: var(--console-text); font-size: 12px; line-height: 1.4; }
+.link-settings__failure-title { display: flex; align-items: center; flex-wrap: wrap; gap: 0.45rem; min-width: 0; }
+.link-settings__failure-label { color: var(--console-text); font-size: 12px; font-weight: 600; line-height: 1.4; }
+.link-settings__failure-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.45rem;
+  border: 1px solid color-mix(in srgb, var(--console-cyan) 35%, var(--console-border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--console-cyan) 12%, transparent);
+  color: var(--console-cyan);
+  font-size: 11px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.link-settings__preset-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+.link-settings__preset-caption { color: var(--console-text-muted); font-size: 11px; margin-right: 0.1rem; }
+.link-settings__preset-chip {
+  padding: 0.14rem 0.5rem;
+  border: 1px solid var(--console-border);
+  border-radius: 4px;
+  background: var(--console-bg-elevated);
+  color: var(--console-text);
+  font-size: 11px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+.link-settings__preset-chip:hover:not(:disabled) {
+  border-color: var(--console-cyan);
+  color: var(--console-cyan);
+}
+.link-settings__preset-chip.is-active {
+  border-color: var(--console-cyan);
+  background: color-mix(in srgb, var(--console-cyan) 18%, transparent);
+  color: var(--console-cyan);
+  font-weight: 600;
+}
+.link-settings__preset-chip:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
 .link-settings__reset-hot-links { justify-self: end; }
 .link-settings__empty { margin: 0; color: var(--console-text-muted); font-size: 12px; }
 .link-settings__error { color: var(--el-color-danger); font-size: 12px; }
@@ -758,6 +942,7 @@ defineExpose({ revealField })
   .link-settings__base-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 600px) {
+  .link-settings__ber-scale { grid-template-columns: 1fr; }
   .link-settings__rule-grid { grid-template-columns: 1fr; }
   .link-settings__rule-wide { grid-column: auto; }
 }

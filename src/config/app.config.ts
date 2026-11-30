@@ -14,6 +14,13 @@ export const APP_CONFIG = {
     showRuntimeStatus: false, // 系统运行状态
     showDataExchange: false, // 数据交换与接口
   },
+  /** 空中无人作业集群、前出中继的初始位置和普通航点共用此范围，包含边界。西经、南纬用负数。 */
+  scenarioMapPickBounds: {
+    minLongitude: 117,
+    maxLongitude: 122,
+    minLatitude: 21,
+    maxLatitude: 26,
+  },
   /** 仿真结果写入设置由系统统一维护，不由场景操作员逐项选择。 */
   scenarioOutput: {
     directory: 'output',

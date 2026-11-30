@@ -578,12 +578,12 @@ describe('1112 固定模板 + 受控替换生成器', () => {
     if (clock === 32) expect(pkg.manifest.speed.option).toBe(realtime === false ? 'full' : 'x32')
   })
 
-  it('旧场景缺省倍速沿用 clock_rate 2 / realtime 启用；非实时旧组合按原值保留；非法值报错', () => {
+  it('缺省倍速默认按全速（非实时 / clock_rate 32）生成；非实时旧组合按原值保留；非法值报错', () => {
     const draft = createTemplateScenario()
     delete draft.config.scenario.realtime
     delete draft.config.scenario.environment.simClockSpeed
-    expect(speedLines(buildMissionPackage(draft))).toEqual(['realtime', 'clock_rate 2'])
-    expect(buildMissionPackage(draft).manifest.speed.option).toBe('x2')
+    expect(speedLines(buildMissionPackage(draft))).toEqual(['clock_rate 32'])
+    expect(buildMissionPackage(draft).manifest.speed.option).toBe('full')
     draft.config.scenario.realtime = false
     draft.config.scenario.environment.simClockSpeed = 2
     expect(speedLines(buildMissionPackage(draft))).toEqual(['clock_rate 2'])
@@ -790,5 +790,23 @@ describe('1112 固定模板 + 受控替换生成器', () => {
     const overridden = readCBandUplinkPeakGain(buildMissionPackage(baseline).files['comm_platform_REAR.txt']!)
     expect(overridden.transmitter.peak_gain_dB).toBe(18.5)
     expect(overridden.receiver.peak_gain_dB).toBe(18.5)
+  })
+
+  it('仅本地运行包在 cl_link.distance_set 补写 microwave_link 键以绕过 1127 LinkCalc DLL 缺陷，交付包保持标准结构', () => {
+    const parseTrafficDistance = (text: string) => {
+      const match = /traffic_distance (\[[^\n]+\])/.exec(text)
+      expect(match).not.toBeNull()
+      return JSON.parse(match![1]!) as Array<{ link_type: string; distance?: number; distance_set?: Array<{ dist_seg: string; distance: number }> }>
+    }
+
+    const draft = createTemplateScenario()
+    const deliveryTd = parseTrafficDistance(buildMissionPackage(draft).files['comm_platform_REAR.txt']!)
+    const deliveryCl = deliveryTd.find(item => item.link_type === 'cl_link')!
+    expect(deliveryCl.distance_set!.some(item => item.dist_seg === 'microwave_link')).toBe(false)
+
+    const localTd = parseTrafficDistance(buildMissionPackage(draft, undefined, { linkCalc: 'PRESERVE' }).files['comm_platform_REAR.txt']!)
+    const localCl = localTd.find(item => item.link_type === 'cl_link')!
+    const localMw = localTd.find(item => item.link_type === 'microwave_link')!
+    expect(localCl.distance_set).toContainEqual({ dist_seg: 'microwave_link', distance: localMw.distance })
   })
 })

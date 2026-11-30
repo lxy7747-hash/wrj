@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { LocalReportEvidence, LocalReportFilter } from '../../contracts/domain-models'
+import type { LocalReportEvidence, LocalReportFilter, LocalReportFilterResult } from '../../contracts/domain-models'
 import type { MissionResultParameterComparison } from '../../features/results/mission-result'
-import { EVENT_LABELS, localReportTables, localReportChartRange, localReportMetrics, reportTime } from '../../features/reports/local-report'
+import { EVENT_LABELS, formatReportPortLabel, localReportTables, localReportChartRange, localReportMetrics, reportTime, switchPathLabel } from '../../features/reports/local-report'
 import { localReportMetricBars, localReportMetricCharts, localReportRadarRows } from '../../features/reports/local-report-charts'
 import { qualityReportView } from '../../features/reports/quality-report'
 import { compareRunParameters, type RunParameterComparisonRow } from '../../features/reports/run-parameter-diff'
 import { formatDateTime } from '../../features/shared/date-time'
 import { reportLinkLabel } from '../../features/reports/report-link-label'
+import { ENGINE_SWITCH_REASON_LABELS } from '../../features/situation/engine-narrative'
 import ReportChart from './ReportChart.vue'
 
-const props = withDefaults(defineProps<{ evidence: LocalReportEvidence; generatedTime?: string; filter?: LocalReportFilter; comparison?: MissionResultParameterComparison[]; currentResultId?: string; comparisonLoading?: boolean; filterPending?: boolean; preciseFilter?: boolean; timeline?: Array<{ id: string; time: number; type: string; subject: string; target?: string }>; timelineTotal?: number; hasQualityEvidence?: boolean }>(), { comparison: () => [], comparisonLoading: false, preciseFilter: false, timeline: () => [], timelineTotal: 0, hasQualityEvidence: false })
+const props = withDefaults(defineProps<{ evidence: LocalReportEvidence; sourceNodes?: LocalReportEvidence['nodes']; generatedTime?: string; filter?: LocalReportFilter; comparison?: MissionResultParameterComparison[]; currentResultId?: string; comparisonLoading?: boolean; filterPending?: boolean; preciseFilter?: boolean; timeline?: LocalReportFilterResult['timeline']; timelineTotal?: number; hasQualityEvidence?: boolean }>(), { comparison: () => [], comparisonLoading: false, preciseFilter: false, timeline: () => [], timelineTotal: 0, hasQualityEvidence: false })
 const emit = defineEmits<{ (event: 'load-comparisons'): void; (event: 'load-quality-evidence'): void; (event: 'load-engine-segments'): void }>()
 const tables = computed(() => localReportTables(props.evidence))
 const qualityView = computed(() => props.evidence.quality === undefined ? null : qualityReportView(props.evidence.quality, props.evidence))
@@ -36,8 +37,8 @@ const engineEvents = computed(() => (engineArchive.value?.eventRows ?? []).filte
 const engineSegments = computed(() => (engineArchive.value?.segmentRows ?? []).filter(row => inRange(row.simulationTime)
   && (!nodeId.value || row.segment.sourcePlatformId === nodeId.value || row.segment.targetPlatformId === nodeId.value)
   && matchesSelectedConnection(row.segment.sourcePlatformId, row.segment.targetPlatformId)))
-const enginePath = (nodes: { platformId: string | null; inPort: string | null; outPort: string | null }[]) => nodes.length
-  ? nodes.map(node => `${nodeName(node.platformId ?? '未提供')}（入:${node.inPort ?? '未提供'}；出:${node.outPort ?? '未提供'}）`).join(' → ') : '暂无数据'
+const enginePath = (nodes: { platformId: string | null; platformName: string | null; inPort: string | null; outPort: string | null }[], fallback: string | null = null) =>
+  switchPathLabel(nodes, nodeNames.value, fallback)
 const radarMetricRows = computed(() => localReportRadarRows(props.evidence, metricRows.value))
 const metricBars = computed(() => localReportMetricBars(metricRows.value))
 const qualitySourceRange = computed(() => localReportChartRange(props.evidence, props.evidence.quality?.source.fileName ?? '质量数据', props.filter))
@@ -63,7 +64,7 @@ const rangeError = computed(() => from.value !== null && to.value !== null && fr
 const connection = computed(() => props.evidence.connections.find(row => row.eventId === connectionId.value))
 const availableConnections = computed(() => props.evidence.connections.filter(row => !nodeId.value
   || [row.sourcePlatformId, row.targetPlatformId].includes(nodeId.value)))
-const nodeNames = computed(() => new Map(props.evidence.nodes.map(node => [node.platformId, node.name])))
+const nodeNames = computed(() => new Map((props.sourceNodes ?? props.evidence.nodes).map(node => [node.platformId, node.name])))
 const connectionOptions = computed(() => availableConnections.value.map(row => ({
   value: row.eventId,
   label: `${nodeName(row.sourcePlatformId)} → ${nodeName(row.targetPlatformId)} · ${row.eventId}`,
@@ -92,33 +93,216 @@ const qualitySwitches = computed(() => (props.evidence.quality?.switchEvents ?? 
     && sample.destPlatform === connection.value!.targetPlatformId)) return false
   return true
 }))
+interface TimelineDetailRow {
+  label: string
+  value: string
+  sub?: string
+  tone?: 'old' | 'new' | 'warn' | 'muted'
+}
+interface TimelineItem {
+  id: string
+  time: number
+  category: string
+  tagType: 'primary' | 'success' | 'warning' | 'danger' | 'info'
+  text: string
+  details: TimelineDetailRow[]
+}
+const directionLabel = (direction: string) => direction === 'FORWARD' ? '前向' : direction === 'REVERSE' ? '返向' : '方向未提供'
+const directionDetailLabel = (direction: string) => direction === 'FORWARD' ? '前向（FORWARD）' : direction === 'REVERSE' ? '返向（REVERSE）' : '方向未提供'
+const engineEventLabels: Readonly<Record<string, string>> = {
+  ...ENGINE_SWITCH_REASON_LABELS, JAM_ON: '起扰', JAM_OFF: '停扰',
+}
+const runtimeEventLabel = (type: string) => type === 'LINK_SWITCH' ? '链路切换' : EVENT_LABELS[type] ?? '其他运行事件'
+const runtimeTagType = (type: string): TimelineItem['tagType'] => {
+  if (type === 'LINK_SWITCH') return 'warning'
+  if (type === 'COMM_TURNED_ON' || type === 'MOVER_TURNED_ON' || type === 'SIMULATION_STARTING') return 'success'
+  if (type === 'COMM_TURNED_OFF' || type === 'JAMMING_REQUEST_INITIATED') return 'danger'
+  return 'info'
+}
+const engineEventTagType = (type: string | null | undefined): TimelineItem['tagType'] => {
+  if (!type) return 'info'
+  if (type === 'JAM_ON' || type === 'into_jamm' || type === 'ber_switch') return 'danger'
+  if (type === 'JAM_OFF' || type === 'release_jamm' || type === 'release_detect') return 'success'
+  if (type === 'into_detect' || type === 'esm_info' || type === 'alarm_switch') return 'warning'
+  return 'info'
+}
+const formatBerValue = (ber: number | null | undefined): string => {
+  if (ber === null || ber === undefined || !Number.isFinite(ber)) return '暂无数据'
+  return ber === 0 ? '0' : ber.toExponential(2)
+}
+const isOpaqueHashId = (value: string | null | undefined): boolean => Boolean(value && /^[0-9a-f]{16,}$/iu.test(value))
+const formatSwitchReasons = (reasons: ReadonlyArray<{ linkId: string | null; reasons: readonly string[] }>): string => {
+  const parts = reasons.map(reason => {
+    const text = reason.reasons.map(code => {
+      const label = ENGINE_SWITCH_REASON_LABELS[code]
+      return label ? `${label}（${code}）` : code
+    }).join('、') || '暂无数据'
+    if (reason.linkId && !isOpaqueHashId(reason.linkId)) return `${reason.linkId}：${text}`
+    return text
+  })
+  return parts.join('；') || '暂无数据'
+}
 const timeline = computed(() => {
-  const runtime = props.preciseFilter
-    ? props.timeline.map(row => ({ id: `RUNTIME:${row.id}`, time: row.time, text: `${EVENT_LABELS[row.type] ?? row.type} · ${nodeName(row.subject)}${row.target ? ` → ${nodeName(row.target)}` : ''}` }))
+  const runtime: TimelineItem[] = props.preciseFilter
+    ? props.timeline.map(row => {
+      const label = runtimeEventLabel(row.type)
+      const subject = row.subject && row.subject !== '未提供' ? nodeName(row.subject) : ''
+      const target = row.target ? nodeName(row.target) : ''
+      const participants = target ? `${subject ? `${subject} → ` : '目标 '}${target}` : subject
+      const details: TimelineDetailRow[] = [
+        { label: '事件类型', value: `${label}（${row.type}）` },
+      ]
+      if (subject) details.push({ label: target ? '源节点' : '所属节点', value: subject })
+      if (target) details.push({ label: '目标节点', value: target })
+      if (row.device) details.push({ label: '设备', value: formatReportPortLabel(row.device, true) })
+      if (row.stage) details.push({ label: '任务阶段', value: row.stage })
+      details.push({ label: '事件编号', value: row.id, tone: 'muted' })
+      return {
+        id: `RUNTIME:${row.id}`,
+        time: row.time,
+        category: label,
+        tagType: runtimeTagType(row.type),
+        text: [label, participants].filter(Boolean).join(' · '),
+        details,
+      }
+    })
     : [
-      ...connections.value.map(row => ({ id: `RUNTIME:${row.eventId}`, time: row.time, text: `通信关联登记 · ${nodeName(row.sourcePlatformId)} → ${nodeName(row.targetPlatformId)}` })),
-      ...deviceEvents.value.map(row => ({ id: `RUNTIME:${row.eventId}`, time: row.time, text: `${EVENT_LABELS[row.type] ?? row.type} · ${nodeName(row.platformId)} · ${row.deviceId}` })),
-      ...switches.value.map(row => ({ id: `RUNTIME:${row.eventId}`, time: row.time, text: `链路切换 · ${row.demandId} · ${row.fromLinkId ?? row.fromDeviceId} → ${row.toLinkId ?? row.toDeviceId}` })),
+      ...connections.value.map(row => {
+        const srcName = nodeName(row.sourcePlatformId)
+        const dstName = nodeName(row.targetPlatformId)
+        return {
+          id: `RUNTIME:${row.eventId}`,
+          time: row.time,
+          category: '通信关联登记',
+          tagType: 'info' as const,
+          text: `通信关联登记 · ${srcName} → ${dstName}（${formatReportPortLabel(row.sourceDeviceId)}）`,
+          details: [
+            { label: '源端', value: `${srcName} · ${formatReportPortLabel(row.sourceDeviceId, true)}` },
+            { label: '目标端', value: `${dstName} · ${formatReportPortLabel(row.targetDeviceId, true)}` },
+            { label: '关联范围', value: row.scope === 'INTERNAL' ? '平台内部关联' : '跨平台通信关联' },
+            { label: '事件编号', value: row.eventId, tone: 'muted' as const },
+          ],
+        }
+      }),
+      ...deviceEvents.value.map(row => {
+        const label = runtimeEventLabel(row.type)
+        const platName = nodeName(row.platformId)
+        return {
+          id: `RUNTIME:${row.eventId}`,
+          time: row.time,
+          category: label,
+          tagType: runtimeTagType(row.type),
+          text: `${label} · ${platName} · ${formatReportPortLabel(row.deviceId)}`,
+          details: [
+            { label: '事件类型', value: `${label}（${row.type}）` },
+            { label: '所属平台', value: platName },
+            { label: '设备', value: formatReportPortLabel(row.deviceId, true) },
+            { label: '事件编号', value: row.eventId, tone: 'muted' as const },
+          ],
+        }
+      }),
+      ...switches.value.map(row => {
+        const fromLabel = row.fromLinkId ?? formatReportPortLabel(row.fromDeviceId, true)
+        const toLabel = row.toLinkId ?? formatReportPortLabel(row.toDeviceId, true)
+        const details: TimelineDetailRow[] = [
+          { label: '关联业务', value: row.demandId },
+          { label: '切换前', value: fromLabel, tone: 'old' },
+          { label: '切换后', value: toLabel, tone: 'new' },
+        ]
+        if (row.stableChecks !== null) details.push({ label: '连续稳定检查', value: `${row.stableChecks} 次` })
+        if (row.ruleId) details.push({ label: '触发规则', value: row.ruleId })
+        details.push({ label: '事件编号', value: row.eventId, tone: 'muted' })
+        return {
+          id: `RUNTIME:${row.eventId}`,
+          time: row.time,
+          category: '链路切换',
+          tagType: 'warning' as const,
+          text: `链路切换 · ${row.demandId} · ${fromLabel} → ${toLabel}`,
+          details,
+        }
+      }),
     ]
-  const quality = qualitySwitches.value.map(row => ({
-    id: `QUALITY:${row.eventId}`,
-    time: row.time,
-    text: `质量链路切换 · ${row.direction} · ${row.oldLinkId} → ${row.newLinkId} · ${row.decision} · ${row.reason} · 来源 ${props.evidence.quality!.source.fileName}`,
-  }))
-  const engine = [
-    ...engineSwitches.value.map((row, index) => ({
-      // 同帧同路径的前/返向或重复上游事件都必须保留，索引对应摘要中的原始行序。
-      id: `ENGINE_SWITCH:${row.engineEpoch}:${row.frameId}:${row.value.pathId}:${row.value.direction}:${index}`,
-      time: row.simulationTime,
-      text: `引擎路径切换 · ${row.value.direction} · ${row.value.pathId}`,
-      detail: `源轮次/帧/时刻：${row.engineEpoch}/${row.frameId}/${row.simulationTime}；旧路径 ${row.value.oldPathId ?? '暂无数据'} · ${enginePath(row.value.oldNodes)}；新路径 ${row.value.pathId} · ${enginePath(row.value.nodes)}；原因 ${row.value.reasons.map(reason => `${reason.linkId ?? '未提供'}:${reason.reasons.join('、') || '暂无数据'}`).join('；') || '暂无数据'}`,
-    })),
-    ...engineEvents.value.map((row, index) => ({
-      id: `ENGINE_EVENT:${row.engineEpoch}:${row.frameId}:${row.value.pathId ?? '无路径'}:${row.value.type ?? '未提供'}:${row.value.uavIds.join(',')}:${row.value.jammerIds.join(',')}:${index}`,
-      time: row.simulationTime,
-      text: `引擎事件 · ${row.value.type ?? '未提供'} · 路径 ${row.value.pathId ?? '暂无数据'}`,
-      detail: `源轮次/帧/时刻：${row.engineEpoch}/${row.frameId}/${row.simulationTime}；任务节点 ${row.value.uavIds.map(nodeName).join('、') || '暂无数据'}；干扰节点 ${row.value.jammerIds.map(nodeName).join('、') || '暂无数据'}`,
-    })),
+  const quality: TimelineItem[] = qualitySwitches.value.map(row => {
+    const decisionText = row.decision === 'ACCEPTED' ? '已接受' : '已拒绝'
+    const reasonText = row.reason === 'BER_IMPROVED'
+      ? `误码率改善（${row.reason}）`
+      : ENGINE_SWITCH_REASON_LABELS[row.reason]
+        ? `${ENGINE_SWITCH_REASON_LABELS[row.reason]}（${row.reason}）`
+        : row.reason
+    const details: TimelineDetailRow[] = [
+      { label: '切换方向', value: directionDetailLabel(row.direction) },
+      { label: '链路变化', value: `${row.oldLinkId} → ${row.newLinkId}`, tone: 'new' },
+      { label: '判定结果', value: decisionText, tone: row.decision === 'ACCEPTED' ? 'new' : 'warn' },
+      { label: '误码率变化', value: `${formatBerValue(row.oldBer)} → ${formatBerValue(row.newBer)}` },
+      { label: '切换原因', value: reasonText, tone: 'warn' },
+      { label: '数据来源', value: props.evidence.quality!.source.fileName },
+      { label: '事件编号', value: row.eventId, tone: 'muted' },
+    ]
+    return {
+      id: `QUALITY:${row.eventId}`,
+      time: row.time,
+      category: '质量链路切换',
+      tagType: row.decision === 'ACCEPTED' ? 'warning' : 'info',
+      text: `质量链路切换 · ${directionLabel(row.direction)} · ${row.oldLinkId} → ${row.newLinkId} · ${decisionText}`,
+      details,
+    }
+  })
+  const engine: TimelineItem[] = [
+    ...engineSwitches.value.map((row, index) => {
+      const endpoints = row.value.sourcePlatformId || row.value.targetPlatformId
+        ? `${nodeName(row.value.sourcePlatformId, row.value.sourceName)} → ${nodeName(row.value.targetPlatformId, row.value.targetName)}`
+        : row.value.pathId
+      const details: TimelineDetailRow[] = [
+        { label: '切换方向', value: directionDetailLabel(row.value.direction) },
+        {
+          label: '切换前路径',
+          value: enginePath(row.value.oldNodes, row.value.oldPathId),
+          sub: row.value.oldPathId ? `路径标识：${row.value.oldPathId}` : undefined,
+          tone: 'old',
+        },
+        {
+          label: '切换后路径',
+          value: enginePath(row.value.nodes, row.value.pathId),
+          sub: `路径标识：${row.value.pathId}`,
+          tone: 'new',
+        },
+        { label: '触发原因', value: formatSwitchReasons(row.value.reasons), tone: 'warn' },
+      ]
+      if (row.value.transTypes.length) {
+        details.push({ label: '承载业务', value: row.value.transTypes.join('、') })
+      }
+      details.push({ label: '记录来源', value: `源轮次/帧/时刻：${row.engineEpoch}/${row.frameId}/${row.simulationTime}`, tone: 'muted' })
+      return {
+        // 同帧同路径的前/返向或重复上游事件都必须保留，索引对应摘要中的原始行序。
+        id: `ENGINE_SWITCH:${row.engineEpoch}:${row.frameId}:${row.value.pathId}:${row.value.direction}:${index}`,
+        time: row.simulationTime,
+        category: '引擎路径切换',
+        tagType: 'warning' as const,
+        text: `引擎路径切换 · ${directionLabel(row.value.direction)} · ${endpoints}`,
+        details,
+      }
+    }),
+    ...engineEvents.value.map((row, index) => {
+      const typeLabel = row.value.type ? engineEventLabels[row.value.type] ?? '其他事件' : '类型未提供'
+      const uavText = engineEventNodes(row.value.uavIds, row.value.uavNames)
+      const jammerText = engineEventNodes(row.value.jammerIds, row.value.jammerNames)
+      const actorSummary = [jammerText !== '暂无数据' ? jammerText : '', uavText !== '暂无数据' ? uavText : ''].filter(Boolean).join(' → ')
+      const details: TimelineDetailRow[] = [
+        { label: '事件类型', value: row.value.type ? `${typeLabel}（${row.value.type}）` : typeLabel, tone: engineEventTagType(row.value.type) === 'danger' ? 'warn' : undefined },
+        { label: '干扰节点', value: jammerText },
+        { label: '任务节点', value: uavText },
+      ]
+      if (row.value.pathId) details.push({ label: '关联路径', value: row.value.pathId })
+      details.push({ label: '记录来源', value: `源轮次/帧/时刻：${row.engineEpoch}/${row.frameId}/${row.simulationTime}`, tone: 'muted' })
+      return {
+        id: `ENGINE_EVENT:${row.engineEpoch}:${row.frameId}:${row.value.pathId ?? '无路径'}:${row.value.type ?? '未提供'}:${row.value.uavIds.join(',')}:${row.value.jammerIds.join(',')}:${index}`,
+        time: row.simulationTime,
+        category: '引擎事件',
+        tagType: engineEventTagType(row.value.type),
+        text: [`引擎事件 · ${typeLabel}`, actorSummary || (row.value.pathId ? `路径 ${row.value.pathId}` : '')].filter(Boolean).join(' · '),
+        details,
+      }
+    }),
   ]
   const seen = new Set<string>()
   return [...runtime, ...quality, ...engine].filter(event => seen.has(event.id) ? false : (seen.add(event.id), true))
@@ -167,7 +351,10 @@ function comparisonRowName(row: RunParameterComparisonRow): string {
     ? reportLinkLabel(row.id, row.index ?? 0, row.type)
     : comparisonJammerName(row.id, row.index ?? 0)
 }
-function nodeName(id: string): string { return nodeNames.value.get(id) ?? id }
+function nodeName(id: string | null, recordedName?: string | null): string { return nodeNames.value.get(id ?? '') ?? (recordedName || id || '未提供') }
+function engineEventNodes(ids: readonly string[], names: readonly string[]): string {
+  return (ids.length ? ids.map((id, index) => nodeName(id, names[index])) : names).join('、') || '暂无数据'
+}
 function resetFilters(): void { nodeId.value = ''; connectionId.value = ''; from.value = null; to.value = null; page.value = 1 }
 watch(() => props.evidence, resetFilters)
 watch(nodeId, () => {
@@ -216,13 +403,35 @@ watch([nodeId, connectionId, from, to], () => { page.value = 1 })
       </el-tab-pane>
       <el-tab-pane label="雷达图" name="雷达图" lazy>
         <div data-testid="report-radar-chart">
-          <ReportChart v-if="radarMetricRows.length" title="五项评估指标" unit="" :rows="radarMetricRows" radar use-echarts hide-source :source-range="qualitySourceRange" :generated-time="generatedTime" />
+          <ReportChart v-if="radarMetricRows.length" title="五项评估指标" unit="分" :rows="radarMetricRows" radar use-echarts hide-source :source-range="qualitySourceRange" :generated-time="generatedTime" />
           <el-empty v-else description="暂无数据" />
         </div>
       </el-tab-pane>
       <el-tab-pane label="事件时间线" name="事件时间线" lazy>
         <el-timeline v-if="timeline.length" data-testid="report-event-timeline">
-          <el-timeline-item v-for="event in timeline.slice((page - 1) * 50, page * 50)" :key="event.id" :timestamp="reportTime(event.time)"><strong>{{ event.text }}</strong><details><summary>查看事件详情</summary><p>{{ event.id }}</p><p v-if="event.detail">{{ event.detail }}</p></details></el-timeline-item>
+          <el-timeline-item
+            v-for="event in timeline.slice((page - 1) * 50, page * 50)"
+            :key="event.id"
+            :timestamp="reportTime(event.time)"
+            :type="event.tagType"
+          >
+            <div class="timeline-item-header">
+              <el-tag :type="event.tagType" size="small" effect="light">{{ event.category }}</el-tag>
+              <strong class="timeline-item-title">{{ event.text }}</strong>
+            </div>
+            <details class="timeline-detail">
+              <summary>查看事件详情</summary>
+              <dl class="timeline-detail-card">
+                <div v-for="(item, idx) in event.details" :key="`${item.label}-${idx}`" class="timeline-detail-row" :class="item.tone && `is-${item.tone}`">
+                  <dt>{{ item.label }}</dt>
+                  <dd>
+                    <span class="timeline-detail-value">{{ item.value }}</span>
+                    <small v-if="item.sub" class="timeline-detail-sub">{{ item.sub }}</small>
+                  </dd>
+                </div>
+              </dl>
+            </details>
+          </el-timeline-item>
         </el-timeline>
         <p v-if="preciseFilter && timelineTotal > timeline.length" class="scope-note">运行日志共 {{ timelineTotal }} 条，时间线仅展示部分记录。</p>
         <el-empty v-if="!timeline.length" description="暂无符合条件的数据" />
@@ -382,5 +591,33 @@ watch([nodeId, connectionId, from, to], () => { page.value = 1 })
 .comparison-items { margin: 0; padding: 0; list-style: none; }
 .comparison-items > li + li { margin-top: 0.5rem; padding-top: 0.5rem; border-top: 1px solid var(--el-border-color-lighter); }
 .connection-pagination { flex: 0 0 auto; padding-top: 12px; }
-.scope-note { color: var(--el-text-color-secondary); font-size: 12px; text-align: center;}
+.scope-note { color: var(--el-text-color-secondary); font-size: 12px; text-align: center; }
+.timeline-item-header { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.timeline-item-title { font-weight: 600; color: var(--el-text-color-primary); line-height: 1.4; }
+.timeline-detail { margin-top: 0.4rem; }
+.timeline-detail > summary { cursor: pointer; font-size: var(--el-font-size-small); color: var(--el-color-primary); user-select: none; }
+.timeline-detail-card {
+  margin: 0.5rem 0 0;
+  padding: 0.65rem 0.85rem;
+  display: grid;
+  gap: 0.45rem;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+  background: var(--el-fill-color-lighter);
+}
+.timeline-detail-row {
+  display: grid;
+  grid-template-columns: 6.5rem minmax(0, 1fr);
+  gap: 0.25rem 0.75rem;
+  align-items: baseline;
+  font-size: var(--el-font-size-small);
+  line-height: 1.5;
+}
+.timeline-detail-row dt { margin: 0; color: var(--el-text-color-secondary); font-weight: 500; }
+.timeline-detail-row dd { margin: 0; display: grid; gap: 0.125rem; color: var(--el-text-color-primary); overflow-wrap: anywhere; }
+.timeline-detail-row.is-old .timeline-detail-value { color: var(--el-text-color-secondary); }
+.timeline-detail-row.is-new .timeline-detail-value { color: var(--el-color-primary); font-weight: 500; }
+.timeline-detail-row.is-warn .timeline-detail-value { color: var(--el-color-warning-dark-2, var(--el-color-warning)); font-weight: 500; }
+.timeline-detail-row.is-muted .timeline-detail-value { color: var(--el-text-color-secondary); font-size: 12px; }
+.timeline-detail-sub { color: var(--el-text-color-secondary); font-size: 12px; }
 </style>

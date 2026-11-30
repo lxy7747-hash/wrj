@@ -9,7 +9,8 @@ import { formatDateTime } from '../../src/features/shared/date-time'
 import LocalReportTabs from '../../src/components/reports/LocalReportTabs.vue'
 import { useReportStore, isReport } from '../../src/stores/report'
 import { useAuthStore } from '../../src/stores/auth'
-import { isLocalReport, isLocalReportExport, localReportTables } from '../../src/features/reports/local-report'
+import { isLocalReport, isLocalReportExport, localReportMetrics, localReportTables } from '../../src/features/reports/local-report'
+import { localReportMetricBars, localReportMetricCharts, localReportRadarRows } from '../../src/features/reports/local-report-charts'
 import { attachQualityReport } from '../../src/features/reports/quality-report'
 import { LOCAL_REPORT, LOCAL_EXPORT, LOCAL_QUALITY_REPORT } from '../fixtures/local-report'
 import type { EngineFrameArchiveSummary, LocalReportFilterResult, LocalSwitchEvent } from '../../src/contracts/domain-models'
@@ -18,6 +19,15 @@ import { LATEST_FRAME_REPORT } from '../fixtures/engine-frame/latest-report'
 
 const response = (data: unknown) => ({ ok: true, json: async () => ({ ok: true, data }) }) as Response
 afterEach(() => { vi.unstubAllGlobals(); document.body.innerHTML = '' })
+
+async function expandedTimeline(wrapper: VueWrapper) {
+  const timeline = wrapper.get('[data-testid="report-event-timeline"]')
+  for (const detail of timeline.findAll('details')) {
+    detail.element.setAttribute('open', '')
+    await detail.trigger('toggle')
+  }
+  return timeline
+}
 
 describe('本地文件报告页面与信任边界', () => {
   it('主报告不展示运行明细，也不把内部缺失原因写成引擎故障', async () => {
@@ -128,7 +138,7 @@ describe('本地文件报告页面与信任边界', () => {
     expect(radar.text()).not.toContain('quality.csv')
     expect(radar.text()).toContain('平均连通时长')
     expect(radar.findAll('li')).toHaveLength(3)
-    expect(radar.findAll('li').map(item => item.text())).toContain('平均误码率：0')
+    expect(radar.findAll('li').map(item => item.text())).toContain('平均误码率：原值 3.33e-2（评分 0 分）')
     await wrapper.setProps({ preciseFilter: true, filter: { nodeId: 'A', linkId: 'L-1', stage: 'PH-1', from: 0, to: 1 } })
     expect(radar.text()).not.toContain('quality.csv')
     await wrapper.setProps({ evidence: LOCAL_REPORT.localEvidence })
@@ -152,7 +162,7 @@ describe('本地文件报告页面与信任边界', () => {
       }))
       const charts = getCharts()
       expect(charts.get('误码率随时间变化')?.rows).toMatchObject([{ time: 0.25 }, { time: 1.25 }])
-      expect(charts.get('连通时长随时间变化')?.rows).toMatchObject([{ time: 0.25, value: 2 / 3 }])
+      expect(charts.get('连通时长随时间变化')?.rows).toMatchObject([{ time: 0.25, value: 0 }, { time: 1.25, value: 2 / 3 }])
       expect(charts.get('干扰持续时长随时间变化')?.rows).toMatchObject([{ time: 0.25, value: 0 }, { time: 1.25, value: 0 }])
       expect(charts.get('切换次数随时间变化')).toMatchObject({
         stepEnd: true, rows: [{ time: 0, value: 0 }, { time: 0.75, value: 1 }, { time: 10, value: 1 }],
@@ -196,6 +206,24 @@ describe('本地文件报告页面与信任边界', () => {
       expect(rows('干扰持续时长随时间变化')).toMatchObject(jammingDurationTrend)
     } finally { wrapper.unmount() }
   })
+  it('干扰站没有链路切换证据时保持缺测，时长和雷达分数使用应用后的时间范围', () => {
+    const evidence = structuredClone(LOCAL_REPORT.localEvidence)
+    evidence.startTimeS = 20
+    evidence.endTimeS = 30
+    evidence.engineFrameArchive = {
+      sourceSha256: 'd'.repeat(64), frameCount: 100, firstSimulationTime: 0, lastSimulationTime: 100,
+      missingFieldNames: [], segmentRows: [], switchRows: [], eventRows: [],
+      aggregate: { uniqueSingleSegmentCount: 0, switchCount: 0, jammingDurationS: 2, missing: ['switchCount'],
+        jammingDurationTrend: [{ time: 20, value: 0 }, { time: 30, value: 2 }] },
+    }
+    const metrics = localReportMetrics(evidence)
+    expect(metrics.find(row => row.key === 'switches')?.display).toBe('暂无数据')
+    expect(localReportMetricBars(metrics).find(row => row.key === 'switches')?.rows).toEqual([])
+    const charts = localReportMetricCharts(evidence)
+    expect(charts.find(row => row.key === 'switches')?.rows).toEqual([])
+    expect(charts.find(row => row.key === 'jamming')?.rows.at(-1)?.value).toBe(2)
+    expect(localReportRadarRows(evidence)).toEqual([{ label: '干扰持续时长', value: 80, displayValue: '0分2秒' }])
+  })
   it('表单编辑不改变已应用范围，非法区间仍可重置，重新加载清除旧条件', async () => {
     const pinia = createPinia(); setActivePinia(pinia)
     const record = { resultId: 'RESULT-11111111-1111-4111-8111-111111111111', scenarioId: 'SCN-001', scenarioName: '运行结果', revision: 1,
@@ -222,7 +250,7 @@ describe('本地文件报告页面与信任边界', () => {
     await wrapper.findAll('button').find(button => button.text() === '应用精确筛选')!.trigger('click')
     await flushPromises()
     expect(apply).toHaveBeenLastCalledWith({ nodeId: 'A', from: 1, to: 3 })
-    expect(wrapper.get('[data-testid="report-applied-filter"]').text()).toContain('节点 A；1～3 秒')
+    expect(wrapper.get('[data-testid="report-applied-filter"]').text()).toContain('节点 无人机甲；1～3 秒')
     expect(wrapper.get('[data-testid="report-export"]').text()).toBe('导出筛选报告')
     expect(selects).toHaveLength(2)
     inputs[0]!.vm.$emit('update:modelValue', 5)
@@ -330,10 +358,10 @@ describe('本地文件报告页面与信任边界', () => {
         { label: '切换次数', value: 1, displayValue: filteredCards['切换次数'] },
       ])
       const radarRows = charts().find(chart => chart.radar)!.rows
-      expect(radarRows).toContainEqual({ label: '切换次数', value: 95 })
-      expect(radarRows).toContainEqual({ label: '平均误码率', value: 0 })
+      expect(radarRows).toContainEqual({ label: '切换次数', value: 95, displayValue: filteredCards['切换次数'] })
+      expect(radarRows).toContainEqual({ label: '平均误码率', value: 0, displayValue: filteredCards['平均误码率'] })
       await tab('事件时间线')
-      const timeline = wrapper.get('[data-testid="report-event-timeline"]').text()
+      const timeline = (await expandedTimeline(wrapper)).text()
       expect(timeline).toContain('LOG-L2')
       expect(timeline).not.toContain('LOG-L1')
     } finally { wrapper.unmount() }
@@ -345,7 +373,7 @@ describe('本地文件报告页面与信任边界', () => {
       global: { plugins: [ElementPlus] } })
     await wrapper.findAll('.el-tabs__item').find(tab => tab.text() === '事件时间线')!.trigger('click')
     await flushPromises()
-    expect(wrapper.get('[data-testid="report-event-timeline"]').text()).toContain('LOG-L1')
+    expect((await expandedTimeline(wrapper)).text()).toContain('LOG-L1')
     expect(wrapper.findAll('.el-empty').some(empty => empty.text().includes('暂无符合条件的数据'))).toBe(false)
     await wrapper.findAll('.el-tabs__item').find(tab => tab.text() === '柱状图')!.trigger('click')
     await flushPromises()
@@ -363,9 +391,10 @@ describe('本地文件报告页面与信任边界', () => {
     const wrapper = mount(LocalReportTabs, { props: { evidence: report.localEvidence }, global: { plugins: [ElementPlus] } })
     await wrapper.findAll('.el-tabs__item').find(tab => tab.text() === '事件时间线')!.trigger('click')
     await flushPromises()
-    const text = wrapper.get('[data-testid="report-event-timeline"]').text()
+    const text = (await expandedTimeline(wrapper)).text()
     expect(text).toContain('SW-QUALITY-1')
-    expect(text).toContain('FORWARD')
+    expect(text).toContain('前向')
+    expect(text).toContain('误码率改善')
     expect(text).toContain('BER_IMPROVED')
     expect(text).toContain('quality.csv')
     wrapper.unmount()
@@ -388,7 +417,7 @@ describe('本地文件报告页面与信任边界', () => {
     await flushPromises()
     wrapper.findAllComponents(ElSelect).find(select => select.attributes('data-testid') === 'report-filter-node')!.vm.$emit('update:modelValue', 'A')
     await flushPromises()
-    const text = wrapper.get('[data-testid="report-event-timeline"]').text()
+    const text = (await expandedTimeline(wrapper)).text()
     expect(text).toContain('SW-QUALITY-A')
     expect(text).not.toContain('SW-QUALITY-UNKNOWN')
     wrapper.unmount()
@@ -428,10 +457,11 @@ describe('本地文件报告页面与信任边界', () => {
     expect(wrapper.find('[data-testid="engine-archive-truncated"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="report-details"]').exists()).toBe(false)
     await wrapper.findAll('.el-tabs__item').find(tab => tab.text() === '事件时间线')!.trigger('click'); await flushPromises()
-    const timeline = wrapper.get('[data-testid="report-event-timeline"]')
+    const timeline = await expandedTimeline(wrapper)
     expect(timeline.text()).toContain('引擎路径切换')
     expect(timeline.text()).toContain('PATH-OLD')
-    expect(timeline.text()).toContain('ber_switch')
+    expect(timeline.text()).toContain('链路劣化切换')
+    expect(timeline.text()).toContain('起扰')
     expect(timeline.text()).toContain('源轮次/帧/时刻：1/7/4')
     expect(timeline.text()).toContain('引擎事件')
     expect(timeline.findAll('li').filter(item => item.text().includes('引擎路径切换'))).toHaveLength(2)
@@ -725,6 +755,83 @@ describe('本地文件报告页面与信任边界', () => {
 
       await wrapper.setProps({ comparison: [same] })
       expect(status()).toContain('本次运行未保存参数快照，无法对比。')
+    } finally { wrapper.unmount() }
+  })
+
+  it('切换表标注链路体制、关联明细展示真实总数、引擎连通时长曲线累计并与卡片一致', async () => {
+    const report = structuredClone(LATEST_FRAME_REPORT)
+    const ev = report.localEvidence!
+    ev.startTimeS = 0
+    ev.endTimeS = 100
+    ev.eventCounts = [...ev.eventCounts.filter(row => row.type !== 'LINK_ADDED_TO_MANAGER'), { type: 'LINK_ADDED_TO_MANAGER', count: 872 }]
+    const seg = ev.engineFrameArchive!.segmentRows[0]!
+    ev.engineFrameArchive = {
+      ...ev.engineFrameArchive!,
+      frameCount: 3,
+      firstSimulationTime: 0,
+      lastSimulationTime: 2,
+      segmentRows: [
+        { ...seg, frameId: 0, simulationTime: 0, segment: { ...seg.segment, linkIds: ['L-1'], status: 'UP', quality: { ...seg.segment.quality, gxbDb: -999, ber: 0 } } },
+        { ...seg, frameId: 1, simulationTime: 1, segment: { ...seg.segment, linkIds: ['L-1'], status: 'UP', quality: { ...seg.segment.quality, gxbDb: 23, ber: 1e-6 } } },
+        { ...seg, frameId: 2, simulationTime: 2, segment: { ...seg.segment, linkIds: ['L-1'], status: 'UP', quality: { ...seg.segment.quality, gxbDb: 23, ber: 1e-6 } } },
+      ],
+      switchRows: [{
+        engineEpoch: 0, frameId: 1, simulationTime: 1,
+        value: {
+          pathId: 'P-MW', direction: 'FORWARD', sourceName: 'A', targetName: 'B',
+          sourcePlatformId: 'A', targetPlatformId: 'B', transTypes: [],
+          oldPathId: 'P-C',
+          oldNodes: [
+            { platformName: 'A', platformId: 'A', inPort: null, outPort: 'c_band_uplink' },
+            { platformName: 'B', platformId: 'B', inPort: 'c_band_uplink', outPort: null },
+          ],
+          nodes: [
+            { platformName: 'A', platformId: 'A', inPort: null, outPort: 'microwave_link' },
+            { platformName: 'B', platformId: 'B', inPort: 'microwave_link', outPort: null },
+          ],
+          reasons: [{ linkId: 'L-1', reasons: ['bey_switch'] }],
+        },
+      }],
+      aggregate: {
+        uniqueSingleSegmentCount: 3,
+        averageConnectedDurationS: 2,
+        averageGxbDb: 23,
+        averageBer: 1e-6,
+        switchCount: 1,
+        jammingDurationS: 0,
+        missing: [],
+      },
+    }
+    const tables = localReportTables(ev)
+    expect(tables[0]!.rows.find(row => row[0] === '通信关联登记明细（包含平台内部关联）')?.[1]).toBe(`872（已展示前 ${ev.connections.length} 条）`)
+    expect(tables[6]!.rows[0]![4]).toContain('—[C波段]→')
+    expect(tables[6]!.rows[0]![5]).toContain('—[微波]→')
+
+    const wrapper = mount(LocalReportTabs, { props: { evidence: ev }, global: { plugins: [ElementPlus] } })
+    try {
+      await wrapper.get('#tab-折线图').trigger('click')
+      await flushPromises()
+      const connectedChart = wrapper.findAllComponents(ReportChart)
+        .map(chart => chart.props() as { title: string; rows: Array<{ time: number; value: number }> })
+        .find(chart => chart.title === '连通时长随时间变化')
+      expect(connectedChart?.rows).toMatchObject([
+        { time: 0, value: 0 },
+        { time: 1, value: 1 },
+        { time: 2, value: 2 },
+      ])
+      await wrapper.get('#tab-雷达图').trigger('click')
+      await flushPromises()
+      // 按引擎时长 2s（而非 AFSIM 尾部 100s）归一化，2/2 = 100 分。
+      expect(wrapper.get('[data-testid="report-radar-chart"]').text()).toContain('平均连通时长：原值 0分2秒（评分 100 分）')
+
+      const clipped = {
+        ...ev, startTimeS: 0.5, endTimeS: 2,
+        engineFrameArchive: { ...ev.engineFrameArchive, segmentRows: ev.engineFrameArchive.segmentRows.slice(1),
+          aggregate: { ...ev.engineFrameArchive.aggregate!, averageConnectedDurationS: 1.5 } },
+      }
+      expect(localReportMetricCharts(clipped).find(chart => chart.key === 'connected')).toMatchObject({
+        rows: [], scopeSummary: '0分1.5秒',
+      })
     } finally { wrapper.unmount() }
   })
 })

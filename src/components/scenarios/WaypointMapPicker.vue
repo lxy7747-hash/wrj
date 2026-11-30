@@ -4,7 +4,7 @@ import 'leaflet/dist/leaflet.css'
 import { computed, onBeforeUnmount, ref, shallowReactive, watch } from 'vue'
 import { MAP_CONFIG, nodeGlyph, nodeIconUrl } from '../../config/map.config'
 import type { Platform, TemplateRoutePoint } from '../../contracts/domain-models'
-import { PLATFORM_POINT_DEFAULT_SPEED, type PLATFORM_POSITION_RULES } from '../../features/scenarios/platform-position-rules'
+import { formatPositionRange, PLATFORM_POINT_DEFAULT_SPEED, type PLATFORM_POSITION_RULES } from '../../features/scenarios/platform-position-rules'
 import { scenarioPlatformLabel } from '../../features/scenarios/scenario-basic'
 import { createOfflineVectorBasemap } from '../situation/offline-vector-basemap'
 
@@ -72,8 +72,12 @@ const newPoints = ref<WaypointMapPoint[]>([])
 const movedPoints = shallowReactive(new Map<number, WaypointMapPoint>())
 const selectionError = ref('')
 const rangeHint = computed(() => props.bounds
-  ? `选点范围：经度 ${props.bounds.minLongitude}°E～${props.bounds.maxLongitude}°E，纬度 ${props.bounds.minLatitude}°N～${props.bounds.maxLatitude}°N。`
+  ? `虚线框内可选：经度 ${formatPositionRange(props.bounds.minLongitude, props.bounds.maxLongitude, 'E')}，纬度 ${formatPositionRange(props.bounds.minLatitude, props.bounds.maxLatitude, 'N')}。`
   : '')
+const allowedExtent = computed<L.LatLngBoundsLiteral | undefined>(() => {
+  const bounds = props.bounds
+  return bounds && [[bounds.minLatitude, bounds.minLongitude], [bounds.maxLatitude, bounds.maxLongitude]]
+})
 const missingLoiterPoints = computed(() => props.route?.loiter
   ? Math.max(0, 2 - props.route.points.length - newPoints.value.length)
   : 0)
@@ -128,7 +132,7 @@ function moveRoutePoint(index: number, routeMarker: L.Marker): void {
   const latLng = routeMarker.getLatLng()
   if (!isAllowedPoint(latLng.lng, latLng.lat)) {
     routeMarker.setLatLng(coordinates(previous))
-    selectionError.value = `拖动位置超出允许范围，已回到原位。${rangeHint.value}`
+    selectionError.value = '拖动位置超出允许范围，已回到原位。'
     return
   }
   const point = waypointPoint(latLng)
@@ -288,14 +292,7 @@ function renderMarker(point: WaypointMapPoint): void {
 function selectPoint(latLng: L.LatLng): void {
   // 先检查原始坐标，避免六位小数舍入将范围外的点误判为边界内。
   if (!isAllowedPoint(latLng.lng, latLng.lat)) {
-    selectionError.value = `选点超出允许范围，请重新选择。${rangeHint.value}`
-    if (!props.route) {
-      selectedPoint.value = null
-      marker?.remove()
-      marker = null
-      previewCircle?.remove()
-      previewCircle = null
-    }
+    selectionError.value = props.bounds ? '选点超出允许范围。' : '选点超出有效经纬度范围。'
     return
   }
   selectionError.value = ''
@@ -316,6 +313,10 @@ function handleMapClick(event: L.LeafletMouseEvent): void {
 
 function selectMapCenter(): void {
   if (props.route && map) selectPoint(map.getCenter())
+}
+
+function showAllowedExtent(): void {
+  if (allowedExtent.value) map?.fitBounds(allowedExtent.value, { padding: [...MAP_CONFIG.fitPadding], animate: false })
 }
 
 function renderExistingNodes(target: L.Map): void {
@@ -391,7 +392,7 @@ function initializeMap(): void {
     : []
   if (route) {
     const extent = [route.origin, ...route.points].filter(point => isAllowedPoint(point.longitude, point.latitude))
-    const bounds = L.latLngBounds(extent.length ? extent.map(coordinates) : MAP_CONFIG.taskBounds.map(([lat, lng]): L.LatLngTuple => [lat, lng]))
+    const bounds = L.latLngBounds(extent.length ? extent.map(coordinates) : allowedExtent.value ?? MAP_CONFIG.taskBounds.map(([lat, lng]): L.LatLngTuple => [lat, lng]))
     map.fitBounds(bounds, { padding: [...MAP_CONFIG.fitPadding], maxZoom: MAP_CONFIG.defaults.zoom, animate: false })
   } else if (contextPoints.length > 0) {
     map.fitBounds(L.latLngBounds(contextPoints.map(coordinates)), {
@@ -405,11 +406,18 @@ function initializeMap(): void {
     })
   } else if (point !== null) {
     map.setView(coordinates(point), MAP_CONFIG.defaults.zoom, { animate: false })
+  } else if (allowedExtent.value) {
+    showAllowedExtent()
   } else {
     const bounds = L.latLngBounds(
       MAP_CONFIG.taskBounds.map(([latitude, longitude]) => [latitude, longitude] as L.LatLngTuple),
     )
     map.fitBounds(bounds, { padding: [...MAP_CONFIG.fitPadding], animate: false })
+  }
+  if (allowedExtent.value) {
+    L.rectangle(allowedExtent.value, {
+      color: '#45d9b8', dashArray: '8 6', weight: 2, fillOpacity: 0.06, interactive: false,
+    }).addTo(map)
   }
   renderExistingNodes(map)
   if (route) {
@@ -491,8 +499,13 @@ onBeforeUnmount(destroyMap)
       <template v-if="routeContext && !route">灰色连线为已有航点，单击地图可重新选择当前点。</template>
       <template v-if="existingNodes?.length">类型图标表示已配置节点。</template>
     </p>
-    <p v-if="rangeHint" class="waypoint-map-dialog__hint" data-testid="waypoint-range-hint">{{ rangeHint }}</p>
-    <el-alert v-if="selectionError" :title="selectionError" type="error" :closable="false" show-icon data-testid="waypoint-range-error" />
+    <div v-if="rangeHint || selectionError" class="waypoint-map-dialog__hint waypoint-map-dialog__range">
+      <span aria-live="polite">
+        <span v-if="selectionError" class="waypoint-map-dialog__error" data-testid="waypoint-range-error">{{ selectionError }}</span>
+        <span v-else data-testid="waypoint-range-hint">{{ rangeHint }}</span>
+      </span>
+      <el-button v-if="bounds" link type="primary" @click="showAllowedExtent">查看完整范围</el-button>
+    </div>
     <div
       ref="mapContainer"
       class="waypoint-map-dialog__map"
@@ -536,6 +549,17 @@ onBeforeUnmount(destroyMap)
   margin: 0 0 0.75rem;
   color: var(--console-text-muted);
   font-size: 0.75rem;
+}
+
+.waypoint-map-dialog__range {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+}
+
+.waypoint-map-dialog__error {
+  color: var(--el-color-danger);
 }
 
 .waypoint-map-dialog__map {

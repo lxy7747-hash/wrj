@@ -10,10 +10,19 @@ export function scenarioPlatformLabel(platforms: readonly Pick<Platform, 'id' | 
     ? `${platform.name}（${id}）` : platform.name
 }
 
-/** 《前端2后端配置参数》场景环境类默认值；总时长在接口中继续使用秒。 */
+/** 默认台湾海峡纯海面多边形（严格避开福建与台湾陆地）。 */
+export const DEFAULT_SEA_POLYGON = [
+  { longitude: 119.630127, latitude: 25.330373 },
+  { longitude: 120.585938, latitude: 24.942484 },
+  { longitude: 119.94873, latitude: 23.67094 },
+  { longitude: 118.685303, latitude: 23.85193 },
+] as const
+
+/** 《前端2后端配置参数》场景环境类默认值；总时长在接口中继续使用秒，仿真倍速默认全速（realtime=false, clock_rate=32）。 */
 export const SCENARIO_BASIC_DEFAULTS = {
   duration: 20 * 60,
-  simClockSpeed: 2,
+  realtime: false,
+  simClockSpeed: 32,
   rainCloudAttenuation: 'lightRain',
   // 对接示例 comm_PerDefinition.txt 的云层典型值。
   cloudAltitudeMinM: 500,
@@ -30,6 +39,7 @@ export function createEmptyScenarioDraft(id: ScenarioId): ScenarioDraft {
         id, name: '', description: '', startTime: '',
         duration: SCENARIO_BASIC_DEFAULTS.duration,
         timeStep: 1,
+        realtime: SCENARIO_BASIC_DEFAULTS.realtime,
         environment: {
           // 海况 3 级、小雨 10 mm/h 为《与前端字段确认说明》默认值。
           seaState: 3,
@@ -52,10 +62,12 @@ export function createEmptyScenarioDraft(id: ScenarioId): ScenarioDraft {
  * @returns 可供当前表单保存的配置副本。
  */
 export function withScenarioBasicDefaults(config: ScenarioConfig): ScenarioConfig {
+  const speedUnset = config.scenario.realtime === undefined && config.scenario.environment.simClockSpeed === undefined
   return {
     ...config,
     output: configuredScenarioOutput(config.scenario.timeStep),
     scenario: {
+      ...(speedUnset ? { realtime: SCENARIO_BASIC_DEFAULTS.realtime } : {}),
       ...config.scenario,
       environment: {
         simClockSpeed: SCENARIO_BASIC_DEFAULTS.simClockSpeed,

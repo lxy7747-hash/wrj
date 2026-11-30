@@ -32,6 +32,7 @@ const leafletMocks = vi.hoisted(() => {
   const circleMarker = vi.fn(() => marker)
   const layer = { addTo: vi.fn(() => layer), clearLayers: vi.fn() }
   const polyline = vi.fn(() => ({ addTo: vi.fn() }))
+  const rectangle = vi.fn(() => ({ addTo: vi.fn() }))
   const divIcon = vi.fn((options: { html: string | HTMLElement }) => options)
   const routeMarker = vi.fn(([lat, lng]: [number, number], _options?: object) => {
     const result = {
@@ -44,7 +45,7 @@ const leafletMocks = vi.hoisted(() => {
     }
     return result
   })
-  return { state, map, vectorLayer, createVectorLayer, zoomControl, createZoomControl, marker, circleMarker, layer, polyline, divIcon, routeMarker }
+  return { state, map, vectorLayer, createVectorLayer, zoomControl, createZoomControl, marker, circleMarker, layer, polyline, rectangle, divIcon, routeMarker }
 })
 
 vi.mock('leaflet.vectorgrid', () => ({}))
@@ -57,6 +58,7 @@ vi.mock('leaflet', () => ({
     circleMarker: leafletMocks.circleMarker,
     layerGroup: vi.fn(() => leafletMocks.layer),
     polyline: leafletMocks.polyline,
+    rectangle: leafletMocks.rectangle,
     divIcon: leafletMocks.divIcon,
     marker: leafletMocks.routeMarker,
     DomEvent: { stopPropagation: vi.fn() },
@@ -84,7 +86,7 @@ describe('航点地图选点', () => {
     document.body.innerHTML = ''
   })
 
-  it.each([[116, 25], [116.9999999, 24], [122.0000001, 24], [119, 20.9999999], [119, 26.0000001], [NaN, 24]])('集群地图拒绝越界选点 %s/%s，清除旧点且可重新选取边界', async (lng, lat) => {
+  it.each([[116, 25], [116.9999999, 24], [122.0000001, 24], [119, 20.9999999], [119, 26.0000001], [NaN, 24]])('越界点击 %s/%s 后仍可确认上次选点，也可重新选取边界', async (lng, lat) => {
     const wrapper = mount(WaypointMapPicker, {
       attachTo: document.body,
       props: { modelValue: true, longitude: 119, latitude: 24, bounds: PLATFORM_POSITION_RULES.AIRBORNE_MISSION_CLUSTER },
@@ -94,15 +96,18 @@ describe('航点地图选点', () => {
     wrapper.getComponent({ name: 'ElDialog' }).vm.$emit('opened')
     await nextTick()
     expect(document.body.textContent).toContain('经度 117°E～122°E，纬度 21°N～26°N')
+    leafletMocks.state.clickHandler?.({ latlng: { lng: 120, lat: 25 } })
     leafletMocks.state.clickHandler?.({ latlng: { lng, lat } })
     await nextTick()
     const confirm = document.querySelector<HTMLButtonElement>('[data-testid="confirm-waypoint-point"]')!
-    expect(confirm.disabled).toBe(true)
+    expect(confirm.disabled).toBe(false)
     expect(document.body.textContent).toContain('选点超出允许范围')
-    expect(document.body.textContent).not.toContain('经度 119.000000°')
-    expect(leafletMocks.marker.remove).toHaveBeenCalledOnce()
-    confirm.click()
+    expect(document.body.textContent).toContain('经度 120.000000° · 纬度 25.000000°')
+    expect(leafletMocks.marker.remove).not.toHaveBeenCalled()
+    expect(leafletMocks.marker.setLatLng).toHaveBeenCalledExactlyOnceWith([25, 120])
     expect(wrapper.emitted('confirm')).toBeUndefined()
+    confirm.click()
+    expect(wrapper.emitted('confirm')).toEqual([[{ longitude: 120, latitude: 25 }]])
     for (const [longitude, latitude] of [[117, 21], [122, 26]]) {
       leafletMocks.state.clickHandler?.({ latlng: { lng: longitude!, lat: latitude! } })
       await nextTick()
@@ -121,14 +126,34 @@ describe('航点地图选点', () => {
       global: { plugins: [ElementPlus] },
     })
     await flushPromises()
+    wrapper.getComponent({ name: 'ElDialog' }).vm.$emit('opened')
+    await nextTick()
+    const extent = [[21, 117], [26, 122]]
+    expect(leafletMocks.rectangle).toHaveBeenCalledWith(extent, expect.objectContaining({ interactive: false }))
+    expect(leafletMocks.map.fitBounds).toHaveBeenCalledWith(extent, expect.any(Object))
+    leafletMocks.state.clickHandler?.({ latlng: { lng: 123, lat: 27 } })
+    await nextTick()
     expect(document.querySelector<HTMLButtonElement>('[data-testid="confirm-waypoint-point"]')!.disabled).toBe(true)
+    leafletMocks.state.clickHandler?.({ latlng: { lng: 119, lat: 24 } })
+    await nextTick()
+    leafletMocks.map.fitBounds.mockClear()
+    const rangeButton = [...document.querySelectorAll('button')].find(button => button.textContent?.includes('查看完整范围'))!
+    rangeButton.click()
+    expect(leafletMocks.map.fitBounds).toHaveBeenCalledWith(extent, expect.any(Object))
+    expect(document.body.textContent).toContain('经度 119.000000°')
+    expect(wrapper.emitted('confirm')).toBeUndefined()
     wrapper.unmount()
+    leafletMocks.rectangle.mockClear()
     const unrestricted = mount(WaypointMapPicker, {
       attachTo: document.body,
       props: { modelValue: true, longitude: 123, latitude: 27 },
       global: { plugins: [ElementPlus] },
     })
     await flushPromises()
+    unrestricted.getComponent({ name: 'ElDialog' }).vm.$emit('opened')
+    await nextTick()
+    expect(leafletMocks.rectangle).not.toHaveBeenCalled()
+    expect(document.body.textContent).not.toContain('查看完整范围')
     document.querySelector<HTMLButtonElement>('[data-testid="confirm-waypoint-point"]')!.click()
     expect(unrestricted.emitted('confirm')?.at(-1)).toEqual([{ longitude: 123, latitude: 27 }])
     unrestricted.unmount()
@@ -232,7 +257,8 @@ describe('航点地图选点', () => {
     leafletMocks.state.clickHandler?.({ latlng: { lng: 123, lat: 27 } })
     await nextTick()
     const confirm = document.querySelector<HTMLButtonElement>('[data-testid="confirm-waypoint-point"]')!
-    expect(confirm.disabled).toBe(true)
+    expect(confirm.disabled).toBe(false)
+    expect(document.body.textContent).toContain('经度 119.000000° · 纬度 24.000000°')
     expect(wrapper.emitted('confirm')).toBeUndefined()
     leafletMocks.state.clickHandler?.({ latlng: { lng: 121, lat: 24 } })
     await nextTick()

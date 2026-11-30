@@ -140,7 +140,7 @@ export function qualityReportView(dataset: QualityDataset, evidence: LocalReport
   const samples = samplesFor(dataset, knownNodes, filter, selection)
   const intervals = observedIntervals(dataset, knownNodes, filter, range)
   const connected = connectedDurations(intervals)
-  const gxb = samples.map(item => item.jsrDb).filter(finite)
+  const gxb = samples.map(item => item.jsrDb).filter(value => finite(value) && value !== -999)
   const ber = samples.map(item => item.ber).filter(finite)
   const average = (values: number[]) => values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : undefined
   const interference = measuredInterference(intervals)

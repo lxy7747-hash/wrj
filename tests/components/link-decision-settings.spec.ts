@@ -128,6 +128,34 @@ describe('质量选路配置', () => {
     expect(warningHint.classes()).not.toContain('link-settings__hint--error')
     expect(range('warningThreshold')).toBe('可填 0.0000001～0.00001（含两端）')
   })
+
+  it('设备失效标定门限展示实时误码率区间标尺、默认值徽标与常用档位快捷选择', async () => {
+    const wrapper = panel(legacy)
+    await toggleSection(wrapper, 'link-strategy-advanced')
+    const scale = wrapper.get('[data-testid="link-calc-ber-scale"]')
+    expect(scale.text()).toContain('BER < 1e-6')
+    expect(scale.text()).toContain('质量基准 ≤ 1e-7')
+    expect(scale.text()).toContain('1e-6 ≤ BER < 1e-5')
+    expect(scale.text()).toContain('BER ≥ 1e-5')
+    expect(wrapper.get('[data-testid="link-calc-default-valueThresholdBer"]').text()).toContain('1e-7')
+    expect(wrapper.get('#link-calc-hint-valueThresholdBer').text()).toContain('链路变黄/变红由告警与紧急阈值判定')
+
+    // 开启告警阈值，验证超出紧急阈值（1e-5）的 1e-4 档位自动禁用，合法档位 1e-5 可一键选中并联动区间条
+    const warnToggle = wrapper.findAllComponents(ElSwitch).find(item => item.attributes('data-testid') === 'link-calc-enable-warningThreshold')!
+    warnToggle.vm.$emit('update:modelValue', true)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="link-calc-default-warningThreshold"]').exists()).toBe(false)
+    const outOfBoundsPreset = wrapper.get<HTMLButtonElement>('[data-testid="link-calc-preset-warningThreshold-1e-4"]')
+    expect(outOfBoundsPreset.element.disabled).toBe(true)
+    const validPreset = wrapper.get<HTMLButtonElement>('[data-testid="link-calc-preset-warningThreshold-1e-5"]')
+    expect(validPreset.element.disabled).toBe(false)
+    await validPreset.trigger('click')
+    await flushPromises()
+    const updated = wrapper.emitted('update:modelValue')!.at(-1)![0] as ScenarioLinkSettings
+    expect(updated.linkCalc?.warningThreshold).toBe(1e-5)
+    await wrapper.setProps({ modelValue: updated } as never)
+    expect(wrapper.get('[data-testid="link-calc-ber-scale"]').text()).toContain('BER < 1e-5')
+  })
 })
 
 

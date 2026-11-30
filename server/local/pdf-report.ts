@@ -64,6 +64,11 @@ export interface ReportFileChart {
   showPointList?: boolean
 }
 
+export function reportCurveAxisLabels(chart: Pick<ReportFileChart, 'title' | 'unit'>) {
+  const metric = /^(.*)随时间变化$/u.exec(chart.title)?.[1] || '数值'
+  return { x: '仿真时间（秒）', y: chart.unit ? `${metric}（${chart.unit}）` : metric }
+}
+
 export interface LocalReportPdfInput {
   title: string
   notes: string[]
@@ -132,9 +137,13 @@ export async function writeLocalReportPdf(filePath: string, input: LocalReportPd
         const [startTime, endTime] = chart.timeRange ?? [minTime, maxTime]
         const timeSpan = Math.max(1e-12, endTime - startTime)
         const plotted = downsampleCurveRows(chart.rows, EXPORT_CURVE_MAX_POINTS)
+        const labels = reportCurveAxisLabels(chart)
         if (document.y + 190 > document.page.height - document.page.margins.bottom) document.addPage()
-        const startX = document.page.margins.left, startY = document.y + 20
+        const startX = document.page.margins.left
+        document.x = startX
         document.fontSize(9).text(`横轴：${startTime}～${endTime} 秒；纵轴：${minimum}～${maximum} ${chart.unit ?? ''}`)
+        const startY = document.y + 16
+        document.text(labels.y, startX, startY - 14, { lineBreak: false })
         document.moveTo(startX, startY).lineTo(startX, startY + 130).lineTo(startX + 400, startY + 130).stroke('#17212b')
         const xy = (row: { value: number; time?: number }, index: number): [number, number] => [
           startTime === endTime ? startX + 200 : startX + ((row.time ?? index) - startTime) / timeSpan * 400,
@@ -158,7 +167,8 @@ export async function writeLocalReportPdf(filePath: string, input: LocalReportPd
           const [x, y] = xy(plotted[index]!, index)
           document.circle(x, y, 1.5).fill('#2f6b8f')
         }
-        document.fillColor('#17212b'); document.y = startY + 145; document.x = startX
+        document.fillColor('#17212b').text(labels.x, startX + (400 - document.widthOfString(labels.x)) / 2, startY + 136, { lineBreak: false })
+        document.y = startY + 155; document.x = startX
         if (chart.showPointList === false) continue
         if (chart.rows.length <= 50) { for (const row of chart.rows) document.fontSize(9).text(`${row.label}：${row.value} ${chart.unit ?? ''}`) }
         else {
