@@ -524,7 +524,7 @@ export class SimulationProjection {
   private validateJammerRange(jammer: Jammer, command: JammingCommand, scenarioDuration: number):
     { ok: true } | { ok: false; code: 'OUT_OF_RANGE'; status: 422; fieldPath: keyof JammingCommand; message: string } {
     // ponytail: 原始设备合同未给独立上下限；频率/带宽/方向/时长沿用 Mock 可测边界，接入真实设备能力合同后替换。
-    // 功率按 GNZB-15 统一为 -10～+30 dBm、5 dB 档位（合同仍存 W）；defaultPower 只是默认值，不再作为额定上限。
+    // 功率按 GNZB-15 统一为 -10～+60 dBm、5 dB 档位（合同仍存 W）；defaultPower 只是默认值，不再作为额定上限。
     // 停扰 enabled=false 允许 0 W 安全停止，仅要求有限非负值，不受未编辑的旧功率回显阻断。
     const frequencyMin = jammer.frequency - jammer.bandwidth / 2
     const frequencyMax = jammer.frequency + jammer.bandwidth / 2
@@ -533,7 +533,7 @@ export class SimulationProjection {
       [command.frequency >= frequencyMin && command.frequency <= frequencyMax, 'frequency', `频率必须在 ${frequencyMin}–${frequencyMax} MHz 范围内。`],
       [command.bandwidth > 0 && command.bandwidth <= jammer.bandwidth, 'bandwidth', `带宽必须大于 0 且不超过 ${jammer.bandwidth} MHz。`],
       [powerWithinRange, 'power', command.enabled
-        ? '启扰功率必须为 -10～30 dBm 且按 5 dB 档位设置。'
+        ? '启扰功率必须为 -10～60 dBm 且按 5 dB 档位设置。'
         : '停机功率必须为不小于 0 的有限值。'],
       [command.direction >= 0 && command.direction <= 360, 'direction', '方向必须在 0–360° 范围内。'],
       [command.duration > 0 && command.duration <= scenarioDuration, 'duration', `持续时间必须大于 0 且不超过 ${scenarioDuration} 秒。`],
