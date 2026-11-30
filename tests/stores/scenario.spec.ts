@@ -362,7 +362,7 @@ describe('P2-1 场景 Store', () => {
     expect(store.draft).toMatchObject({ revision: 0, locked: false, config: {
       scenario: { name: '', description: '', startTime: '' },
       platforms: [], links: [], jammers: [], sensors: [], informationDemand: [],
-      output: { linkQualityEnabled: false, eventsEnabled: true, linkSwitchEnabled: false },
+      output: { linkQualityEnabled: true, eventsEnabled: true, linkSwitchEnabled: true },
     }, uiExtensions: { jammers: [], sensors: [] } })
     expect(store.draft!.config.scenario.id).toMatch(/^SCN-[a-f0-9-]{36}$/)
     expect(store.dirty).toBe(true)

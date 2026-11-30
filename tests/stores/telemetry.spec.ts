@@ -506,7 +506,7 @@ describe('P3-2 遥测 Store', () => {
     })
   })
 
-  it('RF 启扰功率按 -10～30 dBm 档位在请求前拒绝越档输入，停扰允许 0 W', async () => {
+  it('RF 启扰功率按 -10～60 dBm 档位在请求前拒绝越档输入，停扰允许 0 W', async () => {
     const store = useTelemetryStore()
     const fetchSpy = vi.fn().mockResolvedValue(successResponse({
       taskId: 'TASK-001', jammerId: 'JAM-WB-01-TX', enabled: false, frequency: 2200, bandwidth: 40,
@@ -514,7 +514,7 @@ describe('P3-2 遥测 Store', () => {
     }))
     vi.stubGlobal('fetch', fetchSpy)
     const base = { enabled: true, frequency: 2200, bandwidth: 40, direction: 360, duration: 1470 }
-    for (const power of [10, 10 ** ((40 - 30) / 10), 10 ** ((-15 - 30) / 10), 2, 0.0005]) {
+    for (const power of [10 ** ((65 - 30) / 10), 10 ** ((-15 - 30) / 10), 2, 0.0005]) {
       await expect(store.controlJammer('TASK-001', 'JAM-WB-01-TX', { ...base, power })).resolves.toBe(false)
       expect(store).toMatchObject({ jammerControlState: 'ERROR', jammerResultCode: 'INVALID_REQUEST', jammerResultFieldPath: 'power' })
     }
