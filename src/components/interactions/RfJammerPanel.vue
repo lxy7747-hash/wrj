@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { frameJammerExecutions } from '../../features/situation/frame-evidence'
-import { BARRAGE_BANDWIDTH_OPTIONS_MHZ, dbmToWatts, isControlledPowerDbm, isControlledPowerWatts, JAMMER_POWER_DBM_TIERS, SPOT_BANDWIDTH_MHZ, wattsToDbm } from '../../features/scenarios/jammer-settings'
+import { BARRAGE_BANDWIDTH_OPTIONS_MHZ, dbmToWatts, isControlledPowerDbm, isControlledPowerWatts, JAMMER_POWER_DBM_TIERS, SPOT_BANDWIDTH_MHZ,SPOT_BANDWIDTH_OPTIONS_MHZ, wattsToDbm } from '../../features/scenarios/jammer-settings'
 import type { CapabilityState, Jammer, JammingCommand, ScenarioDraft } from '../../contracts/domain-models'
 import { JAMMER_TYPE_LABELS } from '../../features/situation/situation-model'
 import { useAuthStore } from '../../stores/auth'
@@ -155,7 +155,7 @@ const commandSent = computed(() => (
 /** 样式相关带宽建议：宽带压制取 100/200/400，瞄准式取 5 MHz，均不超过设备带宽。 */
 const styleBandwidthOptions = computed<number[]>(() => {
   const cap = selectedJammer.value?.bandwidth ?? 0
-  const base = jammerStyle.value === 'SPOT' ? [SPOT_BANDWIDTH_MHZ] : [...BARRAGE_BANDWIDTH_OPTIONS_MHZ]
+  const base = jammerStyle.value === 'SPOT' ? [...SPOT_BANDWIDTH_OPTIONS_MHZ] : [...BARRAGE_BANDWIDTH_OPTIONS_MHZ]
   const within = base.filter((value) => value <= cap)
   return within.length > 0 ? within : base
 })
