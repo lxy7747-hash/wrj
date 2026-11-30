@@ -2,6 +2,7 @@ import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/t
 import ElementPlus, { ElInputNumber, ElSwitch } from 'element-plus'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import LinkSettingsPanel from '../../src/components/scenarios/LinkSettingsPanel.vue'
+import { LINK_CALC_DEFAULTS } from '../../src/features/scenarios/link-calc-defaults'
 import type { ScenarioConfig, ScenarioLinkSettings } from '../../src/contracts/domain-models'
 import { LINK_DECISION_DEFAULTS, readLinkSettings } from '../../src/features/scenarios/link-settings'
 
@@ -164,7 +165,7 @@ it('修改计算周期不覆盖历史周期，锁定时不写回', async () => {
   const input = (id: string) => wrapper.findAllComponents(ElInputNumber).find(item => item.attributes('data-testid') === id)!
   expect(input('link-message-interval')).toBeUndefined()
   expect(wrapper.text()).not.toContain('当前交付脚本的业务发送周期')
-  expect(input('link-calc-updateIntervalS').props('modelValue')).toBe(5)
+  expect(input('link-calc-updateIntervalS').props('modelValue')).toBe(LINK_CALC_DEFAULTS.updateIntervalS)
   input('link-calc-updateIntervalS').vm.$emit('update:modelValue', 7)
   expect(wrapper.emitted('update:modelValue')!.at(-1)![0]).toMatchObject({ messageIntervalS: 2, linkCalc: { updateIntervalS: 7 } })
   await wrapper.setProps({ disabled: true } as never)

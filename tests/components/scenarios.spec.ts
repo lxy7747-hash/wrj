@@ -949,8 +949,13 @@ describe('P2-1 场景管理页面', () => {
     expect((duration.element as HTMLInputElement).value).toBe('20')
     const simSpeed = fields.findAllComponents({ name: 'ElSelect' })
       .find((item: { attributes: (name: string) => string | undefined }) => item.attributes('data-testid') === 'scenario-sim-speed')!
-    // 缺省倍速默认回显全速；回显本身不写 simClockSpeed。
+    expect(simSpeed.props('modelValue')).toBe('full')
+    scenario.draft!.config.scenario.realtime = true
+    scenario.draft!.config.scenario.environment.simClockSpeed = 2
+    await nextTick()
     expect(simSpeed.props('modelValue')).toBe('x2')
+    // 缺省倍速默认回显全速；回显本身不写 simClockSpeed。
+    delete scenario.draft!.config.scenario.realtime
     delete scenario.draft!.config.scenario.environment.simClockSpeed
     await nextTick()
     expect(simSpeed.props('modelValue')).toBe('full')

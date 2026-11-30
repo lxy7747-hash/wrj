@@ -8,9 +8,9 @@ export const JAMMER_RANGE_METERS = { min: METERS_PER_KILOMETER, max: 100 * METER
 /** 释放范围缺省比干扰范围多 5 海里（文档默认触发 30、释放 35 海里）。 */
 export const JAMMER_RELEASE_MARGIN_METERS = 5 * METERS_PER_NAUTICAL_MILE
 /** V1.2 GNZB-15 / XNZB-10：界面按 dBm 档位设置，合同仍保存 W。 */
-export const JAMMER_POWER_DBM = { min: -10, max: 30, step: 5 } as const
-/** 场景配置的干扰设备弹框允许更高功率；执行侧仍沿用 JAMMER_POWER_DBM 的受控档位。 */
-export const JAMMER_EDITOR_POWER_DBM = { min: -10, max: 65, step: 5 } as const
+export const JAMMER_POWER_DBM = { min: -10, max: 60, step: 5 } as const
+/** 场景配置弹框与执行侧共用同一上限（60 dBm / 1000 W），避免出现"可保存但无法启扰"的配置。 */
+export const JAMMER_EDITOR_POWER_DBM = { min: -10, max: 60, step: 5 } as const
 export const JAMMER_MAX_POWER_DBW = 30
 export const JAMMER_MAX_POWER_WATTS = 1000
 export type JammerPowerUnit = 'W' | 'dBW'
@@ -57,7 +57,7 @@ export function isControlledPowerDbm(value: unknown): value is number {
 export function isJammerEditorPowerDbm(value: unknown): value is number {
   return isPowerDbmInRange(value, JAMMER_EDITOR_POWER_DBM)
 }
-/** -10～+30 dBm、步长 5 dB 的 9 个受控功率档位（dBm），供界面下拉与校验复用。 */
+/** -10～+60 dBm、步长 5 dB 的 15 个受控功率档位（dBm），供界面下拉与校验复用。 */
 export const JAMMER_POWER_DBM_TIERS: readonly number[] = Array.from(
   { length: Math.round((JAMMER_POWER_DBM.max - JAMMER_POWER_DBM.min) / JAMMER_POWER_DBM.step) + 1 },
   (_, index) => JAMMER_POWER_DBM.min + index * JAMMER_POWER_DBM.step,
@@ -67,7 +67,11 @@ export function isControlledPowerWatts(watts: unknown): watts is number {
   if (typeof watts !== 'number' || !Number.isFinite(watts) || watts <= 0) return false
   return isControlledPowerDbm(wattsToDbm(watts))
 }
-export const BARRAGE_BANDWIDTH_OPTIONS_MHZ = [100, 200, 400] as const
+/** XNZB-10：宽带压制干扰带宽须在 10～100 MHz 内可设（大纲用到 30 / 40 / 50 MHz）。 */
+export const BARRAGE_BANDWIDTH_OPTIONS_MHZ = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100] as const
+/** 瞄准式带宽档位：XNZB-05 用 20 MHz、功能用例用 30 MHz；保留 5 MHz 兼容旧场景。 */
+export const SPOT_BANDWIDTH_OPTIONS_MHZ = [5, 10, 20, 30, 50] as const
+/** 瞄准式缺省带宽；仅用于旧场景缺字段时的回退，不限制新填值。 */
 export const SPOT_BANDWIDTH_MHZ = 5
 
 /** 地面干扰站默认三组宽带频段：20 GHz（卫通）、2.3 GHz（C 波段）、8.2 GHz（微波），带宽均为 10 MHz。 */

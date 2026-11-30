@@ -5352,7 +5352,9 @@ describe('Leaflet 控制器回归', () => {
     const calls = () => lineSpy.mock.calls.filter(([, options]) => options?.className === 'situation-map-file-link')
     expect(calls()).toHaveLength(2)
     const points = calls()[0]?.[0] as L.LatLngTuple[]
-    expect([points[0], points.at(-1)]).toEqual([[26.018571, 120.827670], [25.1026, 118.7321]])
+    const from = SATELLITE_FILE_NODES.find(node => node.platformId === 'A')!
+    const to = SATELLITE_FILE_NODES.find(node => node.platformId === 'B')!
+    expect([points[0], points.at(-1)]).toEqual([[from.latitude, from.longitude], [to.latitude, to.longitude]])
     expect(calls()[0]?.[0]).not.toEqual(calls()[1]?.[0])
     expect(calls().map(([, options]) => options?.color)).toEqual(['#67c23a', '#409eff'])
     // 登记关联使用半透明细线，保留各体制颜色和线型。
@@ -5371,7 +5373,7 @@ describe('Leaflet 控制器回归', () => {
     controller.setNodes(SATELLITE_FILE_NODES.map(node => node.platformId === 'B' ? { ...node, latitude: 26, longitude: 119 } : node))
     expect(lineSpy).not.toHaveBeenCalled()
     const updated = (line.getLatLngs() as L.LatLng[]).map(point => [point.lat, point.lng])
-    expect([updated[0], updated.at(-1)]).toEqual([[26.018571, 120.827670], [26, 119]])
+    expect([updated[0], updated.at(-1)]).toEqual([[from.latitude, from.longitude], [26, 119]])
     expect(container?.querySelector('.situation-map-file-link-hit')).toBeNull()
     controller.setLayerVisible('potential', true)
     expect(container?.querySelectorAll('.situation-map-file-link-hit')).toHaveLength(2)

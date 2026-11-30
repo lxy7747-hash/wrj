@@ -1164,6 +1164,7 @@ export function createMockServer(options: MockServerOptions = {}): MockServer {
       const principal = principalForUser(user)
       if (!principal.menuPaths || req.path.startsWith('/auth/')) { next(); return }
       const path = req.path
+      const missionResultsPath = /^\/mission-results(?:\/|$)/i.test(path)
       let permission: Permission = 'BUSINESS_READ'
       let menu: string | undefined
       if (path.startsWith('/admin/')) {
@@ -1176,12 +1177,12 @@ export function createMockServer(options: MockServerOptions = {}): MockServer {
           : path.startsWith('/admin/audit') ? '/admin?section=audit-logs'
             : path.startsWith('/admin/master-data') ? '/admin?section=master-data'
               : /\/admin\/(?:backup|restore)/.test(path) ? '/admin?section=database-backup' : '/admin'
-      } else if (path.startsWith('/archives/') || path.startsWith('/mission-results')) {
+      } else if (path.startsWith('/archives/') || missionResultsPath) {
         if (!principal.menuPaths.some(item => ['/reports', '/replays', '/admin?section=simulation-data'].includes(item))) {
           res.status(403).json(failure('PERMISSION_DENIED', 403))
           return
         }
-        if (path.startsWith('/mission-results') && req.method !== 'GET') permission = 'SIMULATION_CONTROL'
+        if (missionResultsPath && req.method !== 'GET') permission = 'SIMULATION_CONTROL'
       } else if (path.startsWith('/reports')) {
         menu = '/reports'
         if (req.method !== 'GET') {

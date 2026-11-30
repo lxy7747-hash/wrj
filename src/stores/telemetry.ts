@@ -1102,11 +1102,11 @@ export const useTelemetryStore = defineStore('telemetry', {
         this.jammerResultMessage = '干扰控制参数格式不正确。'
         return false
       }
-      // GNZB-15：启扰功率必须落在 -10～30 dBm、5 dB 档位；停扰只要求有限非负，允许 0 W 安全停止。
+      // GNZB-15：启扰功率必须落在 -10～60 dBm、5 dB 档位；停扰只要求有限非负，允许 0 W 安全停止。
       if (command.enabled && !isControlledPowerWatts(command.power)) {
         this.jammerControlState = 'ERROR'
         this.jammerResultCode = 'INVALID_REQUEST'
-        this.jammerResultMessage = '启扰功率必须为 -10～30 dBm 且按 5 dB 档位设置。'
+        this.jammerResultMessage = '启扰功率必须为 -10～60 dBm 且按 5 dB 档位设置。'
         this.jammerResultFieldPath = 'power'
         return false
       }

@@ -707,18 +707,18 @@ describe('干扰带宽档位和链路对准', () => {
     wrapper.unmount()
   })
 
-  it('宽带压制提供 100/200/400 MHz 快捷带宽并提示功率填写范围', async () => {
-    const { wrapper } = openJammer(200, 'BARRAGE')
+  it('宽带压制提供 10～100 MHz 快捷带宽并提示功率填写范围', async () => {
+    const { wrapper } = openJammer(50, 'BARRAGE')
     expect(wrapper.find('[data-testid="jammer-timing-advanced"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="jammer-power-hint"]').text()).toBe('单位 W，须大于 0 且不超过 1000 W（30 dBW）。')
-    await wrapper.get('[data-testid="jammer-bandwidth-preset-400"]').trigger('click')
-    expect(inputNumber(wrapper, 'jammer-bandwidth').props('modelValue')).toBe(400)
     await wrapper.get('[data-testid="jammer-bandwidth-preset-100"]').trigger('click')
     expect(inputNumber(wrapper, 'jammer-bandwidth').props('modelValue')).toBe(100)
+    await wrapper.get('[data-testid="jammer-bandwidth-preset-30"]').trigger('click')
+    expect(inputNumber(wrapper, 'jammer-bandwidth').props('modelValue')).toBe(30)
     select(wrapper, 'jammer-type').vm.$emit('update:modelValue', 'SPOT')
     select(wrapper, 'jammer-type').vm.$emit('change', 'SPOT')
     await flushPromises()
-    expect(wrapper.find('[data-testid="jammer-bandwidth-preset-100"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="jammer-bandwidth-preset-30"]').exists()).toBe(false)
     wrapper.unmount()
   })
 

@@ -12,6 +12,8 @@ const { createMockServer } = await import('../../server/' + 'app.js')
 const { LocalMissionResults } = await import('../../server/local/' + 'mission-results.js')
 const { createEngineFrameArchive } = await import('../../server/local/' + 'engine-frame-archive.js')
 const { EngineFrameSqliteStorage } = await import('../../server/local/' + 'engine-frame-sqlite.js')
+const { AuthSqliteStorage } = await import('../../server/local/' + 'auth-sqlite.js')
+const { AccessControlSqliteStorage } = await import('../../server/local/' + 'access-control-sqlite.js')
 
 const tempRoots: string[] = []
 
@@ -78,6 +80,43 @@ function makeFrame(runId: string): EngineFrameSnapshot {
 }
 
 describe('运行结果删除与清理 API', () => {
+  it('只读报告角色可以查看结果，不能删除或清空，结果文件保持不变', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wrj-results-rbac-'))
+    tempRoots.push(root)
+    const password = 'Only-test-password-2026'
+    const auth = new AuthSqliteStorage(join(root, 'auth.db'), password)
+    const access = new AccessControlSqliteStorage(join(root, 'access.db'))
+    auth.save({ userId: 'USR-RESULTS-READ', username: 'results-reader', role: 'OPERATOR', status: 'ACTIVE' }, password)
+    expect(access.save({
+      version: 2,
+      profiles: [{ profileId: 'RESULTS-READ', name: '只读报告', baseRole: 'OPERATOR', permissions: ['BUSINESS_READ'], menuPaths: ['/reports'] }],
+      assignments: [{ userId: 'USR-RESULTS-READ', profileId: 'RESULTS-READ' }],
+    }, 1)).toBe(true)
+    const resultsDir = join(root, 'results')
+    await mkdir(resultsDir)
+    const id = makeResultId('4')
+    const record = await seedResultFiles(resultsDir, id, 'RUN-READ', '2026-11-30T01:00:00.000Z')
+    const before = (await readdir(resultsDir)).sort()
+    const results = new LocalMissionResults(resultsDir)
+    const server = createMockServer({ port: 0, authStorage: auth, accessControlStorage: access, missionResults: results })
+    try {
+      if (!server.httpServer.listening) await once(server.httpServer, 'listening')
+      const api = request(server.httpServer)
+      const origin = { Origin: 'http://127.0.0.1:5173' }
+      const login = await api.post('/api/v1/auth/login').set(origin).send({ username: 'results-reader', passwordFixture: password }).expect(200)
+      const headers = { ...origin, Cookie: login.headers['set-cookie'][0].split(';')[0] }
+      expect((await api.get('/api/v1/mission-results').set(headers).expect(200)).body.data).toEqual([record])
+      await api.delete('/api/v1/mission-results/' + id).set(headers).expect(403)
+      await api.post('/api/v1/mission-results/cleanup').set(headers).send({ clearAll: true }).expect(403)
+      expect(await results.list()).toEqual([record])
+      expect((await readdir(resultsDir)).sort()).toEqual(before)
+    } finally {
+      await server.close()
+      auth.close()
+      access.close()
+    }
+  })
+
   it('支持单条删除与批量清空，同步清理关联的引擎帧目录与 SQLite 历史记录，保留仍被引用的 runId', async () => {
     const root = await mkdtemp(join(tmpdir(), 'wrj-results-cleanup-'))
     tempRoots.push(root)

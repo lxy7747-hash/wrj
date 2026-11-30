@@ -24,10 +24,10 @@ export const APP_CONFIG = {
   /** 仿真结果写入设置由系统统一维护，不由场景操作员逐项选择。 */
   scenarioOutput: {
     directory: 'output',
-    writeInterval: 5,
-    linkQualityEnabled: false,
+    writeInterval: 1,
+    linkQualityEnabled: true,
     eventsEnabled: true,
-    linkSwitchEnabled: false,
+    linkSwitchEnabled: true,
   } satisfies OutputConfig,
 }
 

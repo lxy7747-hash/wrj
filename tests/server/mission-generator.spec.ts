@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import type { Link, ScenarioDraft } from '../../src/contracts/domain-models'
+import { LINK_CALC_DEFAULTS } from '../../src/features/scenarios/link-calc-defaults'
 import { allTemplateCommPorts, deriveCommPortsFromLinks } from '../../src/features/scenarios/template-defaults'
 import { inspectScenarioConfig } from '../../src/features/scenarios/scenario-validation'
 import { createRenamedTemplateScenario, createTemplateScenario } from '../fixtures/template-scenario'
@@ -328,7 +329,7 @@ describe('1112 固定模板 + 受控替换生成器', () => {
 
   it('LinkCalc 映射：周期/阈值/编码、业务、热链、端口、环境、干扰均来自场景配置', () => {
     const pkg = buildMissionPackage(createTemplateScenario())
-    expect(scalarDirective(pkg, 'update_interval')).toBe('5 sec')
+    expect(scalarDirective(pkg, 'update_interval')).toBe(String(LINK_CALC_DEFAULTS.updateIntervalS) + ' sec')
     expect(scalarDirective(pkg, 'emergency_threshold')).toBe('1e-5')
     expect(scalarDirective(pkg, 'warning_threshold')).toBe('1e-6')
     expect(scalarDirective(pkg, 'value_threshold_ber')).toBe('1e-7')
