@@ -8,7 +8,7 @@ export const JAMMER_RANGE_METERS = { min: METERS_PER_KILOMETER, max: 100 * METER
 /** 释放范围缺省比干扰范围多 5 海里（文档默认触发 30、释放 35 海里）。 */
 export const JAMMER_RELEASE_MARGIN_METERS = 5 * METERS_PER_NAUTICAL_MILE
 /** V1.2 GNZB-15 / XNZB-10：界面按 dBm 档位设置，合同仍保存 W。 */
-export const JAMMER_POWER_DBM = { min: -10, max: 30, step: 5 } as const
+export const JAMMER_POWER_DBM = { min: -10, max: 60, step: 5 } as const
 /** 场景配置的干扰设备弹框允许更高功率；执行侧仍沿用 JAMMER_POWER_DBM 的受控档位。 */
 export const JAMMER_EDITOR_POWER_DBM = { min: -10, max: 65, step: 5 } as const
 export const JAMMER_MAX_POWER_DBW = 30
