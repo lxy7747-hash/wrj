@@ -21,7 +21,7 @@ export const LINK_PARAMETER_DEFAULTS = {
 export const LINK_DECISION_DEFAULTS = {
   switchStableChecks: 3,
   switchCooldownS: 5,
-  switchCooldownFrames: 10,
+  switchCooldownFrames: 12,
   minimumGxbDb: 6,
   maximumBer: 1e-5,
   minimumGxbImprovementDb: 3,
