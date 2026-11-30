@@ -82,7 +82,7 @@ function onPowerDbmChange(value: number | undefined): void {
 
 const legacyPowerWarning = computed(() => (
   !powerTouched.value && powerDbm.value === undefined && Number.isFinite(form.power) && form.power > 0
-    ? `当前回显 ${form.power} W 超出 -10～30 dBm 受控档位，仅提示、不改写历史值；请选择合法档位后再启扰。`
+      ? `当前回显 ${form.power} W 超出 -10～60 dBm 受控档位，仅提示、不改写历史值；请选择合法档位后再启扰。`
     : ''
 ))
 
@@ -347,7 +347,7 @@ async function execute(): Promise<boolean> {
   // 停扰允许 0 W 安全停止；非有限旧回显不阻断停止。
   if (!command.enabled && !(Number.isFinite(command.power) && command.power >= 0)) command.power = 0
   if (command.enabled && !isControlledPowerWatts(command.power)) {
-    powerSubmitError.value = '启扰功率必须为 -10～30 dBm 且按 5 dB 档位设置。'
+    powerSubmitError.value = '启扰功率必须为 -10～60 dBm 且按 5 dB 档位设置。'
     return false
   }
   const jammerId = selectedJammer.value.id
@@ -493,7 +493,7 @@ watch(runtimeParameters, () => {
           <el-select
             :model-value="powerDbm"
             :disabled="pending"
-            placeholder="选择 -10～30 dBm 档位"
+            placeholder="选择 -10～60 dBm 档位"
             data-testid="rf-power-dbm"
             @update:model-value="onPowerDbmChange"
           >
