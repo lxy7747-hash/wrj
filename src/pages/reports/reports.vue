@@ -53,7 +53,8 @@ const filterLinkOptions = computed(() => {
 })
 const appliedFilterLabel = computed(() => {
   const filter = localFilterResult.value?.filter
-  return filter && Object.keys(filter).length ? [filter.nodeId && `节点 ${filter.nodeId}`, filter.linkId && (filterLinkOptions.value.find(link => link.value === filter.linkId)?.label ?? '指定链路'),
+  const nodeName = selectedReport.value?.localEvidence?.nodes.find(node => node.platformId === filter?.nodeId)?.name
+  return filter && Object.keys(filter).length ? [filter.nodeId && `节点 ${nodeName ?? filter.nodeId}`, filter.linkId && (filterLinkOptions.value.find(link => link.value === filter.linkId)?.label ?? '指定链路'),
     (filter.from !== undefined || filter.to !== undefined) && `${filter.from ?? selectedReport.value?.localEvidence?.startTimeS}～${filter.to ?? selectedReport.value?.localEvidence?.endTimeS} 秒`].filter(Boolean).join('；') : '全部数据'
 })
 function clearFilterInputs(): void { filterNode.value = ''; filterLink.value = ''; filterFrom.value = null; filterTo.value = null }
@@ -291,6 +292,7 @@ async function downloadEngineCsv(fileName: string): Promise<void> {
           v-loading="localFilterPending"
           :filter-pending="localFilterPending"
           :evidence="localEvidence!"
+          :source-nodes="selectedReport.localEvidence.nodes"
           :generated-time="localFilterResult?.report.generatedTime ?? selectedReport.generatedTime"
           :filter="localFilterResult?.filter"
           :comparison="resultComparisons"

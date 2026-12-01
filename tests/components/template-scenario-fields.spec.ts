@@ -36,12 +36,12 @@ function simSpeedOf(wrapper: PageWrapper) {
 }
 
 describe('新模板场景字段', () => {
-  it('仿真倍速缺省回显 x2 且不写 simClockSpeed；七个标准档位按 realtime / clock_rate 映射', async () => {
+  it('仿真倍速缺省回显全速且不写 simClockSpeed；七个标准档位按 realtime / clock_rate 映射', async () => {
     const { scenario, wrapper } = mountPage()
     await flushPromises()
     const simSpeed = simSpeedOf(wrapper)
-    // 旧场景缺省倍速按文档默认值回显 x2；回显本身不写 simClockSpeed。
-    expect(simSpeed.props('modelValue')).toBe('x2')
+    // 缺省倍速默认回显全速；回显本身不写 simClockSpeed。
+    expect(simSpeed.props('modelValue')).toBe('full')
     expect(scenario.draft!.config.scenario.environment).not.toHaveProperty('simClockSpeed')
     expect(scenario.draft!.config.scenario).not.toHaveProperty('realtime')
     expect(simSpeed.findAllComponents({ name: 'ElOption' }).map(option => option.props('value')))

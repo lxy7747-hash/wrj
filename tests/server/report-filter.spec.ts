@@ -71,6 +71,21 @@ describe('ESM 侦测规范事件进入报告与筛选', () => {
 })
 
 describe('结果报表筛选索引', () => {
+  it.each([false, true])('筛选保留归档干扰事件的设备，不将它推断为通信链路（规范时序=%s）', async canonical => {
+    const csv = REPORT_EVENT_CSV
+      .replace('! SIMULATION_COMPLETE', '! JAMMING_REQUEST_INITIATED,time<time>,event<string>,platform<string>,weapon<string>,current_mode<string>,active_requests_(eM_Xmtrs)<int>,target_platform<string>\n! SIMULATION_COMPLETE')
+      .replace('10,SIMULATION_COMPLETE', '6,JAMMING_REQUEST_INITIATED,B,prophet_jammer,broadband_jamming,1,A\n10,SIMULATION_COMPLETE')
+    const { resultDir, snapshot } = await fixture(canonical, csv)
+    const filtered = await filterMissionReport(resultDir, snapshot, { nodeId: 'B', from: 6, to: 6 })
+    expect(filtered.timeline).toEqual([expect.objectContaining({
+      type: 'JAMMING_REQUEST_INITIATED', time: 6, subject: 'B', target: 'A', device: 'prophet_jammer',
+    })])
+    expect(filtered.report.localEvidence?.deviceEvents).toEqual([expect.objectContaining({
+      type: 'JAMMING_REQUEST_INITIATED', platformId: 'B', deviceId: 'prophet_jammer',
+    })])
+    expect((await filterMissionReport(resultDir, snapshot, { linkId: 'L-RELAY', from: 6, to: 6 })).timeline).toEqual([])
+  })
+
   it('仿真恰在相邻阶段边界提前结束时，结束事件仍只归后阶段', async () => {
     const { resultDir, snapshot } = await fixture(false, REPORT_EVENT_CSV.replace('10,SIMULATION_COMPLETE', '5,SIMULATION_COMPLETE'))
     const phases = [{ id: 'EARLY', name: '前段', startTimeS: 0, endTimeS: 5 }, { id: 'LATE', name: '后段', startTimeS: 5, endTimeS: 10 }]

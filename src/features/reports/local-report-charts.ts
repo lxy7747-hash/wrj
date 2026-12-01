@@ -18,7 +18,11 @@ const RADAR_KPI = {
 } as const
 
 export function localReportRadarRows(evidence: LocalReportEvidence, metrics = localReportMetrics(evidence)) {
-  const durationS = evidence.endTimeS - evidence.startTimeS || 1
+  const archive = evidence.engineFrameArchive
+  const engineDurationS = !evidence.qualityKpis && archive && archive.firstSimulationTime !== null && archive.lastSimulationTime !== null
+    ? Math.min(evidence.endTimeS, archive.lastSimulationTime) - Math.max(evidence.startTimeS, archive.firstSimulationTime)
+    : 0
+  const durationS = engineDurationS > 0 ? engineDurationS : (evidence.endTimeS - evidence.startTimeS || 1)
   const score = {
     connected: (value: number) => value / durationS * 100,
     switches: (value: number) => 100 - value / RADAR_KPI.maxAcceptableSwitches * 100,
@@ -27,7 +31,9 @@ export function localReportRadarRows(evidence: LocalReportEvidence, metrics = lo
       / (Math.log10(RADAR_KPI.maxBer) - Math.log10(RADAR_KPI.minBer)) * 100,
     jamming: (value: number) => 100 - value / durationS * 100,
   }
-  return metrics.flatMap(({ key, label, value }) => value === undefined ? [] : [{ label, value: Math.max(0, Math.min(100, score[key](value))) }])
+  return metrics.flatMap(({ key, label, value, display }) => value === undefined ? [] : [{
+    label, value: Math.max(0, Math.min(100, score[key](value))), displayValue: display,
+  }])
 }
 
 export function localReportMetricBars(metrics: ReportMetrics) {
@@ -73,7 +79,7 @@ function switchTrend(evidence: LocalReportEvidence, total: number | undefined): 
   const archive = evidence.engineFrameArchive
   if (archive?.aggregate?.switchCountTrend?.length) return chartTrendRows(archive.aggregate.switchCountTrend)
   const quality = evidence.quality
-  const times = archive && (archive.aggregate || archive.switchRows.length)
+  const times = archive && ((archive.aggregate && !archive.aggregate.missing.includes('switchCount')) || archive.switchRows.length)
     ? archive.switchRows.map(row => row.simulationTime)
     : quality && (quality.source.switchEventsProvided === true || quality.switchEvents.length)
       ? quality.switchEvents.filter(row => row.decision === 'ACCEPTED').map(row => row.time)
@@ -107,52 +113,77 @@ function qualityTrends(evidence: LocalReportEvidence, view: QualityView) {
   const frames = trendFrames(evidence, view.samples, sample => sample.time)
   const step = view.dataset.expectedStepS
   const continuous = (left: { time: number }, right: { time: number }) => right.time - left.time <= step * 1.5
-  const intervals = frames.flatMap((frame, index) => {
-    const next = frames[index + 1]
-    if (!next || !continuous(frame, next)) return []
+  const connected: Array<{ label: string; time: number; value: number; breakBefore?: boolean }> = []
+  let cumulativeConnected = 0
+  let prevEndTime: number | undefined
+  for (let index = 0; index < frames.length - 1; index++) {
+    const frame = frames[index]!
+    const next = frames[index + 1]!
+    if (!continuous(frame, next)) continue
     const nextByLink = new Map(next.rows.map(row => [row.linkId, row]))
     const observed = frame.rows.filter(row => {
       const later = nextByLink.get(row.linkId)
       return later !== undefined && consecutiveQualitySamples(row, later, step)
     })
-    if (!observed.length) return []
-    const duration = next.time - frame.time
-    const connected = duration * observed.filter(row => row.linkStatus === 'UP').length / observed.length
-    return [{ time: frame.time, rows: [{ connected }] }]
-  })
+    if (!observed.length) continue
+    const breakBefore = prevEndTime !== undefined && prevEndTime !== frame.time
+    if (prevEndTime === undefined || breakBefore) {
+      connected.push({ label: reportTime(frame.time), time: frame.time, value: cumulativeConnected, ...(breakBefore ? { breakBefore: true } : {}) })
+    }
+    cumulativeConnected += (next.time - frame.time) * observed.filter(row => row.linkStatus === 'UP').length / observed.length
+    connected.push({ label: reportTime(next.time), time: next.time, value: cumulativeConnected })
+    prevEndTime = next.time
+  }
   return {
-    connected: trendPoints(intervals, frame => frame.rows[0]!.connected, continuous),
+    connected,
     jsr: trendPoints(frames, frame => mean(frame.rows.map(row => row.jsrDb).filter(value => Number.isFinite(value) && value !== -999)), continuous),
     ber: trendPoints(frames, frame => mean(frame.rows.map(row => row.ber).filter(Number.isFinite)), continuous),
   }
 }
 
 function engineTrends(evidence: LocalReportEvidence) {
-  const frames = trendFrames(evidence, evidence.engineFrameArchive?.segmentRows ?? [], row => row.simulationTime)
+  const archive = evidence.engineFrameArchive
+  const frames = trendFrames(evidence, archive?.segmentRows ?? [], row => row.simulationTime)
   const continuous = (left: typeof frames[number], right: typeof frames[number]) => {
     const previous = left.rows[0]!, current = right.rows[0]!
     const frameDelta = current.frameId - previous.frameId
     return previous.engineEpoch === current.engineEpoch && frameDelta > 0 && frameDelta <= ENGINE_FRAME_ID_STEP
   }
-  return {
-    connected: trendPoints(frames, (frame, next) => {
-      if (!next) return undefined
-      const continuing = new Set(next.rows.flatMap(row => row.segment.linkIds))
-      const states = new Map<string, boolean | null>()
-      for (const { segment } of frame.rows) {
-        const up = segment.status === 'UNKNOWN' ? null : segment.status === 'UP'
-        for (const id of segment.linkIds) if (continuing.has(id)) {
-          const previous = states.get(id)
-          states.set(id, previous === false || up === false ? false : previous === null || up === null ? null : true)
-        }
+  const connected: Array<{ label: string; time: number; value: number; breakBefore?: boolean }> = []
+  let cumulativeConnected = 0
+  let prevEndTime: number | undefined
+  for (let index = 0; index < frames.length - 1; index++) {
+    const frame = frames[index]!
+    const next = frames[index + 1]!
+    if (!continuous(frame, next)) continue
+    const states = new Map<string, boolean | null>()
+    for (const { segment } of frame.rows) {
+      const up = segment.status === 'UNKNOWN' ? null : segment.status === 'UP'
+      for (const id of new Set(segment.linkIds)) {
+        const previous = states.get(id)
+        states.set(id, previous === false || up === false ? false : previous === null || up === null ? null : true)
       }
-      const observed = [...states.values()].filter(state => state !== null)
-      return observed.length ? (next.time - frame.time) * observed.filter(Boolean).length / observed.length : undefined
-    }, continuous),
+    }
+    const observed = [...states.values()].filter(state => state !== null)
+    if (!observed.length) continue
+    const breakBefore = prevEndTime !== undefined && prevEndTime !== frame.time
+    if (prevEndTime === undefined || breakBefore) {
+      connected.push({ label: reportTime(frame.time), time: frame.time, value: cumulativeConnected, ...(breakBefore ? { breakBefore: true } : {}) })
+    }
+    cumulativeConnected += (next.time - frame.time) * observed.filter(Boolean).length / observed.length
+    connected.push({ label: reportTime(next.time), time: next.time, value: cumulativeConnected })
+    prevEndTime = next.time
+  }
+  const connectedDuration = archive?.aggregate?.averageConnectedDurationS
+  // 截断的段明细或筛选边界缺少相邻帧时，不能把局部曲线当作完整统计。
+  const connectedMatches = connectedDuration === undefined
+    || Math.abs(cumulativeConnected - connectedDuration) <= 1e-8
+  return {
+    connected: connectedMatches && !archive?.detailTruncated ? connected : [],
     jsr: trendPoints(frames, frame => mean(frame.rows.map(row => row.segment.quality.gxbDb)
       .filter((value): value is number => value !== null && Number.isFinite(value) && value !== -999)), continuous),
     ber: trendPoints(frames, frame => mean(frame.rows.map(row => row.segment.quality.ber)
-      .filter((value): value is number => value !== null && Number.isFinite(value))), continuous),
+      .filter((value): value is number => value !== null && Number.isFinite(value) && value >= 0 && value <= 1)), continuous),
   }
 }
 
@@ -174,5 +205,8 @@ export function localReportMetricCharts(
   if (!view?.samples.length && !evidence.engineFrameArchive?.segmentRows.length && !switches.length && !jamming.length) return []
   const trends = view?.samples.length ? qualityTrends(evidence, view) : engineTrends(evidence)
   const rows = { ...trends, switches, jamming }
-  return metrics.map(({ key, unit, display }) => ({ key, title: TREND_TITLES[key], unit, rows: rows[key], scopeSummary: display }))
+  return metrics.map(({ key, unit, display, label }) => ({
+    key, title: TREND_TITLES[key], unit, rows: rows[key],
+    scopeSummary: key === 'connected' && view?.samples.length ? `${label} ${display}` : display,
+  }))
 }

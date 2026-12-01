@@ -15,12 +15,20 @@ import { filterMissionReport, publishReportFilterIndex, type ContinuousEventArch
 import { isLocalReport, parseLocalReportFilter } from '../../src/features/reports/local-report.js'
 import type { LocalReportFilter, LocalReportFilterResult } from '../../src/contracts/domain-models.js'
 
+export interface MissionResultDeleteOutcome {
+  deletedIds: string[]
+  missingIds: string[]
+  releasedRunIds: string[]
+}
+
 export interface MissionResults {
   list(): Promise<MissionResultRecord[]>
   get(id: string, cacheSnapshot?: boolean): Promise<MissionResultSnapshot | null>
   filter?(id: string, reportId: string, filter: LocalReportFilter): Promise<LocalReportFilterResult>
   /** 报告视图：读取轻量快照（不含回放轨迹），避免为了看报告加载整份回放。 */
   getReportView?(id: string): Promise<MissionResultReportView | null>
+  /** 删除指定运行结果及其同源索引/视图文件，并返回不再被其他结果引用的 runId。 */
+  delete?(ids: readonly string[]): Promise<MissionResultDeleteOutcome>
 }
 
 /** 报告视图快照：包含渲染报告所需的最小数据（record/report/parameters/初始空筛选）。 */
@@ -424,5 +432,51 @@ export class LocalMissionResults implements MissionResults {
       } catch { /* non-fatal */ }
     }
     return result
+  }
+
+  async delete(ids: readonly string[]): Promise<MissionResultDeleteOutcome> {
+    const requested = [...new Set(ids)]
+    for (const id of requested) {
+      if (!isMissionResultId(id)) throw new Error('运行结果编号不正确。')
+    }
+    if (requested.length === 0) return { deletedIds: [], missingIds: [], releasedRunIds: [] }
+    const existing = await this.list()
+    const recordById = new Map(existing.map(record => [record.resultId, record]))
+    const targetSet = new Set(requested)
+    const deletedIds: string[] = []
+    const missingIds: string[] = []
+    const deletedRunIds = new Set<string>()
+    const suffixes = ['.json', '.record.json', '.report-view.json', '.report-index.json', '.report-index.ndjson'] as const
+    for (const id of requested) {
+      let removedAny = false
+      for (const suffix of suffixes) {
+        const target = resolve(this.directory, `${id}${suffix}`)
+        const rel = relative(this.directory, target)
+        if (rel === '..' || rel.startsWith('..') || isAbsolute(rel)) continue
+        try {
+          await unlink(target)
+          removedAny = true
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        }
+      }
+      this.recordCache.delete(id)
+      this.snapshotCache.delete(id)
+      this.emptyFilterCache.delete(id)
+      const rec = recordById.get(id)
+      if (removedAny) {
+        deletedIds.push(id)
+        if (rec?.runId) deletedRunIds.add(rec.runId)
+      } else {
+        missingIds.push(id)
+      }
+    }
+    const stillReferencedRuns = new Set(
+      existing
+        .filter(record => !targetSet.has(record.resultId) && record.runId)
+        .map(record => record.runId!),
+    )
+    const releasedRunIds = [...deletedRunIds].filter(runId => !stillReferencedRuns.has(runId))
+    return { deletedIds, missingIds, releasedRunIds }
   }
 }

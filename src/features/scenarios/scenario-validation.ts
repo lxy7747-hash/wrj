@@ -20,7 +20,7 @@ import { metersBetween } from './position-distance'
 import { JAMMER_CALC_DEFAULTS, isJammerPlatformType, JAMMER_MAX_POWER_DBW, JAMMER_MAX_POWER_WATTS, JAMMER_RANGE_METERS } from './jammer-settings'
 import { CHANNEL_ENCODING_OPTIONS, directionalDataRateBounds, JAMMING_RANGE_KM, LASER_LINK_MODULATION, RAIN_RATE_MAX, RAIN_TIER_RATES, SEA_STATE_MAX, TRAFFIC_DISTANCE_FIELDS, TRAFFIC_DISTANCE_KEYS } from './link-calc-defaults'
 import { hotLinkChainError } from './hot-links'
-import { PLATFORM_POSITION_RULES, SATELLITE_GEO_POSITION } from './platform-position-rules'
+import { formatPositionRange, PLATFORM_POSITION_RULES, SATELLITE_GEO_POSITION } from './platform-position-rules'
 import { taskPhaseIssue } from './task-phases'
 import { isLinkParameterSource } from './link-parameter-source'
 import { isConfiguredLinkEnabled, readLinkSettings, RETIRED_LINK_SETTINGS_KEYS } from './link-settings'
@@ -1609,13 +1609,14 @@ export function inspectScenarioConfig(value: unknown, mode: 'read' | 'write' = '
         && isClosedObject(platform.initialPosition, POSITION_KEYS)) {
         const rule = PLATFORM_POSITION_RULES[platform.type as PlatformType]!
         const relay = platform.type === 'FORWARD_RELAY_NODE'
+        const label = relay ? '前出中继初始位置' : '无人机集群编队原点'
         if (!isFiniteNumber(platform.initialPosition.longitude, rule.minLongitude, rule.maxLongitude)) {
           addError(errors, relay ? 'RELAY_LONGITUDE_INVALID' : 'FORMATION_LONGITUDE_INVALID',
-            relay ? '前出中继初始位置经度必须在 117°E～122°E 范围内。' : '无人机集群编队原点经度必须在 117°E～122°E 范围内。', `${path}.initialPosition.longitude`)
+            `${label}经度必须在 ${formatPositionRange(rule.minLongitude, rule.maxLongitude, 'E')} 范围内。`, `${path}.initialPosition.longitude`)
         }
         if (!isFiniteNumber(platform.initialPosition.latitude, rule.minLatitude, rule.maxLatitude)) {
           addError(errors, relay ? 'RELAY_LATITUDE_INVALID' : 'FORMATION_LATITUDE_INVALID',
-            relay ? '前出中继初始位置纬度必须在 21°N～26°N 范围内。' : '无人机集群编队原点纬度必须在 21°N～26°N 范围内。', `${path}.initialPosition.latitude`)
+            `${label}纬度必须在 ${formatPositionRange(rule.minLatitude, rule.maxLatitude, 'N')} 范围内。`, `${path}.initialPosition.latitude`)
         }
       }
       if (!Array.isArray(platform.waypoints)) {
@@ -1643,13 +1644,14 @@ export function inspectScenarioConfig(value: unknown, mode: 'read' | 'write' = '
             && isClosedObject(waypoint, WAYPOINT_KEYS, OPTIONAL_WAYPOINT_KEYS)) {
             const rule = PLATFORM_POSITION_RULES[platform.type as PlatformType]!
             const relay = platform.type === 'FORWARD_RELAY_NODE'
+            const label = relay ? '前出中继航点' : '无人机集群航点'
             if (!isFiniteNumber(waypoint.longitude, rule.minLongitude, rule.maxLongitude)) {
               addError(errors, relay ? 'RELAY_LONGITUDE_INVALID' : 'WAYPOINT_LONGITUDE_INVALID',
-                relay ? '前出中继航点经度必须在 117°E～122°E 范围内。' : '无人机集群航点经度必须在 117°E～122°E 范围内。', `${waypointPath}.longitude`)
+                `${label}经度必须在 ${formatPositionRange(rule.minLongitude, rule.maxLongitude, 'E')} 范围内。`, `${waypointPath}.longitude`)
             }
             if (!isFiniteNumber(waypoint.latitude, rule.minLatitude, rule.maxLatitude)) {
               addError(errors, relay ? 'RELAY_LATITUDE_INVALID' : 'WAYPOINT_LATITUDE_INVALID',
-                relay ? '前出中继航点纬度必须在 21°N～26°N 范围内。' : '无人机集群航点纬度必须在 21°N～26°N 范围内。', `${waypointPath}.latitude`)
+                `${label}纬度必须在 ${formatPositionRange(rule.minLatitude, rule.maxLatitude, 'N')} 范围内。`, `${waypointPath}.latitude`)
             }
           }
         })

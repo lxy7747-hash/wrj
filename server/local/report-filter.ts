@@ -56,6 +56,7 @@ function bindings(raw: unknown): { byDevice: Map<string, string[]>; links: LinkB
 function eventRow(event: AfsimEventLog['events'][number], byDevice: Map<string, string[]>): IndexedEvent {
   const target = value(event.fields, 'target_platform', 'TargetPlatform', 'destination_platform'), subject = (value(event.fields, 'source_platform') ?? event.subject) || undefined
   const sourceDeviceId = value(event.fields, 'source_comm', 'source_device', 'comm', 'Comm', 'system'), targetDeviceId = value(event.fields, 'destination_comm', 'target_comm', 'target_device')
+  const device = sourceDeviceId ?? value(event.fields, 'weapon', 'system_platform', 'sensor', 'Sensor', 'System')
   const explicitLinkId = value(event.fields, 'link_id', 'linkId', 'LinkId')
   const sourceLinkIds = subject && sourceDeviceId ? byDevice.get(deviceKey(subject, sourceDeviceId)) ?? [] : []
   const targetLinkIds = target && targetDeviceId ? byDevice.get(deviceKey(target, targetDeviceId)) ?? [] : []
@@ -65,7 +66,7 @@ function eventRow(event: AfsimEventLog['events'][number], byDevice: Map<string, 
     : sourceLinkIds.length && targetLinkIds.length ? sourceLinkIds.filter(id => targetLinkIds.includes(id))
       : [...new Set([...sourceLinkIds, ...targetLinkIds])].sort()
   const stage = value(event.fields, 'stage', 'Stage', 'task_stage')
-  const row: IndexedEvent = { time: event.time, type: event.type, id: event.id, ...(subject ? { subject } : {}), ...(target ? { target } : {}), ...(sourceDeviceId ? { device: sourceDeviceId, sourceDeviceId } : {}), ...(targetDeviceId ? { targetDeviceId } : {}), ...(boundLinkIds.length === 1 ? { linkId: boundLinkIds[0] } : boundLinkIds.length > 1 ? { linkIds: boundLinkIds } : {}), ...(stage ? { stage } : {}) }
+  const row: IndexedEvent = { time: event.time, type: event.type, id: event.id, ...(subject ? { subject } : {}), ...(target ? { target } : {}), ...(device ? { device } : {}), ...(sourceDeviceId ? { sourceDeviceId } : {}), ...(targetDeviceId ? { targetDeviceId } : {}), ...(boundLinkIds.length === 1 ? { linkId: boundLinkIds[0] } : boundLinkIds.length > 1 ? { linkIds: boundLinkIds } : {}), ...(stage ? { stage } : {}) }
   if (event.type === 'LINK_ADDED_TO_MANAGER' && subject && target) row.scope = subject === target ? 'INTERNAL' : 'INTER_PLATFORM'
   return row
 }

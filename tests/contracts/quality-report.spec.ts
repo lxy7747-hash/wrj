@@ -34,6 +34,16 @@ describe('导入质量报告投影', () => {
     expect(view.kpis).toEqual({ averageConnectedDurationS: 5, averageJsrDb: 20, averageBer: 0.2, jammingDurationS: 5 })
   })
 
+  it('干信比缺测哨兵不参与平均，并独立保留同帧 BER', () => {
+    const source = dataset()
+    source.samples = [sample(0, 0, 'UP', -999, 0), sample(1, 10, 'UP', 20, 0.2)]
+    expect(qualityReportView(source, evidence).kpis).toMatchObject({ averageJsrDb: 20, averageBer: 0.1 })
+    source.samples.pop()
+    const kpis = qualityReportView(source, evidence).kpis
+    expect(kpis).not.toHaveProperty('averageJsrDb')
+    expect(kpis.averageBer).toBe(0)
+  })
+
   it('使用同一组裁剪后的观测区间计算累计干扰时长，跨缺测区间断线', () => {
     const filter = { from: 5, to: 35 }
     const source = dataset()

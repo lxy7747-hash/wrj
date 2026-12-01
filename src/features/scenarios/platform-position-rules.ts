@@ -1,4 +1,5 @@
 import type { PlatformType } from '../../contracts/domain-models'
+import { APP_CONFIG } from '../../config/app.config.js'
 
 /** 通信卫星按 GEO 定点处理，与模板脚本 `position 0n 120e altitude 35786 km` 一致；界面不提供编辑。 */
 export const SATELLITE_GEO_POSITION = { longitude: 120, latitude: 0, altitude: 35_786_000 } as const
@@ -25,12 +26,13 @@ export const RELAY_DEFAULT_ROUTE = {
 } as const
 
 /** 无人机作业集群与前出中继的区域位置限制。 */
-export const PLATFORM_POSITION_RULES: Partial<Record<PlatformType, {
-  minLongitude: number
-  maxLongitude: number
-  minLatitude: number
-  maxLatitude: number
-}>> = {
-  AIRBORNE_MISSION_CLUSTER: { minLongitude: 117, maxLongitude: 122, minLatitude: 21, maxLatitude: 26 },
-  FORWARD_RELAY_NODE: { minLongitude: 117, maxLongitude: 122, minLatitude: 21, maxLatitude: 26 },
+export const PLATFORM_POSITION_RULES: Partial<Record<PlatformType, typeof APP_CONFIG.scenarioMapPickBounds>> = {
+  AIRBORNE_MISSION_CLUSTER: APP_CONFIG.scenarioMapPickBounds,
+  FORWARD_RELAY_NODE: APP_CONFIG.scenarioMapPickBounds,
+}
+
+export function formatPositionRange(min: number, max: number, positive: 'E' | 'N'): string {
+  const negative = positive === 'E' ? 'W' : 'S'
+  const degrees = (value: number) => `${Math.abs(value)}°${value < 0 ? negative : positive}`
+  return `${degrees(min)}～${degrees(max)}`
 }

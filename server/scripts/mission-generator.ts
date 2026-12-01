@@ -1704,10 +1704,15 @@ type SimulationSpeed = {
 /**
  * 倍速只控制 comm_SimSetup.txt 的 realtime / clock_rate。
  * 全速 = 不启用 realtime + clock_rate 32；xN = realtime + clock_rate N。
- * 旧场景缺省沿用生成器既有约定：clock_rate 2、realtime 启用（即 x2）。
+ * 场景同时缺省 realtime 与 simClockSpeed 时默认按全速生成（不启用 realtime + clock_rate 32）；
+ * 仅显式指定 simClockSpeed 且缺省 realtime 的旧场景继续按对应实时倍速 xN 兼容。
  */
 function readSimulationSpeed(config: ScenarioDraft['config']): SimulationSpeed {
-  const clockRate = config.scenario.environment.simClockSpeed ?? 2
+  const hasClock = config.scenario.environment.simClockSpeed !== undefined
+  if (config.scenario.realtime === undefined && !hasClock) {
+    return { option: 'full', realtimeEnabled: false, clockRate: 32 }
+  }
+  const clockRate = config.scenario.environment.simClockSpeed ?? 32
   if (!Number.isFinite(clockRate) || clockRate <= 0) {
     throw new MissionGenerationError('scenario.environment.simClockSpeed', '仿真时钟倍速必须是大于 0 的有限数。')
   }
@@ -1747,6 +1752,37 @@ function replaceScenarioStartWithConfig(files: Record<string, string>, config: S
   }).join('\n')
 }
 
+/**
+ * 本地运行兼容（2026-11-27 版 LinkCalcManager.dll 缺陷绕过）：
+ * DLL 的 loadTrafficDist 将顶层 microwave_link.distance 写入独立成员，但 JudgeCLBeyond
+ * 判定微波超视距时错查 cl_link 的 distance_set 映射键 "microwave_link"（缺失时默认为 0，
+ * 导致所有 >0 m 微波链路恒判 beyond line-of-sight）。仅在本地运行副本为 cl_link.distance_set
+ * 补写该键，交付给对接方的标准 1112 TXT 保持原样。
+ */
+function patchLocalMicrowaveTrafficDistance(files: Record<string, string>): void {
+  const rearFile = 'comm_platform_REAR.txt'
+  const rear = files[rearFile]
+  if (typeof rear !== 'string') return
+  files[rearFile] = rear.split('\n').map(line => {
+    const ending = line.endsWith('\r') ? '\r' : ''
+    const body = ending ? line.slice(0, -1) : line
+    const match = /^(\s*traffic_distance\s+)(\[.*\])\s*$/u.exec(body)
+    if (!match) return line
+    try {
+      const parsed = JSON.parse(match[2]!) as Array<{ link_type?: string; distance?: number; distance_set?: Array<{ dist_seg?: string; distance?: number }> }>
+      const clEntry = parsed.find(item => item.link_type === 'cl_link' && Array.isArray(item.distance_set))
+      const mwEntry = parsed.find(item => item.link_type === 'microwave_link' && typeof item.distance === 'number')
+      if (!clEntry || !mwEntry) return line
+      if (!clEntry.distance_set!.some(item => item.dist_seg === 'microwave_link')) {
+        clEntry.distance_set!.push({ dist_seg: 'microwave_link', distance: mwEntry.distance })
+      }
+      return `${match[1]}${JSON.stringify(parsed)}${ending}`
+    } catch {
+      return line
+    }
+  }).join('\n')
+}
+
 /** 本地运行包专用：模板固定绝对路径和场景时间不适用于本机执行，仅在运行副本中替换。 */
 function adaptRuntimeFiles(files: Record<string, string>, config: ScenarioDraft['config'], directory: string): void {
   const start = startTime(config.scenario.startTime)
@@ -1765,6 +1801,7 @@ function adaptRuntimeFiles(files: Record<string, string>, config: ScenarioDraft[
   }).join('\n')
   files[ENTRY_FILE] = setup
   files['observers.txt'] = runtimePositionObserver(`${directory}/position.csv`, config.platforms[0]!.id, readLinkCalcSettings(readLinkSettings(config).linkCalc).updateIntervalS, config.scenario.duration)
+  patchLocalMicrowaveTrafficDistance(files)
 }
 
 export function buildMissionPackage(draft: ScenarioDraft, output = configuredScenarioOutput(draft.config.scenario.timeStep), runtime?: LocalRuntimeOptions) {
@@ -2011,7 +2048,7 @@ export function buildMissionPackage(draft: ScenarioDraft, output = configuredSce
       clockRate: speed.clockRate,
       standardOptions: ['全速', 'x1', 'x2', 'x4', 'x8', 'x16', 'x32'],
       fullSpeed: { realtimeEnabled: false, clockRate: 32 },
-      compatibility: '旧场景缺少 simClockSpeed 时沿用既有生成器约定 clock_rate 2；缺少 realtime 时按实时处理，即 x2。非实时但倍速非 32 的旧组合按原值保留，不静默改写。',
+      compatibility: '场景同时缺少 realtime 与 simClockSpeed 时默认按全速（非实时 + clock_rate 32）处理；仅显式设置 simClockSpeed 时沿用实时 xN。非实时但倍速非 32 的旧组合按原值保留，不静默改写。',
     },
     platforms: inputConfig.platforms.map(item => ({ platformId: item.id, name: inputNames.get(item.id)!, generatedType: platformType(item) })),
     devices: mapped.items,

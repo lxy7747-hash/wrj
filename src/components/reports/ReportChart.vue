@@ -7,7 +7,7 @@ import { SVGRenderer } from 'echarts/renderers'
 import type { ECharts } from 'echarts/core'
 import { formatDateTime } from '../../features/shared/date-time'
 import { reportTime } from '../../features/reports/local-report'
-import { buildLineChartPoints, formatChartMinutesSeconds, formatLineChartTooltip } from '../../features/reports/chart-tooltip'
+import { buildLineChartPoints, formatBarChartTooltip, formatChartMinutesSeconds, formatChartValue, formatLineChartTooltip, formatRadarChartTooltip, formatRadarMetricValue } from '../../features/reports/chart-tooltip'
 
 echarts.use([LineChart, BarChart, RadarChart, GridComponent, TooltipComponent, LegendComponent, SVGRenderer])
 
@@ -98,6 +98,7 @@ function point(index: number, ratio: number): string {
 const polygon = computed(() => rows.value.map((row, index) => point(index, row.value / maximum.value)).join(' '))
 
 const echartsEnabled = computed(() => props.useEcharts && import.meta.env.MODE !== 'test')
+const scoredRadar = computed(() => props.radar && props.unit === '分')
 const chartHeight = computed(() => props.radar ? 330 : 230)
 const chartEl = ref<HTMLElement | null>(null)
 let refreshOptions: (() => void) | undefined
@@ -105,9 +106,14 @@ function echartsOption(): Record<string, unknown> {
   const data = rows.value
   if (props.radar) return {
     animation: false,
-    tooltip: { trigger: 'item' },
+    tooltip: {
+      trigger: 'item',
+      formatter: () => scoredRadar.value
+        ? formatRadarChartTooltip(data)
+        : data.map(row => `<div>${row.label}：<strong>${formatChartValue(row.value, props.unit)}${props.unit ? ` ${props.unit}` : ''}</strong></div>`).join(''),
+    },
     radar: { indicator: data.map(row => ({ name: row.label, max: 100 })), radius: '62%', center: ['50%', '50%'], axisName: { color: '#9eb4cb', fontSize: 12 } },
-    series: [{ type: 'radar', data: [{ value: data.map(row => row.value), name: props.title }],
+    series: [{ name: props.title, type: 'radar', data: [{ value: data.map(row => row.value), name: props.title }],
       areaStyle: { color: 'rgba(111, 195, 255, 0.2)' }, lineStyle: { color: '#6fc3ff' }, itemStyle: { color: '#6fc3ff' } }],
   }
   if (props.line) {
@@ -117,7 +123,7 @@ function echartsOption(): Record<string, unknown> {
     return {
       animation: false,
       grid: { left: 12, right: 18, top: 30, bottom: 28, containLabel: true },
-      tooltip: { trigger: 'axis', formatter: (params: unknown) => formatLineChartTooltip(params, props.unit) },
+      tooltip: { trigger: 'axis', formatter: (params: unknown) => formatLineChartTooltip(params, props.unit, props.title) },
       xAxis: {
         type: 'value',
         min: xMin,
@@ -128,16 +134,26 @@ function echartsOption(): Record<string, unknown> {
         axisLine: { lineStyle: { color: '#526a82' } },
       },
       yAxis: { type: 'value', minInterval: props.stepEnd ? 1 : undefined, name: props.unit, nameLocation: 'end', nameGap: 8, nameTextStyle: { color: '#9eb4cb', fontSize: 10 }, axisLabel: { color: '#9eb4cb', fontSize: 10, margin: 6 }, splitLine: { lineStyle: { color: 'rgba(158, 180, 203, 0.18)' } } },
-      series: [{ type: 'line', data: points, step: props.stepEnd ? 'end' : false, symbol: 'none', connectNulls: false, lineStyle: { color: '#6fc3ff', width: 2 }, itemStyle: { color: '#6fc3ff' } }],
+      series: [{ name: props.title, type: 'line', data: points, step: props.stepEnd ? 'end' : false, symbol: 'none', connectNulls: false, lineStyle: { color: '#6fc3ff', width: 2 }, itemStyle: { color: '#6fc3ff' } }],
     }
   }
+  const barDisplayValues = data.map(row => row.displayValue)
   return {
     animation: false,
     grid: { left: 12, right: 18, top: 30, bottom: 28, containLabel: true },
-    tooltip: { trigger: 'axis', valueFormatter: (value: unknown, index: number) => data[index]?.displayValue ?? (value == null ? '暂无数据' : `${String(value)} ${props.unit}`) },
-    xAxis: { type: 'category', data: data.map(row => row.label), splitLine: { show: false }, axisLabel: { color: '#9eb4cb', fontSize: 10 }, axisLine: { lineStyle: { color: '#526a82' } } },
+    tooltip: {
+      trigger: 'axis',
+      formatter: (params: unknown) => formatBarChartTooltip(params, props.unit, barDisplayValues),
+      valueFormatter: (value: unknown, index: number) => data[index]?.displayValue ?? (value == null ? '暂无数据' : `${String(value)} ${props.unit}`),
+    },
+    xAxis: {
+      type: 'category', data: data.map(row => row.label), splitLine: { show: false },
+      // 负值柱的数值放在柱底，给数值标签和横轴类目各留一行。
+      axisLabel: { color: '#9eb4cb', fontSize: 10, margin: 22, hideOverlap: true },
+      axisLine: { lineStyle: { color: '#526a82' } },
+    },
     yAxis: { type: 'value', name: props.unit, nameLocation: 'end', nameGap: 8, nameTextStyle: { color: '#9eb4cb', fontSize: 10 }, axisLabel: { color: '#9eb4cb', fontSize: 10, margin: 6 }, splitLine: { lineStyle: { color: 'rgba(158, 180, 203, 0.18)' } } },
-    series: [{ type: 'bar', barMaxWidth: '60%', itemStyle: { color: '#6fc3ff' },
+    series: [{ name: props.title, type: 'bar', barMaxWidth: '60%', itemStyle: { color: '#6fc3ff' },
       data: data.map(row => row.displayValue === undefined ? row.value : { value: row.value,
         label: { show: true, position: row.value < 0 ? 'bottom' : 'top', color: '#9eb4cb', formatter: () => row.displayValue } }),
     }],
@@ -185,17 +201,18 @@ watch(() => [props.rows, props.radar, props.line, props.stepEnd, props.invalidVa
     <h4>{{ title }}<small v-if="unit">（{{ unit }}）</small></h4>
     <p v-if="!hideSource && (sourceRange || generatedTime)">{{ sourceRange }}<span v-if="generatedTime"> · 生成时刻 {{ formatDateTime(generatedTime) }}</span></p>
     <p v-if="line && scopeSummary !== undefined" class="report-chart__summary">当前范围统计 <strong>{{ scopeSummary }}</strong></p>
+    <p v-if="scoredRadar && rows.length" class="report-chart__summary">归一化评分（0–100 分）</p>
     <el-empty v-if="!rows.length" description="暂无数据" :image-size="60" />
     <div v-else-if="echartsEnabled" ref="chartEl" class="report-chart__canvas" role="img" :aria-label="title" :style="{ height: `${chartHeight}px` }" />
     <template v-else-if="radar">
       <!-- 仅比较同量纲的连通率，不把缺失值当零，也不构造综合评分。 -->
-      <p v-if="rows.length < 3">有效链路不足三条，按数值展示连通率。</p>
-      <svg v-else viewBox="0 0 300 240" role="img" :aria-label="`${title}，范围 0–100%`">
+      <p v-if="rows.length < 3">{{ scoredRadar ? '有效指标不足三项，按数值展示。' : '有效链路不足三条，按数值展示连通率。' }}</p>
+      <svg v-else viewBox="0 0 300 240" role="img" :aria-label="`${title}，范围 0–100${scoredRadar ? ' 分' : '%'}`">
         <circle cx="150" cy="120" r="90" fill="none" stroke="currentColor" opacity="0.3" />
         <line v-for="(row, index) in rows" :key="row.label" x1="150" y1="120" :x2="point(index, 1).split(',')[0]" :y2="point(index, 1).split(',')[1]" stroke="currentColor" opacity="0.3" />
         <polygon :points="polygon" fill="var(--console-cyan)" fill-opacity="0.2" stroke="var(--console-cyan)" />
       </svg>
-      <ol><li v-for="row in rows" :key="row.label">{{ row.label }}：{{ row.value }} {{ unit }}</li></ol>
+      <ol><li v-for="row in rows" :key="row.label">{{ row.label }}：{{ scoredRadar ? formatRadarMetricValue(row) : `${row.value} ${unit}` }}</li></ol>
     </template>
     <template v-else-if="line">
       <div v-for="(view, viewIndex) in views" :key="viewIndex" class="line-chart-segment" :data-segment="viewIndex">

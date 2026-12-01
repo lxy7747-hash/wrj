@@ -314,7 +314,7 @@ describe('态势主界面', () => {
   })
 
   afterEach(() => {
-    ;(MAP_CONFIG as { useSatelliteDataPosition: boolean }).useSatelliteDataPosition = false
+    ;(MAP_CONFIG as { useSatelliteDataPosition: boolean }).useSatelliteDataPosition = true
     ;(MAP_CONFIG as { showLinkQualityColumns: boolean }).showLinkQualityColumns = false
     mountedWrapper?.unmount()
     mountedWrapper = null
@@ -3819,7 +3819,7 @@ describe('态势主界面', () => {
     expect(satelliteDialog?.textContent).toContain('类型通信卫星')
     const originalSatellite = SITUATION_FRAME_F00042.platforms.find(node => node.platformId === 'SAT-01')!
     expect(satelliteDialog?.textContent).toContain(`遥测位置${originalSatellite.longitude}°E / ${originalSatellite.latitude}°N`)
-    expect(satelliteDialog?.textContent).toContain('地图临时示意位置120.82767°E / 26.018571°N')
+    expect(satelliteDialog?.textContent).not.toContain('地图临时示意位置')
     expect(satelliteDialog?.textContent).toContain('高度35786000 m')
     expect(satelliteDialog?.textContent).toContain('速度0 m/s')
     expect(satelliteDialog?.querySelector('.selected-node-dialog__notice')).toBeNull()
@@ -4618,9 +4618,9 @@ describe('Leaflet 控制器回归', () => {
     container?.remove()
     container = null
     vectorGridLayer = null
-    ;(MAP_CONFIG as any).useSatelliteDataPosition = false
+    ;(MAP_CONFIG as any).useSatelliteDataPosition = true
     const { MAP_CONFIG: activeConfig } = await import('../../src/config/map.config')
-    ;(activeConfig as any).useSatelliteDataPosition = false
+    ;(activeConfig as any).useSatelliteDataPosition = true
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
@@ -4804,6 +4804,7 @@ describe('Leaflet 控制器回归', () => {
   })
 
   it('临时模式下单卫星居中，多卫星等距环绕且不受输入顺序影响，真实模式保留原值', async () => {
+    ;(MAP_CONFIG as any).useSatelliteDataPosition = false
     const satellites = ['D', 'B', 'A', 'C'].map(platformId => ({
       ...SATELLITE_FILE_NODES[0]!, platformId,
     }))
@@ -4837,6 +4838,7 @@ describe('Leaflet 控制器回归', () => {
   })
 
   it('多卫星的节点、配置连线和定位使用同一示意坐标，减为单卫星后回到中心', async () => {
+    ;(MAP_CONFIG as any).useSatelliteDataPosition = false
     const markers = vi.spyOn(L, 'marker')
     const lines = vi.spyOn(L, 'polyline')
     const setView = vi.spyOn(L.Map.prototype, 'setView')
@@ -4844,7 +4846,7 @@ describe('Leaflet 控制器回归', () => {
     const nodes = [...structuredClone(SATELLITE_FILE_NODES), { ...SATELLITE_FILE_NODES[0]!, platformId: 'C', name: '天通卫星' }]
     const original = JSON.stringify(nodes)
     const links = ['A', 'C'].map(id => ({ ...fixtureSource.scenario.links[0]!, id: `link-${id}`, sourcePlatformId: id, targetPlatformId: 'B' })) as Link[]
-    const controller = await createController({ initialNodes: nodes, configuredLinks: links, onSelectNode: select })
+    const controller = await createController({ useSatelliteDataPosition: false, initialNodes: nodes, configuredLinks: links, onSelectNode: select })
     const nodeMarkers = markers.mock.results.map(result => result.value as L.Marker).filter(marker => marker.options.title?.startsWith('选择节点'))
     const connectionLines = lines.mock.results.map(result => result.value as L.Polyline).filter(line => line.options.className === 'situation-map-configured-link')
     for (const [index, id] of ['A', 'C'].entries()) {
@@ -5350,7 +5352,9 @@ describe('Leaflet 控制器回归', () => {
     const calls = () => lineSpy.mock.calls.filter(([, options]) => options?.className === 'situation-map-file-link')
     expect(calls()).toHaveLength(2)
     const points = calls()[0]?.[0] as L.LatLngTuple[]
-    expect([points[0], points.at(-1)]).toEqual([[26.018571, 120.827670], [25.1026, 118.7321]])
+    const from = SATELLITE_FILE_NODES.find(node => node.platformId === 'A')!
+    const to = SATELLITE_FILE_NODES.find(node => node.platformId === 'B')!
+    expect([points[0], points.at(-1)]).toEqual([[from.latitude, from.longitude], [to.latitude, to.longitude]])
     expect(calls()[0]?.[0]).not.toEqual(calls()[1]?.[0])
     expect(calls().map(([, options]) => options?.color)).toEqual(['#67c23a', '#409eff'])
     // 登记关联使用半透明细线，保留各体制颜色和线型。
@@ -5369,7 +5373,7 @@ describe('Leaflet 控制器回归', () => {
     controller.setNodes(SATELLITE_FILE_NODES.map(node => node.platformId === 'B' ? { ...node, latitude: 26, longitude: 119 } : node))
     expect(lineSpy).not.toHaveBeenCalled()
     const updated = (line.getLatLngs() as L.LatLng[]).map(point => [point.lat, point.lng])
-    expect([updated[0], updated.at(-1)]).toEqual([[26.018571, 120.827670], [26, 119]])
+    expect([updated[0], updated.at(-1)]).toEqual([[from.latitude, from.longitude], [26, 119]])
     expect(container?.querySelector('.situation-map-file-link-hit')).toBeNull()
     controller.setLayerVisible('potential', true)
     expect(container?.querySelectorAll('.situation-map-file-link-hit')).toHaveLength(2)
@@ -6010,14 +6014,14 @@ describe('Leaflet 控制器回归', () => {
     station.latitude += 0.1
     controller.setFrame(frame)
     expect(node.getElement()?.title).toBe('选择节点 重命名卫星（轨道示意）')
-    expect(node.getLatLng().lat).toBe(MAP_CONFIG.temporarySatellitePosition.latitude)
+    expect(node.getLatLng().lat).toBe(satellite.latitude)
     const { MAP_CONFIG: activeMapConfig } = await import('../../src/config/map.config')
-    ;(activeMapConfig as any).useSatelliteDataPosition = true
+    ;(activeMapConfig as any).useSatelliteDataPosition = false
     try {
       controller.setFrame({ ...frame, frameId: 'F-MUTATED-DATA' })
-      expect(node.getLatLng().lat).toBe(satellite.latitude)
+      expect(node.getLatLng().lat).toBe(MAP_CONFIG.temporarySatellitePosition.latitude)
     } finally {
-      ;(activeMapConfig as any).useSatelliteDataPosition = false
+      ;(activeMapConfig as any).useSatelliteDataPosition = true
       controller.setFrame(frame)
     }
     expect(circle.getLatLng().lat).toBe(station.latitude)

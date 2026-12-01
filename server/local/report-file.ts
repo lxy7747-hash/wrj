@@ -12,7 +12,7 @@ import { readAfsimLogFile, readLocalFileDigest } from './afsim-log-reader.js'
 import { readLocalReplay } from './afsim-replay-reader.js'
 import type { MissionResultRecord } from '../../src/features/results/mission-result.js'
 import type { MissionResultParameterComparison } from '../../src/features/results/mission-result.js'
-import { writeLocalReportPdf, type LocalReportPdfInput, type ReportFileChart } from './pdf-report.js'
+import { reportCurveAxisLabels, writeLocalReportPdf, type LocalReportPdfInput, type ReportFileChart } from './pdf-report.js'
 import { buildReportKeyEvents } from './report-key-events.js'
 import {
   downsampleCurveRows,
@@ -186,7 +186,8 @@ export function reportCurveSvg(chart: Pick<ReportFileChart, 'title' | 'rows' | '
     markers += `<circle cx="${xs[index]}" cy="${ys[index]}" r="3" fill="#2f6b8f"><title>${escapeHtml(`${row.label}: ${row.value} ${unit}`)}</title></circle>`
   }
   const sampleNote = plotted.length < chart.rows.length ? `（已按极值保真降采样至 ${plotted.length}/${chart.rows.length} 点）` : ''
-  return `<h2>${escapeHtml(chart.title)}</h2><p>${escapeHtml(scope)}；横轴：${startTime}～${endTime} 秒；纵轴：${minimum}～${maximum} ${escapeHtml(unit)}${sampleNote}</p><svg viewBox="0 0 640 230" role="img" aria-label="${escapeHtml(chart.title)}折线图"><line x1="50" y1="20" x2="50" y2="190" stroke="#17212b"/><line x1="50" y1="190" x2="600" y2="190" stroke="#17212b"/>${curveMarkup}${markers}</svg>`
+  const labels = reportCurveAxisLabels(chart)
+  return `<h2>${escapeHtml(chart.title)}</h2><p>${escapeHtml(scope)}；横轴：${startTime}～${endTime} 秒；纵轴：${minimum}～${maximum} ${escapeHtml(unit)}${sampleNote}</p><svg viewBox="0 0 640 230" role="img" aria-label="${escapeHtml(chart.title)}折线图"><text x="50" y="14" font-size="12">${escapeHtml(labels.y)}</text><line x1="50" y1="20" x2="50" y2="190" stroke="#17212b"/><line x1="50" y1="190" x2="600" y2="190" stroke="#17212b"/>${curveMarkup}${markers}<text x="325" y="214" text-anchor="middle" font-size="12">${escapeHtml(labels.x)}</text></svg>`
 }
 
 export function reportRadarSvg(chart: Pick<ReportFileChart, 'title' | 'rows' | 'normalizedScore' | 'unit'>, scope: string): string {

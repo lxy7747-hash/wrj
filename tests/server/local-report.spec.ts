@@ -247,9 +247,15 @@ describe('本地报告读取和真实文件导出', () => {
         expect((await readFile(result.filePath)).subarray(0, 5).toString()).toBe('%PDF-')
         expect(content).toContain('评估指标归一化得分范围 0–100')
         expect(content).not.toContain('0分1秒：10 dB')
+        for (const label of ['仿真时间（秒）', '连通时长（秒）', '干信比（dB）', '误码率（比率）']) {
+          expect(textCalls).toHaveBeenCalledWith(label, expect.any(Number), expect.any(Number), { lineBreak: false })
+        }
       } else {
         expect(content).toContain('<polygon')
         expect(content).toContain('<title>0分1秒: 10 dB</title>')
+        const gxbChart = content.match(/<svg[^>]+aria-label="干信比随时间变化折线图"[^>]*>[\s\S]*?<\/svg>/u)?.[0]
+        expect(gxbChart).toMatch(/<text[^>]+>仿真时间（秒）<\/text>/u)
+        expect(gxbChart).toMatch(/<text[^>]+>干信比（dB）<\/text>/u)
       }
     } finally { textCalls.mockRestore() }
   })

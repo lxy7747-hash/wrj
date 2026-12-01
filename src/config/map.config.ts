@@ -93,10 +93,10 @@ export const MAP_CONFIG = {
   linkFlowCycleSeconds: 1.4,
   /**
    * 卫星位置来源开关：
-   * true：用数据位置；
+   * true：用数据位置（默认，卫星位于赤道同步轨道 0°N / 120°E）；
    * false：单卫星使用临时中心，多卫星按稳定 ID 等角度环绕中心。
    */
-  useSatelliteDataPosition: false as boolean,
+  useSatelliteDataPosition: true as boolean,
   /** 卫星临时位置（经度 120.827670° · 纬度 26.018571°） */
   temporarySatellitePosition: {
     longitude: 120.827670,

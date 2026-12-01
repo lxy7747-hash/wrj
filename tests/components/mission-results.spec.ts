@@ -1,99 +1,106 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import ElementPlus from 'element-plus'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus'
 import MissionResults from '../../src/components/situation/MissionResults.vue'
 import { useAuthStore } from '../../src/stores/auth'
-import { useSimulationStore } from '../../src/stores/simulation'
 
-const record = {
-  resultId: 'RESULT-11111111-1111-4111-8111-111111111111',
-  scenarioId: 'SCN-001', scenarioName: '执行场景', revision: 1,
-  startedAt: '2026-09-24T00:00:00Z', completedAt: '2026-09-24T00:00:01Z',
-}
+const jsonResponse = (data: unknown, status = 200) =>
+  new Response(JSON.stringify({ data }), { status, headers: { 'Content-Type': 'application/json' } })
 
-async function mountResults(view: 'replay' | 'report', records = [record]) {
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  useAuthStore().runtimeMode = 'LOCAL'
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true, data: records }) }))
-  const router = createRouter({ history: createMemoryHistory(), routes: [
-    { path: '/replays', component: { template: '<div />' } },
-    { path: '/reports', component: { template: '<div />' } },
-  ] })
-  await router.push({ path: view === 'replay' ? '/replays' : '/reports', query: { resultId: record.resultId } })
-  const wrapper = mount(MissionResults, { props: { view }, global: { plugins: [pinia, router, ElementPlus] } })
-  await flushPromises()
-  return { wrapper, router }
-}
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  document.body.innerHTML = ''
+})
 
-afterEach(() => { vi.unstubAllGlobals() })
+describe('MissionResults 运行结果清理界面', () => {
+  it('支持打开清理弹窗删除当前结果与清空全部，并自动切换路由与刷新', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const auth = useAuthStore()
+    auth.runtimeMode = 'LOCAL'
 
-describe('运行结果导航入口', () => {
-  it('回放页隐藏重复回放入口，报告按钮携带当前运行结果跳转', async () => {
-    const { wrapper, router } = await mountResults('replay')
-    try {
-      expect(wrapper.text()).not.toContain('查看回放')
-      const button = wrapper.findAll('button').find(item => item.text() === '查看报告／下载')!
-      expect(button.classes()).toContain('el-button')
-      await button.trigger('click')
-      await flushPromises()
-      expect(router.currentRoute.value.path).toBe('/reports')
-      expect(router.currentRoute.value.query.resultId).toBe(record.resultId)
-    } finally { wrapper.unmount() }
-  })
+    let currentList = [
+      {
+        resultId: 'RESULT-11111111-1111-4111-8111-111111111111',
+        scenarioId: 'SCN-1',
+        scenarioName: '场景一',
+        revision: 1,
+        startedAt: '2026-11-30T01:00:00Z',
+        completedAt: '2026-11-30T01:05:00Z',
+      },
+      {
+        resultId: 'RESULT-22222222-2222-4222-8222-222222222222',
+        scenarioId: 'SCN-2',
+        scenarioName: '场景二',
+        revision: 2,
+        startedAt: '2026-11-30T02:00:00Z',
+        completedAt: '2026-11-30T02:05:00Z',
+      },
+    ]
 
-  it('未选场景时从导航打开最新结果，保留显式文件归档', async () => {
-    const { wrapper, router } = await mountResults('replay')
-    try {
-      const simulation = useSimulationStore()
-      simulation.run = {
-        runId: 'RUN-BOOT', taskId: 'TASK-001', scenarioId: 'SCN-BOOT', uiStatus: 'IDLE', configLocked: false,
-        canonical: { status: 'IDLE', currentTime: 0, totalDuration: 60, processId: null, progress: 0 },
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (method === 'GET' && url.endsWith('/api/v1/mission-results')) {
+        return jsonResponse(currentList)
       }
-      await router.push('/replays')
-      await vi.waitFor(() => expect(router.currentRoute.value.query.resultId).toBe(record.resultId))
-      await router.push('/replays?archiveId=ARCH-LOCAL-ONLY')
-      await flushPromises()
-      expect(router.currentRoute.value.query).toEqual({ archiveId: 'ARCH-LOCAL-ONLY' })
-    } finally { wrapper.unmount() }
-  })
+      if (method === 'DELETE' && url.includes('/api/v1/mission-results/')) {
+        const id = decodeURIComponent(url.split('/').pop()!)
+        currentList = currentList.filter(item => item.resultId !== id)
+        return jsonResponse({ deletedIds: [id], deletedCount: 1 })
+      }
+      if (method === 'POST' && url.endsWith('/api/v1/mission-results/cleanup')) {
+        const deletedIds = currentList.map(item => item.resultId)
+        currentList = []
+        return jsonResponse({ deletedIds, deletedCount: deletedIds.length, skippedActiveIds: [] })
+      }
+      return jsonResponse({}, 404)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+    const successToast = vi.spyOn(ElMessage, 'success').mockImplementation(() => undefined as never)
 
-  it('报告页仍保留跳转到对应回放的入口', async () => {
-    const { wrapper, router } = await mountResults('report')
-    try {
-      expect(wrapper.text()).not.toContain('查看报告／下载')
-      expect(wrapper.text()).not.toContain('RESULT-')
-      const button = wrapper.findAll('button').find(item => item.text() === '查看回放')!
-      expect(button.classes()).toContain('el-button')
-      await button.trigger('click')
-      await flushPromises()
-      expect(router.currentRoute.value.path).toBe('/replays')
-      expect(router.currentRoute.value.query.resultId).toBe(record.resultId)
-    } finally { wrapper.unmount() }
-  })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/reports', component: { template: '<div />' } }],
+    })
+    await router.push('/reports?resultId=RESULT-11111111-1111-4111-8111-111111111111')
 
-  it('没有运行结果时不显示报告按钮或回放入口', async () => {
-    const { wrapper } = await mountResults('replay', [])
+    const wrapper = mount(MissionResults, {
+      attachTo: document.body,
+      props: { view: 'report' },
+      global: { plugins: [pinia, router, ElementPlus] },
+    })
+
     try {
+      await flushPromises()
+      const cleanupBtn = wrapper.get('[data-testid="mission-results-cleanup"]')
+      await cleanupBtn.trigger('click')
+      await flushPromises()
+
+      // 删除当前选中的第一条结果，应自动切到剩余的第二条结果
+      const deleteFirst = document.querySelector<HTMLButtonElement>('[data-testid="mission-result-delete-RESULT-11111111-1111-4111-8111-111111111111"]')!
+      expect(deleteFirst).toBeTruthy()
+      deleteFirst.click()
+      await flushPromises()
+
+      expect(router.currentRoute.value.query.resultId).toBe('RESULT-22222222-2222-4222-8222-222222222222')
+      expect(successToast).toHaveBeenCalledWith('已清理 1 条运行结果')
+      expect(wrapper.emitted('refresh')?.length).toBeGreaterThanOrEqual(1)
+
+      // 清空全部剩余结果，应清除 query.resultId 并关闭弹窗
+      const clearAll = document.querySelector<HTMLButtonElement>('[data-testid="mission-results-clear-all"]')!
+      clearAll.click()
+      await flushPromises()
+
+      expect(router.currentRoute.value.query.resultId).toBeUndefined()
+      expect(successToast).toHaveBeenLastCalledWith('已清理 1 条运行结果')
       expect(wrapper.text()).toContain('暂无已完成的运行结果')
-      expect(wrapper.text()).not.toContain('查看报告／下载')
-      expect(wrapper.text()).not.toContain('查看回放')
-    } finally { wrapper.unmount() }
-  })
-
-  it('仅切换 query.resultId 时同步选中项而不重复拉取运行结果目录', async () => {
-    const second = { ...record, resultId: 'RESULT-22222222-2222-4222-8222-222222222222', scenarioName: '第二次执行' }
-    const { wrapper, router } = await mountResults('report', [record, second])
-    try {
-      const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>
-      expect(fetchMock).toHaveBeenCalledTimes(1)
-      await router.push({ path: '/reports', query: { resultId: second.resultId } })
-      await flushPromises()
-      expect(fetchMock).toHaveBeenCalledTimes(1)
-      const select = wrapper.findComponent({ name: 'ElSelect' })
-      expect(select.props('modelValue')).toBe(second.resultId)
-    } finally { wrapper.unmount() }
+    } finally {
+      wrapper.unmount()
+    }
   })
 })

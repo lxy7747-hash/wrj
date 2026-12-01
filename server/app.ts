@@ -1164,6 +1164,7 @@ export function createMockServer(options: MockServerOptions = {}): MockServer {
       const principal = principalForUser(user)
       if (!principal.menuPaths || req.path.startsWith('/auth/')) { next(); return }
       const path = req.path
+      const missionResultsPath = /^\/mission-results(?:\/|$)/i.test(path)
       let permission: Permission = 'BUSINESS_READ'
       let menu: string | undefined
       if (path.startsWith('/admin/')) {
@@ -1176,9 +1177,12 @@ export function createMockServer(options: MockServerOptions = {}): MockServer {
           : path.startsWith('/admin/audit') ? '/admin?section=audit-logs'
             : path.startsWith('/admin/master-data') ? '/admin?section=master-data'
               : /\/admin\/(?:backup|restore)/.test(path) ? '/admin?section=database-backup' : '/admin'
-      } else if ((path.startsWith('/archives/') || path.startsWith('/mission-results')) && !principal.menuPaths.some(item => ['/reports', '/replays', '/admin?section=simulation-data'].includes(item))) {
-        res.status(403).json(failure('PERMISSION_DENIED', 403))
-        return
+      } else if (path.startsWith('/archives/') || missionResultsPath) {
+        if (!principal.menuPaths.some(item => ['/reports', '/replays', '/admin?section=simulation-data'].includes(item))) {
+          res.status(403).json(failure('PERMISSION_DENIED', 403))
+          return
+        }
+        if (missionResultsPath && req.method !== 'GET') permission = 'SIMULATION_CONTROL'
       } else if (path.startsWith('/reports')) {
         menu = '/reports'
         if (req.method !== 'GET') {
@@ -2813,6 +2817,103 @@ export function createMockServer(options: MockServerOptions = {}): MockServer {
       const records = await options.missionResults?.list() ?? []
       res.json(success(records, pageMeta('REQ-MISSION-RESULT-LIST', records.length, Math.max(1, records.length))))
     } catch { res.status(503).json(failure('START_FAILED', 503, { message: '运行结果读取失败，请检查结果快照。' })) }
+  })
+
+  const activeSimulationRunIds = (): Set<string> => new Set(
+    simulations.list()
+      .filter(run => run.configLocked || !['COMPLETED', 'STOPPED', 'FAILED', 'IDLE'].includes(run.uiStatus))
+      .map(run => run.runId),
+  )
+
+  const cleanupReleasedEngineRuns = async (runIds: readonly string[], activeRuns: ReadonlySet<string>): Promise<void> => {
+    if (!options.engineFrameArchive?.deleteRun) return
+    for (const runId of runIds) {
+      if (activeRuns.has(runId)) continue
+      try { await options.engineFrameArchive.deleteRun(runId) } catch { /* 引擎帧目录清理失败不阻断已删结果的响应 */ }
+    }
+  }
+
+  /** 批量删除指定运行结果或清空全部已完成结果，并同步清理不再被引用的引擎帧数据。 */
+  app.post('/api/v1/mission-results/cleanup', async (req, res) => {
+    const role = requireDemoRole(req, res, auth, 'MISSION_RESULT_CLEANUP')
+    if (role === undefined) return
+    if (!options.missionResults?.delete) {
+      res.status(501).json(failure('INVALID_REQUEST', 501, { message: '当前模式不支持运行结果清理。' }))
+      return
+    }
+    if (Object.keys(req.query).length) { res.status(400).json(failure('INVALID_REQUEST', 400)); return }
+    const clearAll = isStrictObject(req.body, ['clearAll']) && req.body.clearAll === true
+    const byIds = isStrictObject(req.body, ['resultIds'])
+      && Array.isArray(req.body.resultIds)
+      && req.body.resultIds.length > 0
+      && req.body.resultIds.every((id: unknown) => typeof id === 'string' && isMissionResultId(id))
+    if (!clearAll && !byIds) {
+      res.status(422).json(failure('VALIDATION_FAILED', 422, { message: '请提供有效的运行结果编号列表或清空标记。' }))
+      return
+    }
+    try {
+      const existing = await options.missionResults.list()
+      const activeRuns = activeSimulationRunIds()
+      const recordById = new Map(existing.map(record => [record.resultId, record]))
+      const candidates = clearAll ? existing.map(record => record.resultId) : [...new Set(req.body.resultIds as string[])]
+      const deletable: string[] = []
+      const skippedActiveIds: string[] = []
+      for (const id of candidates) {
+        const rec = recordById.get(id)
+        if (rec?.runId && activeRuns.has(rec.runId)) skippedActiveIds.push(id)
+        else deletable.push(id)
+      }
+      if (!deletable.length && skippedActiveIds.length > 0) {
+        res.status(409).json(failure('CONFLICT', 409, { message: '所选运行结果对应的仿真仍在运行，无法删除。' }))
+        return
+      }
+      const outcome = await options.missionResults.delete(deletable)
+      await cleanupReleasedEngineRuns(outcome.releasedRunIds, activeRuns)
+      auth.recordSuccess(actorForRequest(req, role), role, 'MISSION_RESULT_CLEANUP', clearAll ? 'ALL' : outcome.deletedIds.join(','))
+      res.status(200).json(success({
+        deletedIds: outcome.deletedIds,
+        deletedCount: outcome.deletedIds.length,
+        skippedActiveIds,
+      }, pageMeta('REQ-MISSION-RESULT-CLEANUP')))
+    } catch {
+      res.status(503).json(failure('START_FAILED', 503, { message: '运行结果清理失败，请检查输出目录权限或文件占用。' }))
+    }
+  })
+
+  /** 删除单条运行结果，并清理不再被引用的引擎帧归档与历史数据库记录。 */
+  app.delete('/api/v1/mission-results/:resultId', async (req, res) => {
+    const role = requireDemoRole(req, res, auth, 'MISSION_RESULT_DELETE', req.params.resultId)
+    if (role === undefined) return
+    if (!options.missionResults?.delete) {
+      res.status(501).json(failure('INVALID_REQUEST', 501, { message: '当前模式不支持删除运行结果。' }))
+      return
+    }
+    if (!isMissionResultId(req.params.resultId) || Object.keys(req.query).length) {
+      res.status(400).json(failure('INVALID_REQUEST', 400))
+      return
+    }
+    try {
+      const existing = await options.missionResults.list()
+      const target = existing.find(record => record.resultId === req.params.resultId)
+      const activeRuns = activeSimulationRunIds()
+      if (target?.runId && activeRuns.has(target.runId)) {
+        res.status(409).json(failure('CONFLICT', 409, { message: '当前仿真仍在运行，无法删除关联结果。' }))
+        return
+      }
+      const outcome = await options.missionResults.delete([req.params.resultId])
+      if (!outcome.deletedIds.length) {
+        res.status(404).json(failure('NOT_FOUND', 404, { message: '未找到指定运行结果。' }))
+        return
+      }
+      await cleanupReleasedEngineRuns(outcome.releasedRunIds, activeRuns)
+      auth.recordSuccess(actorForRequest(req, role), role, 'MISSION_RESULT_DELETE', req.params.resultId)
+      res.status(200).json(success({
+        deletedIds: outcome.deletedIds,
+        deletedCount: outcome.deletedIds.length,
+      }, pageMeta('REQ-MISSION-RESULT-DELETE')))
+    } catch {
+      res.status(503).json(failure('START_FAILED', 503, { message: '运行结果删除失败，请检查输出目录权限或文件占用。' }))
+    }
   })
 
   /** 参数比较只读取不可变结果快照，不能触发质量聚合或 CSV 重建。 */

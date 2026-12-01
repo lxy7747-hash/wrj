@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import fixtureSource from '../../frontend-technical-design-v1/contracts/deterministic-fixtures.json'
+import { APP_CONFIG } from '../../src/config/app.config'
 import type { ScenarioConfig } from '../../src/contracts/domain-models'
 import { readLinkSettings } from '../../src/features/scenarios/link-settings'
 import { LINK_CALC_DEFAULTS } from '../../src/features/scenarios/link-calc-defaults'
@@ -165,6 +166,26 @@ describe('新增场景参数的写入边界', () => {
       expect.objectContaining({ code: 'RELAY_LATITUDE_INVALID', fieldPath: `platforms[${platformIndex}].initialPosition.latitude`, message: '前出中继初始位置纬度必须在 21°N～26°N 范围内。' }),
       expect.objectContaining({ code: 'RELAY_LONGITUDE_INVALID', fieldPath: `platforms[${platformIndex}].waypoints[0].longitude`, message: '前出中继航点经度必须在 117°E～122°E 范围内。' }),
     ]))
+  })
+
+  it('调整配置范围后，初始位置与航点按新边界校验，提示也使用新范围', ({ onTestFinished }) => {
+    const bounds = APP_CONFIG.scenarioMapPickBounds
+    const original = { ...bounds }
+    onTestFinished(() => { Object.assign(bounds, original) })
+    Object.assign(bounds, { minLongitude: -5, minLatitude: -3 })
+    const config = structuredClone(fixtureSource.scenario) as ScenarioConfig
+    const index = config.platforms.findIndex(platform => platform.type === 'FORWARD_RELAY_NODE')
+    const platform = config.platforms[index]!
+    Object.assign(platform.initialPosition, { longitude: -5, latitude: -3 })
+    platform.waypoints = [{ longitude: -5, latitude: -3, speed: 1, altitude: 3200, arrivalTime: 0 }]
+    const errors = () => inspectScenarioConfig(config, 'write').result.errors.filter(issue =>
+      issue.fieldPath === `platforms[${index}].initialPosition.longitude` || issue.fieldPath === `platforms[${index}].waypoints[0].latitude`)
+    expect(errors()).toEqual([])
+    platform.initialPosition.longitude = -6
+    platform.waypoints[0]!.latitude = -4
+    expect(errors().map(issue => issue.message)).toEqual([
+      '前出中继初始位置经度必须在 5°W～122°E 范围内。', '前出中继航点纬度必须在 3°S～26°N 范围内。',
+    ])
   })
 
   it.each([

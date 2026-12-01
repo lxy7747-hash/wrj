@@ -347,5 +347,20 @@ export class EngineFrameSqliteStorage {
       return value
     })
   }
+  deleteRun(runId: string): Promise<void> {
+    return this.serial(() => {
+      this.db.exec('BEGIN IMMEDIATE')
+      try {
+        this.db.prepare('DELETE FROM engine_items WHERE frame_sequence IN (SELECT sequence FROM engine_frames WHERE run_id=?)').run(runId)
+        this.db.prepare('DELETE FROM engine_frames WHERE run_id=?').run(runId)
+        this.db.prepare('DELETE FROM engine_runs WHERE run_id=?').run(runId)
+        this.db.exec('COMMIT')
+      } catch (error) {
+        this.db.exec('ROLLBACK')
+        throw error
+      }
+      if (this.lastMapSwitch?.runId === runId) this.lastMapSwitch = undefined
+    })
+  }
   close(): void { this.db.close() }
 }

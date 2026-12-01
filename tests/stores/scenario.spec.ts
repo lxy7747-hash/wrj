@@ -497,8 +497,9 @@ describe('P2-1 场景 Store', () => {
     expect(scenario.draft?.config.scenario.name).toBe('跨海通联演示')
     expect(scenario.draft?.config.scenario.duration).toBe(7200)
     expect(scenario.draft?.config.platforms).toEqual(scenarioDraft().config.platforms)
+    expect(scenario.draft?.config.scenario.realtime).toBe(false)
     expect(scenario.draft?.config.scenario.environment).toMatchObject({
-      simClockSpeed: 2, rainCloudAttenuation: 'lightRain',
+      simClockSpeed: 32, rainCloudAttenuation: 'lightRain',
     })
     expect(scenario.panelState).toBe('SUCCESS')
     expect(scenario.dirty).toBe(false)

@@ -441,15 +441,15 @@ function savedSimClockSpeed(): number | undefined {
 
 /**
  * 仿真倍速下拉的读写映射。
- * @returns 七个标准档位之一或 `legacy`；实时且倍速缺省时按文档默认值回显 x2。
+ * @returns 七个标准档位之一或 `legacy`；缺省时默认回显全速（`full`）。
  * @remarks 读取只推断显示值，不改写 realtime / simClockSpeed；写入时按档位归一化这两个字段。
  */
 const simSpeed = computed<SimSpeedValue>({
   get: () => {
-    if (!draft.value) return 'x2'
+    if (!draft.value) return 'full'
     const clock = savedSimClockSpeed()
-    if (draft.value.config.scenario.realtime === false) return clock === FULL_SPEED_CLOCK ? 'full' : LEGACY_SIM_SPEED
-    if (clock === undefined) return 'x2'
+    if (draft.value.config.scenario.realtime === false) return clock === FULL_SPEED_CLOCK || clock === undefined ? 'full' : LEGACY_SIM_SPEED
+    if (clock === undefined) return 'full'
     // 实时且 clock_rate 32 回显 x32，与全速（realtime=false + 32）区分。
     return SIM_SPEED_OPTIONS.find(option => option.value !== 'full' && Number(option.value.slice(1)) === clock)?.value
       ?? LEGACY_SIM_SPEED

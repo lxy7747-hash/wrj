@@ -267,17 +267,65 @@ const SWITCH_REASON_LABELS: Record<string, string> = {
 }
 const switchReasonText = (reasons: readonly string[]): string => reasons.map(reason => SWITCH_REASON_LABELS[reason] ?? reason).join('、') || NO_DATA
 
-function switchPathLabel(nodes: readonly EnginePathNode[] | undefined, names: ReadonlyMap<string, string>, fallback: string | null): string {
+const SWITCH_PORT_LABELS: Record<string, string> = {
+  fiber_link: '光纤',
+  c_band_uplink: 'C波段',
+  c_band_downlink: 'C波段',
+  l_band_uplink: 'L波段',
+  l_band_downlink: 'L波段',
+  microwave_link: '微波',
+  sat_link: '卫星',
+  sat_link_a: '卫星',
+  sat_link_b: '卫星',
+  lazer_link: '激光',
+  laser_link: '激光',
+}
+
+const REPORT_PORT_DETAIL_LABELS: Readonly<Record<string, string>> = {
+  fiber_link: '光纤',
+  c_band_uplink: 'C波段上行',
+  c_band_downlink: 'C波段下行',
+  l_band_uplink: 'L波段上行',
+  l_band_downlink: 'L波段下行',
+  microwave_link: '微波',
+  sat_link: '卫星',
+  sat_link_a: '卫星上行',
+  sat_link_b: '卫星下行',
+  lazer_link: '激光',
+  laser_link: '激光',
+}
+
+/** 将引擎通信端口标识转为可读中文名称；未知端口保留原文。 */
+export function formatReportPortLabel(port: string | null | undefined, withRaw = false): string {
+  if (!port) return '未提供'
+  const label = REPORT_PORT_DETAIL_LABELS[port]
+  if (!label) return port
+  return withRaw ? `${label}（${port}）` : label
+}
+
+export function switchPathLabel(nodes: readonly EnginePathNode[] | undefined, names: ReadonlyMap<string, string>, fallback: string | null): string {
   if (!nodes?.length) return fallback ?? NO_DATA
-  return nodes.map(node => names.get(node.platformId ?? '') ?? node.platformName ?? node.platformId ?? NO_DATA).join(' → ')
+  const parts: string[] = []
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i]!
+    parts.push(names.get(node.platformId ?? '') ?? node.platformName ?? node.platformId ?? NO_DATA)
+    if (i < nodes.length - 1) {
+      const port = node.outPort || nodes[i + 1]!.inPort
+      const medium = port ? (SWITCH_PORT_LABELS[port] ?? port) : ''
+      parts.push(medium ? ` —[${medium}]→ ` : ' → ')
+    }
+  }
+  return parts.join('')
 }
 
 function localReportSwitchCount(evidence: LocalReportEvidence): number | undefined {
-  if (evidence.engineFrameArchive?.aggregate) return evidence.engineFrameArchive.aggregate.switchCount
+  const aggregate = evidence.engineFrameArchive?.aggregate
+  if (aggregate && !aggregate.missing.includes('switchCount')) return aggregate.switchCount
   const quality = evidence.quality
   if (quality && (quality.source.switchEventsProvided === true || quality.switchEvents.length > 0)) {
     return quality.switchEvents.filter(row => row.decision === 'ACCEPTED').length
   }
+  if (aggregate && !evidence.switchEvents?.length) return undefined
   return evidence.switchEvents?.length
 }
 
@@ -289,10 +337,11 @@ export function localReportMetrics(evidence: LocalReportEvidence) {
   const jsr = quality?.averageJsrDb ?? engine?.averageGxbDb
   const ber = quality?.averageBer ?? engine?.averageBer
   const jamming = quality?.jammingDurationS ?? engine?.jammingDurationS
+  const observedEngineSwitches = engine && !engine.missing.includes('switchCount')
   return [
     { key: 'connected', label: '平均连通时长', unit: '秒', value: connected, display: kpi(connected, reportTime) },
     { key: 'switches', label: '切换次数', unit: '次', value: switches,
-      display: kpi(switches, value => String(value) + (engine ? '（引擎实际记录）' : '')) },
+      display: kpi(switches, value => String(value) + (observedEngineSwitches ? '（引擎实际记录）' : '')) },
     { key: 'jsr', label: '平均干信比', unit: 'dB', value: jsr, display: kpi(jsr, value => `${value.toFixed(2)} dB`) },
     { key: 'ber', label: '平均误码率', unit: '比率', value: ber, display: kpi(ber, value => value.toExponential(2)) },
     { key: 'jamming', label: '干扰持续时长', unit: '秒', value: jamming, display: kpi(jamming, reportTime) },
@@ -311,7 +360,9 @@ export function localReportTables(e: LocalReportEvidence, keepCsvLabels = false)
       ['登记节点', String(e.nodes.length)], ['有效位置记录', String(e.positionCount)], ['跳过的位置异常记录', String(e.positionIssueCount)],
       ['位置文件尾部未完成行', e.waitingForPositionLine ? '有，未纳入统计' : '无'], ['事件记录', String(e.eventCount)], ['事件解析警告', String(e.eventWarningCount)],
       ['逐消息回放明细', e.messageDetailsComplete === false ? `未装入快照（${e.messageDetailEventCount} 条消息已计入分类统计和来源摘要）` : '完整'],
-      ['通信关联登记明细（包含平台内部关联）', String(e.connections.length)],
+      ['通信关联登记明细（包含平台内部关联）', (events.get('LINK_ADDED_TO_MANAGER') ?? e.connections.length) > e.connections.length
+        ? `${events.get('LINK_ADDED_TO_MANAGER')}（已展示前 ${e.connections.length} 条）`
+        : String(e.connections.length)],
       ['消息发送记录', String(events.get('MESSAGE_TRANSMITTED') ?? 0)], ['消息接收记录', String(events.get('MESSAGE_RECEIVED') ?? 0)],
       ['通信设备关闭记录', String(events.get('COMM_TURNED_OFF') ?? 0)], ['干扰请求发起记录', String(events.get('JAMMING_REQUEST_INITIATED') ?? 0)],
       ...localReportMetrics(e).map(metric => [metric.label, metric.display]),
@@ -369,9 +420,9 @@ export function engineAggregateSummary(evidence: LocalReportEvidence, keepCsvLab
   if (!aggregate) return []
   return [
     ['引擎完整流唯一单段有效样本', `${aggregate.uniqueSingleSegmentCount} 条`],
-    ['引擎完整流平均GXB', kpi(aggregate.averageGxbDb, value => `${value.toFixed(2)} dB（唯一单段实测）`)],
+    ['引擎完整流平均GXB', kpi(aggregate.averageGxbDb, value => `${value.toFixed(2)} dB（引擎实测）`)],
     [keepCsvLabels ? '引擎完整流平均BER' : '引擎完整流平均误码率', kpi(aggregate.averageBer, value => value.toExponential(2))],
-    ['引擎路由切换记录', `${aggregate.switchCount} 条（引擎实际记录，不代表成功率）`],
+    ['引擎路由切换记录', aggregate.missing.includes('switchCount') ? NO_DATA : `${aggregate.switchCount} 条（引擎实际记录，不代表成功率）`],
   ]
 }
 

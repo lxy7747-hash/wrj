@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, open, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 import { MAX_LOCAL_REPORT_TREND_POINTS, type EngineFrameArchiveEventRow, type EngineFrameArchiveSegmentRow, type EngineFrameArchiveSummary, type EngineFrameArchiveSwitchRow, type EngineFrameSnapshot, type LocalReportTrendPoint } from '../../src/contracts/domain-models.js'
 import { readEngineCsvSource } from './engine-csv-report.js'
@@ -66,6 +66,8 @@ export interface EngineFrameArchive {
   publishTaskCsv(runId: string, directory: string, evidence: EngineCsvEvidence): Promise<void>
   loadCsvSource(runId: string, expectedScope: EngineFrameArchiveScope, sourceSha256?: string): Promise<EvidenceSource | null>
   replay(runId: string, expectedScope: EngineFrameArchiveScope, time: number, engineEpoch?: number): Promise<EngineReplaySnapshot | null>
+  /** 清理已删除运行结果对应的引擎帧目录与 SQLite 历史记录。 */
+  deleteRun?(runId: string): Promise<void>
   aggregate(runId: string, expectedScope: EngineFrameArchiveScope, linkBindings: Readonly<Record<string, EngineLinkBinding>>, selection?: { start: number; end: number; includeEnd?: boolean; nodeId?: string; linkId?: string }): Promise<EngineAggregateSummary | null>
   /** D3 有界：各 kind 全量计数（不保留明细数组）。 */
   queryCounts(runId: string, expectedScope?: EngineFrameArchiveScope, selection?: NativeSelection, sourceSha256?: string): Promise<NativeCounts | null>
@@ -215,14 +217,19 @@ function addJammingBoundary(left: JammingBoundary, right: JammingBoundary): Jamm
 
 type EngineAggregateState = {
   count: number
+  gxbCount: number
   gxb: number
+  berCount: number
   ber: number
   switches: number
-  linkDurations: Map<string, number>
-  observedLinks: Set<string>
+  switchScopeObserved: boolean
+  connectedDuration: number
+  connectedIntervalObserved: boolean
   previousLinkStatuses?: Map<string, boolean | null>
   previousSimulationTime?: number
   previousFrameId?: number
+  previousEngineEpoch?: number
+  frameBeforeSelection?: EngineFrameSnapshot
   jammingDuration: number
   previousJammingOn?: boolean
   previousJammingKnown?: boolean
@@ -235,7 +242,8 @@ type EngineAggregateState = {
 }
 
 function createAggregateState(): EngineAggregateState {
-  return { count: 0, gxb: 0, ber: 0, switches: 0, linkDurations: new Map(), observedLinks: new Set(),
+  return { count: 0, gxbCount: 0, gxb: 0, berCount: 0, ber: 0, switches: 0, switchScopeObserved: false,
+    connectedDuration: 0, connectedIntervalObserved: false,
     jammingDuration: 0, intervalObserved: false,
     switchChanges: { changes: new Map() }, jammingBoundaries: { changes: new Map() } }
 }
@@ -243,10 +251,10 @@ function createAggregateState(): EngineAggregateState {
 function scopedJammerStatus(frame: EngineFrameSnapshot, selection: ArchiveSelection): boolean | undefined {
   const { linkId, nodeId } = selection
   // 链路必须有本帧归档输入关联，不能以同一帧出现的其他设备替代。
-  const jammerIds = linkId
-    ? new Set(frame.links.filter(link => segmentMatches(link, selection) && link.linkIds.includes(linkId))
+  const jammerIds = !linkId && nodeId && frame.jammers.some(jammer => jammer.platformId === nodeId)
+    ? new Set([nodeId])
+    : new Set(frame.links.filter(link => segmentMatches(link, selection))
       .flatMap(link => link.inputTrace.jammers.flatMap(jammer => jammer.platformId === null ? [] : [jammer.platformId])))
-    : new Set([nodeId])
   if (jammerIds.size === 0) return undefined
   const off = new Set<string>()
   for (const jammer of frame.jammers) {
@@ -263,62 +271,49 @@ function accumulateFrameAggregate(
   selection: ArchiveSelection | undefined,
   state: EngineAggregateState,
 ): void {
-  if (!inSelection(selection, frame.simulationTime)) return
-  const nodeId = selection?.nodeId
-  const selectedLinkId = selection?.linkId
-  const scoped = !!(nodeId || selectedLinkId)
   const time = frame.simulationTime
+  if (selection && time < selection.start) {
+    state.frameBeforeSelection = frame
+    return
+  }
+  if (state.frameBeforeSelection) {
+    rememberFrameEvidence(state.frameBeforeSelection, linkBindings, selection, state)
+    state.frameBeforeSelection = undefined
+  }
+  const previousTime = state.previousSimulationTime ?? time
+  const intervalStart = Math.max(previousTime, selection?.start ?? previousTime)
+  const intervalEnd = Math.min(time, selection?.end ?? time)
+  const deltaSeconds = intervalEnd - intervalStart
+  const deltaFrames = frame.frameId - (state.previousFrameId ?? frame.frameId)
+  // 边界外的相邻帧只用于裁剪区间，缺帧和引擎重启均不推算。
+  if (deltaSeconds > 0 && frame.engineEpoch === state.previousEngineEpoch && deltaFrames > 0 && deltaFrames <= ENGINE_FRAME_ID_STEP) {
+    state.intervalObserved = true
+    let observedInFrame = 0
+    let upInFrame = 0
+    for (const up of state.previousLinkStatuses?.values() ?? []) {
+      if (up === null) continue
+      observedInFrame += 1
+      if (up) upInFrame += 1
+    }
+    if (observedInFrame > 0) {
+      state.connectedIntervalObserved = true
+      state.connectedDuration += deltaSeconds * (upInFrame / observedInFrame)
+    }
+    if (state.previousJammingOn) state.jammingDuration += deltaSeconds
+    if (state.previousJammingKnown) {
+      const active = state.previousJammingOn ? 1 : 0
+      recordTrendChange(state.jammingBoundaries, intervalStart, { known: 1, active }, addJammingBoundary)
+      recordTrendChange(state.jammingBoundaries, intervalEnd, { known: -1, active: -active }, addJammingBoundary)
+      state.lastKnownJammingTime = Math.max(state.lastKnownJammingTime ?? intervalEnd, intervalEnd)
+    }
+  }
+  if (!inSelection(selection, time)) {
+    state.previousSimulationTime = time
+    return
+  }
   state.firstObservedTime = Math.min(state.firstObservedTime ?? time, time)
   state.lastObservedTime = Math.max(state.lastObservedTime ?? time, time)
-  // 只有连续帧之间才累计状态持续时间；单帧、断帧或筛选空洞不推算。
-  if (state.previousSimulationTime !== undefined) {
-    const deltaSeconds = frame.simulationTime - state.previousSimulationTime
-    const deltaFrames = frame.frameId - (state.previousFrameId ?? frame.frameId)
-    if (deltaSeconds > 0 && deltaFrames > 0 && deltaFrames <= ENGINE_FRAME_ID_STEP) {
-      state.intervalObserved = true
-      for (const [linkId, up] of state.previousLinkStatuses ?? []) {
-        if (up === null) continue
-        if (scoped) state.observedLinks.add(linkId)
-        if (up) state.linkDurations.set(linkId, (state.linkDurations.get(linkId) ?? 0) + deltaSeconds)
-      }
-      if (state.previousJammingOn) state.jammingDuration += deltaSeconds
-      if (state.previousJammingKnown) {
-        const active = state.previousJammingOn ? 1 : 0
-        recordTrendChange(state.jammingBoundaries, state.previousSimulationTime, { known: 1, active }, addJammingBoundary)
-        recordTrendChange(state.jammingBoundaries, time, { known: -1, active: -active }, addJammingBoundary)
-        state.lastKnownJammingTime = Math.max(state.lastKnownJammingTime ?? time, time)
-      }
-    }
-  }
-  const currentLinkStatuses = new Map<string, boolean | null>()
-  const nodeLinkIds = nodeId
-    ? new Set(frame.links.filter(link => segmentMatches(link, selection)).flatMap(link => link.linkIds))
-    : undefined
-  for (const link of frame.links) {
-    for (const linkId of new Set(link.linkIds)) {
-      if (selectedLinkId && linkId !== selectedLinkId) continue
-      const binding = nodeId && Object.hasOwn(linkBindings, linkId) ? linkBindings[linkId] : undefined
-      // 节点筛选定位逻辑链路，再按该链路的全部已归档设备段累计。
-      if (nodeId && (binding
-        ? binding.sourcePlatformId !== nodeId && binding.targetPlatformId !== nodeId && binding.relayPlatformId !== nodeId
-        : !nodeLinkIds?.has(linkId))) continue
-      if (!scoped) state.observedLinks.add(linkId)
-      const up = scoped && link.status === 'UNKNOWN' ? null : link.status === 'UP'
-      const previous = currentLinkStatuses.get(linkId)
-      currentLinkStatuses.set(linkId, previous === false || up === false ? false : previous === null || up === null ? null : true)
-    }
-  }
-  state.previousLinkStatuses = currentLinkStatuses
-  state.previousSimulationTime = frame.simulationTime
-  state.previousFrameId = frame.frameId
-  if (scoped) {
-    state.previousJammingOn = scopedJammerStatus(frame, selection!)
-    state.previousJammingKnown = state.previousJammingOn !== undefined
-  } else {
-    state.previousJammingOn = frame.jammers.some(jammer => jammer.deviceStatus === 'ON')
-    state.previousJammingKnown = state.previousJammingOn
-      || (frame.jammers.length > 0 && frame.jammers.every(jammer => jammer.deviceStatus === 'OFF'))
-  }
+  rememberFrameEvidence(frame, linkBindings, selection, state)
   let switches = 0
   for (const route of frame.routing.switches) {
     if (switchMatches(frame, route, selection)) switches += 1
@@ -327,20 +322,71 @@ function accumulateFrameAggregate(
     state.switches += switches
     recordTrendChange(state.switchChanges, time, switches, (left, right) => left + right)
   }
+  state.switchScopeObserved ||= switches > 0 || (!selection?.nodeId && !selection?.linkId)
+    || !!state.previousLinkStatuses?.size || frame.links.some(link => segmentMatches(link, selection))
   const linkIdCounts = new Map<string, number>()
   for (const item of frame.links) {
     const uniqueIds = item.linkIds.length <= 1 ? item.linkIds : [...new Set(item.linkIds)]
     for (const lid of uniqueIds) linkIdCounts.set(lid, (linkIdCounts.get(lid) ?? 0) + 1)
   }
   for (const link of frame.links) {
+    if (segmentMatches(link, selection)) {
+      const { gxbDb, ber } = link.quality
+      // 引擎无干扰/非射频段会填哨兵值 -999，必须剔除且与 BER 分开计数，与折线图保持同一实测样本口径。
+      if (gxbDb !== null && Number.isFinite(gxbDb) && gxbDb !== -999) {
+        state.gxbCount += 1; state.gxb += gxbDb
+      }
+      if (ber !== null && Number.isFinite(ber) && ber >= 0 && ber <= 1) {
+        state.berCount += 1; state.ber += ber
+      }
+    }
     const id = link.linkIds.length === 1 ? link.linkIds[0]! : undefined
     const binding = id ? linkBindings[id] : undefined
     if (binding && !binding.relayPlatformId && binding.sourcePlatformId === link.sourcePlatformId && binding.targetPlatformId === link.targetPlatformId
       && link.error === null && (linkIdCounts.get(id!) ?? 0) === 1
       && (!selection?.nodeId || link.sourcePlatformId === selection.nodeId || link.targetPlatformId === selection.nodeId)
       && (!selection?.linkId || id === selection.linkId) && link.quality.gxbDb !== null && link.quality.ber !== null) {
-      state.count += 1; state.gxb += link.quality.gxbDb; state.ber += link.quality.ber
+      state.count += 1
     }
+  }
+}
+
+function rememberFrameEvidence(
+  frame: EngineFrameSnapshot,
+  linkBindings: Readonly<Record<string, EngineLinkBinding>>,
+  selection: ArchiveSelection | undefined,
+  state: EngineAggregateState,
+): void {
+  const nodeId = selection?.nodeId
+  const selectedLinkId = selection?.linkId
+  const statuses = new Map<string, boolean | null>()
+  const nodeLinkIds = nodeId
+    ? new Set(frame.links.filter(link => segmentMatches(link, selection)).flatMap(link => link.linkIds))
+    : undefined
+  for (const link of frame.links) {
+    for (const linkId of new Set(link.linkIds)) {
+      if (selectedLinkId && selectedLinkId !== linkId && selectedLinkId !== link.linkId) continue
+      const binding = nodeId && Object.hasOwn(linkBindings, linkId) ? linkBindings[linkId] : undefined
+      // 节点筛选定位逻辑链路，再按该链路的全部已归档设备段累计。
+      if (nodeId && (binding
+        ? binding.sourcePlatformId !== nodeId && binding.targetPlatformId !== nodeId && binding.relayPlatformId !== nodeId
+        : !nodeLinkIds?.has(linkId))) continue
+      const up = link.status === 'UNKNOWN' ? null : link.status === 'UP'
+      const previous = statuses.get(linkId)
+      statuses.set(linkId, previous === false || up === false ? false : previous === null || up === null ? null : true)
+    }
+  }
+  state.previousLinkStatuses = statuses
+  state.previousSimulationTime = frame.simulationTime
+  state.previousFrameId = frame.frameId
+  state.previousEngineEpoch = frame.engineEpoch
+  if (selection && (nodeId || selectedLinkId)) {
+    state.previousJammingOn = scopedJammerStatus(frame, selection)
+    state.previousJammingKnown = state.previousJammingOn !== undefined
+  } else {
+    state.previousJammingOn = frame.jammers.some(jammer => jammer.deviceStatus === 'ON')
+    // 无设备的全局帧提供明确的未干扰证据。
+    state.previousJammingKnown = state.previousJammingOn || frame.jammers.every(jammer => jammer.deviceStatus === 'OFF')
   }
 }
 
@@ -834,6 +880,16 @@ export function createEngineFrameArchive(directory: string, now: () => string, l
       lruCacheSet(aggregateCache, cacheKey, { fileSig, result })
       return result
     },
+    async deleteRun(runId) {
+      const runRoot = runDirectory(runId)
+      if (!runRoot) return
+      const prefix = `${runRoot}\0`
+      for (const cache of [summaryCache, aggregateCache, countsCache, catalogCache, csvSourceCache]) {
+        for (const key of cache.keys()) if (key.startsWith(prefix)) cache.delete(key)
+      }
+      await limits.database?.deleteRun(runId)
+      await rm(runRoot, { recursive: true, force: true })
+    },
   }
 }
 
@@ -879,21 +935,23 @@ function jammingDurationTrend(state: EngineAggregateState): LocalReportTrendPoin
 }
 
 function aggregateSummary(state: EngineAggregateState): EngineAggregateSummary {
-  const connected = state.intervalObserved && state.observedLinks.size > 0
-    ? [...state.linkDurations.values()].reduce((sum, value) => sum + value, 0) / state.observedLinks.size
+  const connected = state.intervalObserved && state.connectedIntervalObserved
+    ? state.connectedDuration
     : undefined
   const jamming = state.lastKnownJammingTime === undefined ? undefined : state.jammingDuration
-  const switchTrend = switchCountTrend(state)
+  const switchTrend = state.switchScopeObserved ? switchCountTrend(state) : []
   const jammingTrend = jamming === undefined ? [] : jammingDurationTrend(state)
   return {
     uniqueSingleSegmentCount: state.count,
-    ...(state.count ? { averageGxbDb: state.gxb / state.count, averageBer: state.ber / state.count } : {}),
+    ...(state.gxbCount ? { averageGxbDb: state.gxb / state.gxbCount } : {}),
+    ...(state.berCount ? { averageBer: state.ber / state.berCount } : {}),
     switchCount: state.switches,
     ...(connected === undefined ? {} : { averageConnectedDurationS: connected }),
     ...(jamming === undefined ? {} : { jammingDurationS: jamming }),
     ...(switchTrend.length ? { switchCountTrend: switchTrend } : {}),
     ...(jammingTrend.length ? { jammingDurationTrend: jammingTrend } : {}),
-    missing: [...(connected === undefined ? ['connectivityDurationS'] : []), ...(jamming === undefined ? ['interferenceDurationS'] : [])],
+    missing: [...(connected === undefined ? ['connectivityDurationS'] : []), ...(jamming === undefined ? ['interferenceDurationS'] : []),
+      ...(state.switchScopeObserved ? [] : ['switchCount'])],
   }
 }
 
