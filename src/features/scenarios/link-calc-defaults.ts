@@ -97,7 +97,7 @@ export function buildTrafficDistancePayload(value?: Partial<TrafficDistanceSetti
 }
 export type ResolvedLinkCalcSettings = Required<Omit<LinkCalcSettings, 'trafficDistance'>> & Pick<LinkCalcSettings, 'trafficDistance'>
 export const LINK_CALC_DEFAULTS: Required<Omit<LinkCalcSettings, 'trafficDistance'>> = {
-  updateIntervalS: 2,
+  updateIntervalS: 1,
   emergencyThreshold: 1e-5, warningThreshold: 1e-6, valueThresholdBer: 1e-7,
   jammingRangeKm: 30, channelEncodingScheme: 0,
 }
