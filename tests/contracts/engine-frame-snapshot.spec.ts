@@ -16,6 +16,44 @@ const validate = ajv.compile({ $ref: 'engine#/components/schemas/LinkMetricPaylo
 const adapt = (input: unknown = sample) => { const result = adaptEngineFrameSnapshot(input); expect(result.data).not.toBeNull(); return { ...result.data!, runId: 'RUN-ENGINE' } }
 
 describe('引擎帧归一化及合同', () => {
+  it('通信参数与干扰参数保留回传单位，旧速率按 bit/s 换算，新速率直接读 Mbit/s', () => {
+    const trace = {
+      bandwidth_mhz: '12.5', eirp_dBW: -3, peak_gain_dB: 0, noise_figure_dB: '2.5', link_rps: 4.25,
+      jammers: [{ jammer_name: 'J', power_w: 0, antenna_gain_dbi: -1, bandwidth_mhz: 3, mode: 'spot', spot_bandwidth_mhz: 1, sweep_duty_cycle: 0 }],
+    }
+    const frame = adapt({ frame_id: 1, link_calc: { links: [
+      { distance_km: 0, quality: { input_trace: trace } },
+      { quality: { input_trace: { data_rate_bps: 4250000, noise_figure_db: '未知' } } },
+      { quality: { input_trace: { data_rate_bps: 0, link_rps: 99 } } },
+    ] }, jammer_params: [{ jammer_name: 'J', rf_jammer: { active_params: {
+      bandwidth_mhz: 10, spot_bandwidth_mhz: '0', sweep_duty_cycle: 0.25,
+      freq_band: [{ frequency_ghz: 2, bandwidth_mhz: 3, mode: 'sweep', spot_bandwidth_mhz: 0, sweep_duty_cycle: 0.5 }],
+    } } }] })
+    expect(frame.links[0]).toMatchObject({ distanceM: 0, inputTrace: {
+      bandwidthMHz: 12.5, eirpDbw: -3, peakGainDb: 0, noiseFigureDb: 2.5, dataRateMbps: 4.25,
+      jammers: [{ powerW: 0, antennaGainDbi: -1, bandwidthMHz: 3, engineMode: 'spot', spotBandwidthMHz: 1, sweepDutyCycle: 0 }],
+    } })
+    expect(frame.links[1]!.inputTrace).toMatchObject({ dataRateMbps: 4.25, noiseFigureDb: null })
+    expect(frame.links[2]!.inputTrace.dataRateMbps).toBe(0)
+    expect(frame.jammers[0]).toMatchObject({ bandwidthMHz: 10, spotBandwidthMHz: 0, sweepDutyCycle: 0.25,
+      freqBands: [{ spotBandwidthMHz: 0, sweepDutyCycle: 0.5 }] })
+    expect(isEngineFrameSnapshot(frame)).toBe(true)
+    expect(validate(frame), JSON.stringify(validate.errors)).toBe(true)
+
+    for (const mutate of [
+      (f: any) => { f.links[0].inputTrace.peakGainDb = '0' },
+      (f: any) => { f.links[0].inputTrace.jammers[0].engineMode = 4 },
+      (f: any) => { f.links[0].inputTrace.jammers[0].powerW = true },
+      (f: any) => { f.jammers[0].spotBandwidthMHz = [] },
+      (f: any) => { f.jammers[0].freqBands[0].sweepDutyCycle = '0.5' },
+    ]) {
+      const invalid = structuredClone(frame)
+      mutate(invalid)
+      expect(isEngineFrameSnapshot(invalid)).toBe(false)
+      expect(validate(invalid)).toBe(false)
+    }
+  })
+
   it('分别读取设备段和整条热链质量，保留单位、零值和缺测值', () => {
     const first = sample.link_calc.links[0]!
     const frame = adapt({ ...sample, link_calc: {
@@ -47,6 +85,9 @@ describe('引擎帧归一化及合同', () => {
 
   it('旧报文继续通过适配和校验，缺测字段不补值', () => {
     const frame = adapt()
+    expect(frame.links[0]!.inputTrace).not.toHaveProperty('bandwidthMHz')
+    expect(frame.links[0]!.inputTrace.jammers[0]).not.toHaveProperty('powerW')
+    expect(frame.jammers[0]).not.toHaveProperty('spotBandwidthMHz')
     expect(frame.links[0]!.quality).not.toHaveProperty('marginDb')
     expect(frame.links[0]!.quality).not.toHaveProperty('delayMs')
     expect(frame).not.toHaveProperty('pathQuality')

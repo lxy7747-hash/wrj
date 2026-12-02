@@ -27,6 +27,18 @@ function setLinkField(value: ReturnType<typeof sample>, field: string, replaceme
 }
 
 describe('后台 link_calc 质量字段适配', () => {
+  it('读取当帧载波参数和 Mbit/s 速率别名，旧报文中的可选读数缺测不影响其他字段', () => {
+    const source = sample()
+    setLinkField(source, 'quality.input_trace', {
+      link_rps: 0.125, frequency_ghz: '2', bandwidth_mhz: 0, eirp_dBW: -1, peak_gain_dB: 0, noise_figure_dB: 3,
+    })
+    expect(adaptRuntimeLinkQuality(source).data?.links[0]!.quality.inputTrace).toMatchObject({
+      dataRateMbps: 0.125, frequencyGHz: 2, bandwidthMHz: 0, eirpDbw: -1, peakGainDb: 0, noiseFigureDb: 3,
+    })
+    setLinkField(source, 'quality.input_trace.bandwidth_mhz', '未知')
+    expect(adaptRuntimeLinkQuality(source).data?.links[0]!.quality.inputTrace).toMatchObject({ bandwidthMHz: null, dataRateMbps: 0.125 })
+  })
+
   it('保留原始设备身份、五分量与来源版本，准确换算单位且不补 SNR 或状态', () => {
     const source = sample()
     const before = structuredClone(source)

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { APP_CONFIG } from '../../config/app.config'
 import LinkCalculatorContractCard from '../../components/blueprint/LinkCalculatorContractCard.vue'
 import { useAuthStore } from '../../stores/auth'
 import { CAPABILITY_LABELS, useTraceabilityStore } from '../../stores/traceability'
@@ -63,7 +64,7 @@ onMounted(async () => { if (store.metadata === null) await store.loadMetadata();
         <h3>{{ item.name }}</h3><p>{{ item.module }} · {{ item.coverage === 'INTERACTIVE_UI' ? '交互界面' : '可见合同' }}</p>
         <code>{{ item.id }}</code>
         <p>声明状态：{{ item.states.map(state => CAPABILITY_LABELS[state]).join('、') }}</p>
-        <router-link :to="capabilityPage(item.destination, item.module)">进入功能</router-link>
+        <router-link v-if="item.destination !== 'cap-bbksh' || APP_CONFIG.showReports" :to="capabilityPage(item.destination, item.module)">进入功能</router-link>
       </el-card>
     </div>
     <h3>七类接口</h3>

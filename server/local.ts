@@ -175,7 +175,7 @@ const server = createMockServer({
   },
   loadExchangeMonitor: () => exchangeMonitor.snapshot(),
   loadLocalReport: () => { const config = runtimeConfig.load(); return readLocalReport(config.eventPath ?? undefined, config.positionPath ?? undefined) },
-  exportLocalReport: (report, format, actor, source, comparisons, filter) => exportLocalReport(join(outputRoot, 'reports'), report, format, actor, source, comparisons, filter),
+  exportLocalReport: (...args) => exportLocalReport(join(outputRoot, 'reports'), ...args),
   exportReportEvidence: (input) => exportEvidenceReport(join(outputRoot, 'reports'), input),
   scenarioStorage,
   scenarioNow: () => new Date().toISOString(),

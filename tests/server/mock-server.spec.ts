@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ApiSuccess, AuditExportResult, AuditRecord, ConfirmationAction, ConfirmationContext, MasterData, Report, ScenarioDraft, ScenarioTemplate, ScriptContract, ValidationResult } from '../../src/contracts/domain-models'
+import { configuredScenarioOutput } from '../../src/config/app.config'
+import { dbmToWatts, JAMMER_POWER_DBM } from '../../src/features/scenarios/jammer-settings'
 import { readLinkSettings } from '../../src/features/scenarios/link-settings'
 import { createTemplateScenario } from '../fixtures/template-scenario'
 import { createScenarioSnapshot } from '../../src/features/scenarios/scenario-snapshot'
@@ -269,7 +271,7 @@ describe('卫星子类型写入边界', () => {
         .send({ scenarioId: 'SCN-001', warningConfirmationId: confirmationId }).expect(422)
       expect(preview.body).toMatchObject({ ok: false, error: {
         code: 'VALIDATION_FAILED', fieldPath: `platforms[${index}].satelliteType`,
-        message: '通信卫星必须选择天通卫星或神通卫星。',
+        message: '通信卫星仅支持天通卫星。',
       } })
       expect(preview.body).not.toHaveProperty('data')
       expect(legacy.config.platforms[index]).not.toHaveProperty('satelliteType')
@@ -934,7 +936,7 @@ describe('P0 deterministic mock server', () => {
     expect(original).toMatchObject({
       revision: 4,
       config: { scenario: { name: '跨海通联演示', duration: 1200, environment: {
-        simClockSpeed: 2, rainCloudAttenuation: 'lightRain', multipathEnabled: true,
+        simClockSpeed: 32, rainCloudAttenuation: 'lightRain', multipathEnabled: true,
       } } },
       uiExtensions: {
         jammers: [{ jammerId: 'JAM-WB-01-TX' }],
@@ -1773,7 +1775,14 @@ describe('P0 deterministic mock server', () => {
     const imported = await request(baseUrl).post('/api/v1/scenarios/import').set(headers).send({ items: [snapshot] }).expect(200)
     const saved = (imported.body as ApiSuccess<{ drafts: ScenarioDraft[] }>).data.drafts[0]!
     const path = `/api/v1/scenarios/${saved.config.scenario.id}`
-    expect(saved.config).toEqual(draft.config)
+    expect(saved.config).toEqual({
+      ...draft.config,
+      scenario: {
+        ...draft.config.scenario,
+        environment: { ...draft.config.scenario.environment, atmosphereEnabled: true },
+      },
+      output: configuredScenarioOutput(draft.config.scenario.timeStep),
+    })
     expect(saved.uiExtensions).toEqual(draft.uiExtensions)
     expect(((await request(baseUrl).get(path).set(headers).expect(200)).body as ApiSuccess<ScenarioDraft>).data).toMatchObject(saved)
     const validation = await request(baseUrl).post(`${path}/validate`).set(headers).send({ config: saved.config }).expect(200)
@@ -2419,17 +2428,18 @@ describe('P0 deterministic mock server', () => {
     ]))
   })
 
-  it('RF 控制命令按 -10～30 dBm 档位统一校验并支持 0 W 停扰', async () => {
+  it('RF Mock 控制命令接受档位边界、拒绝越界与非档位值并支持 0 W 停扰', async () => {
     const { baseUrl } = await startServer()
     const headers = { Origin: ORIGIN, 'X-Demo-Role': 'OPERATOR' }
     const base = { enabled: true, frequency: 2200, bandwidth: 40, direction: 360, duration: 1200 }
-    for (const dbm of [-10, 0, 20, 30]) {
-      const power = 10 ** ((dbm - 30) / 10)
+    const { min, max, step } = JAMMER_POWER_DBM
+    for (const dbm of [min, 0, 20, 30, max]) {
+      const power = dbmToWatts(dbm)
       const ok = await request(baseUrl).post('/api/v1/tasks/TASK-001/jammers/JAM-WB-01-TX/commands').set(headers)
         .send({ ...base, power }).expect(200)
       expect((ok.body as ApiSuccess<{ power: number }>).data.power).toBeCloseTo(power, 10)
     }
-    for (const power of [10, 10 ** ((40 - 30) / 10), 10 ** ((-15 - 30) / 10), 2, 0.0005]) {
+    for (const power of [0, dbmToWatts(min - step), dbmToWatts(max + step), 2, 0.0005]) {
       const rejected = await request(baseUrl).post('/api/v1/tasks/TASK-001/jammers/JAM-WB-01-TX/commands').set(headers)
         .send({ ...base, power }).expect(422)
       expect(rejected.body).toMatchObject({ error: { code: 'OUT_OF_RANGE', fieldPath: 'power' } })

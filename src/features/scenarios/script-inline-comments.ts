@@ -1,4 +1,5 @@
 import type { Platform, ScenarioConfig } from '../../contracts/domain-models'
+import { readScriptTiming } from './script-timing'
 
 export type ScriptCommentCategory = 'platform' | 'motion' | 'communication' | 'sensor' | 'jammer' | 'timeline'
 export type ScriptCommentMode = 'all' | 'off' | ScriptCommentCategory
@@ -12,12 +13,11 @@ export interface ScriptLineAnnotation {
 
 const LONG_LINE_THRESHOLD = 140
 
-const PLATFORM_TYPE_LABELS: Record<string, string> = {
+export const PLATFORM_TYPE_LABELS: Record<string, string> = {
   REAR_COMM_PLATFORM: '后方指挥平台',
   COMMAND_VEHICLE_PLATFORM: '地面集群指挥车平台',
   MISSION_UAV_PLATFORM: '任务无人机平台',
   TIAN_TONG_SAT: '天通通信卫星',
-  SHEN_TONG_SAT: '神通通信卫星',
   GROUND_JAMMER_STATION: '地面干扰侦测站',
   AIRBORNE_JAMMER_PLATFORM: '机载干扰平台',
   WSF_PLATFORM: '通用平台基类',
@@ -200,8 +200,6 @@ function buildPlatformNameMap(config?: ScenarioConfig | null): Map<string, strin
   const sats = byType('COMMUNICATION_SATELLITE')
   const tiantong = sats.find(item => item.satelliteType === 'TIANTONG')
   if (tiantong) setIfMissing('tiantong_sat', tiantong.name)
-  const shentong = sats.find(item => item.satelliteType === 'SHENTONG')
-  if (shentong) setIfMissing('shentong_sat', shentong.name)
   const groundJammers = byType('GROUND_JAMMER_DETECTION_STATION')
   groundJammers.forEach((item, index) => setIfMissing(`jammer_station_${String(index + 1).padStart(2, '0')}`, item.name))
   const airJammers = byType('AIRBORNE_JAMMER_PLATFORM')
@@ -266,6 +264,7 @@ export function annotateScriptSectionLines(
   }
 
   const platformNames = buildPlatformNameMap(config)
+  const timingLines = readScriptTiming(lines)
   type BlockScope = 'comm' | 'sensor' | 'weapon' | 'mover' | 'link_calc' | 'route' | 'return_route' | 'platform' | 'platform_type'
   const stack: BlockScope[] = []
   let platformHasOuterPosition = false
@@ -291,10 +290,12 @@ export function annotateScriptSectionLines(
     if (idx >= 0) stack.splice(idx, 1)
   }
 
-  return lines.map((rawLine) => {
+  return lines.map((rawLine, index) => {
     const trimmed = rawLine.trim()
     if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('#')) return null
     const len = rawLine.length
+    const timing = timingLines.get(index)
+    if (timing) return makeComment(timing.category, timing.label + '：' + timing.value, len)
 
     // 块结束语句更新上下文状态
     if (trimmed === 'end_platform') {
@@ -509,13 +510,6 @@ export function annotateScriptSectionLines(
     if (chanMatch) return makeComment('communication', `并行信道数：${chanMatch[1]}`, len)
     const netMatch = /^network_name\s+(\S+)$/u.exec(trimmed)
     if (netMatch) return makeComment('communication', `所属通信网络：${netMatch[1]}`, len)
-
-    // link_calc 与 mover 的更新周期区分
-    const intervalMatch = /^update_interval\s+(.+)$/u.exec(trimmed)
-    if (intervalMatch) {
-      if (hasScope('link_calc')) return makeComment('communication', `链路质量计算周期：${intervalMatch[1]}`, len)
-      if (hasScope('mover')) return makeComment('motion', `运动位置更新周期：${intervalMatch[1]}`, len)
-    }
 
     // link_calc 处理器内部参数
     if (hasScope('link_calc')) {

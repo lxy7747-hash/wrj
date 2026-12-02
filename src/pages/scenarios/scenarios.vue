@@ -152,7 +152,7 @@ const deploymentDomainLabels = {
 } as const
 const businessTypeOptions = BUSINESS_INFORMATION_NODE_TYPES.map((value) => ({ value, label: PLATFORM_TYPE_LABELS[value] }))
 const supportingTypeOptions = SUPPORTING_ENTITY_TYPES.map((value) => ({ value, label: PLATFORM_TYPE_LABELS[value] }))
-const satelliteTypeOptions = SATELLITE_TYPES.map((value) => ({ value, label: value === 'TIANTONG' ? '天通卫星' : '神通卫星' }))
+const satelliteTypeOptions = SATELLITE_TYPES.map((value) => ({ value, label: '天通卫星' }))
 const linkTypeOptions = LINK_TYPES.map((value) => ({ value, label: LINK_TYPE_LABELS[value] }))
 const linkDirectionLabels = { FORWARD: '前向', REVERSE: '返向' } as const
 const jammerTypeOptions = JAMMER_TYPES.map((value) => ({ value, label: JAMMER_TYPE_LABELS[value] }))
@@ -559,7 +559,7 @@ function naturalFieldHint(field: { hint?: string; fineOnly?: boolean }): string 
   return field.fineOnly && seaFineInactive() ? '仅多径模型（fine）生效' : field.hint
 }
 const NATURAL_ENVIRONMENT_FIELD_KEYS = new Set<string>([...NATURAL_NUMBER_FIELDS.map(field => field.key),
-  'rainEnabled', 'cloudEnabled', 'atmosphereModel', 'seaModel', 'seaPolarization'])
+  'rainEnabled', 'cloudEnabled', 'atmosphereEnabled', 'atmosphereModel', 'seaModel', 'seaPolarization'])
 
 /** 选择雨强档位时同步降雨强度；档位为界面主入口，降雨强度仍可单独微调。 */
 function changeRainTier(tier: RainTier): void {
@@ -621,10 +621,7 @@ function openNewPlatform(preferredType?: PlatformType | 'business' | 'supporting
     return
   }
 
-  const configuredSatelliteTypes = new Set(draft.value.config.platforms
-    .filter((platform) => platform.type === 'COMMUNICATION_SATELLITE')
-    .map((platform) => platform.satelliteType))
-  const defaultSatelliteType = configuredSatelliteTypes.has('TIANTONG') ? 'SHENTONG' : 'TIANTONG'
+  const defaultSatelliteType = 'TIANTONG' as const
 
   let targetType: PlatformType
   if (preferredType && preferredType !== 'business' && preferredType !== 'supporting') {
@@ -644,7 +641,7 @@ function openNewPlatform(preferredType?: PlatformType | 'business' | 'supporting
 
   let defaultName: string
   if (targetType === 'COMMUNICATION_SATELLITE') {
-    defaultName = `${defaultSatelliteType === 'TIANTONG' ? '天通' : '神通'}卫星`
+    defaultName = '天通卫星'
   } else {
     defaultName = PLATFORM_TYPE_LABELS[targetType] || '新增节点'
   }
@@ -709,8 +706,8 @@ function applyPlatformEditor(editor: Platform, quantity = 1, spacingKm = 1): boo
     return showEditorValidationMessage('节点 ID 和名称均为必填项。')
   }
   if (editor.type === 'COMMUNICATION_SATELLITE') {
-    if (editor.satelliteType !== 'TIANTONG' && editor.satelliteType !== 'SHENTONG') {
-      return showEditorValidationMessage('请选择天通卫星或神通卫星。')
+    if (editor.satelliteType !== 'TIANTONG') {
+      return showEditorValidationMessage('通信卫星仅支持天通卫星。')
     }
   } else {
     delete editor.satelliteType
@@ -802,7 +799,6 @@ function removePlatform(platform: Platform, index: number): boolean {
 function platformTypeLabel(platform: Platform): string {
   if (platform.type !== 'COMMUNICATION_SATELLITE') return PLATFORM_TYPE_LABELS[platform.type]
   if (platform.satelliteType === 'TIANTONG') return '天通卫星'
-  if (platform.satelliteType === 'SHENTONG') return '神通卫星'
   return PLATFORM_TYPE_LABELS[platform.type]
 }
 
@@ -1198,10 +1194,6 @@ function jammerTypeTagType(type: Jammer['type']): 'danger' | 'warning' | 'info' 
 
 function formatJammerPowerPrimary(jammer: Jammer): string {
   return Number.isFinite(jammer.defaultPower) ? formatJammerPowerValue(jammer.defaultPower, jammerPowerUnit.value) : `${jammer.defaultPower} W`
-}
-
-function formatJammerPowerDetail(jammer: Jammer): string {
-  return jammer.eirpDbw === undefined ? '' : `EIRP ${jammer.eirpDbw} dBW`
 }
 
 function formatKmCell(meters: number): number {
@@ -1790,8 +1782,8 @@ onMounted(() => {
       <!-- 基础、传感器数字输入保留实例，避免重挂载按最小值改写待修正参数。 -->
       <el-tabs v-model="activeTab" class="scenario-tabs" :class="{ 'scenario-tabs--navigation-only': !configurationTab }" aria-label="参数分类">
         <el-tab-pane label="场景基础" name="scenario">
-      <section class="console-panel scenario-section" aria-label="场景基础">
-        <div class="form-grid form-grid--scenario">
+      <section class="console-panel scenario-section basic-info-section" aria-label="场景基础">
+        <div class="form-grid form-grid--scenario form-grid--basic-info">
           <el-form-item data-field-path="scenario.id" v-show="showIds" label="场景编号" :error="issueMessage('scenario.id')">
             <el-input v-model="draft.config.scenario.id" disabled data-testid="scenario-id" />
           </el-form-item>
@@ -1841,11 +1833,11 @@ onMounted(() => {
             </el-select>
           </el-form-item>
 
-          <el-form-item data-field-path="scenario.description" label="场景描述" :error="issueMessage('scenario.description')">
+          <el-form-item class="scenario-description-item" data-field-path="scenario.description" label="场景描述" :error="issueMessage('scenario.description')">
             <el-input
               v-model="draft.config.scenario.description"
               type="textarea"
-              :rows="3"
+              :rows="2"
               maxlength="512"
               show-word-limit
               data-testid="scenario-description"
@@ -1856,118 +1848,171 @@ onMounted(() => {
       </section>
       <!-- 分组与标题按《与前端字段确认说明》“环境参数（全局）”：降雨、云雾、大气、极化失配、海况。 -->
       <section class="console-panel scenario-section environment-section" aria-labelledby="scenario-environment-title" data-testid="scenario-environment">
-        <h3 id="scenario-environment-title" class="environment-section__title">环境参数（全局）</h3>
-        <h4 class="environment-group__title">降雨参数</h4>
-        <div class="form-grid form-grid--scenario" data-testid="environment-rain">
-          <el-form-item data-field-path="scenario.environment.rainEnabled" label="是否开启" :error="issueMessage('scenario.environment.rainEnabled')">
-            <el-switch v-model="draft.config.scenario.environment.rainEnabled" inline-prompt active-text="开" inactive-text="关"
-              data-testid="scenario-env-rainEnabled" @update:model-value="markDirty" />
-          </el-form-item>
-          <el-form-item data-field-path="scenario.environment.rainCloudAttenuation" label="雨强档位" :error="issueMessage('scenario.environment.rainCloudAttenuation')">
-            <el-select :model-value="draft.config.scenario.environment.rainCloudAttenuation" data-testid="scenario-rain-cloud-atten" @update:model-value="changeRainTier">
-              <el-option v-for="option in RAIN_TIER_OPTIONS" :key="option.value" :label="option.label" :value="option.value" />
-            </el-select>
-          </el-form-item>
-          <el-form-item data-field-path="scenario.environment.rainRateMmPerHour" required label="降雨强度（mm/h）" :error="issueMessage('scenario.environment.rainRateMmPerHour')">
-            <el-input-number v-model="draft.config.scenario.environment.rainRateMmPerHour" controls-position="right" data-testid="scenario-rain-rate" @update:model-value="markDirty" />
-            <small :class="{ 'field-hint--hidden': !!issueMessage('scenario.environment.rainRateMmPerHour') }" class="field-hint">0～100 mm/h，超过 100 按 100 封顶</small>
-          </el-form-item>
-          <el-form-item v-for="field in naturalFields('rain')" :key="field.key" :data-field-path="`scenario.environment.${field.key}`" :label="field.label" :error="issueMessage(`scenario.environment.${field.key}`)">
-            <el-input-number v-model="draft.config.scenario.environment[field.key]" :step="field.step"
-              controls-position="right" :data-testid="`scenario-env-${field.key}`" @update:model-value="markDirty" />
-            <small v-if="field.hint" :class="{ 'field-hint--hidden': !!issueMessage(`scenario.environment.${field.key}`) }" class="field-hint">{{ field.hint }}</small>
-          </el-form-item>
-        </div>
-        <h4 class="environment-group__title">云雾参数</h4>
-        <div class="form-grid form-grid--scenario" data-testid="environment-cloud">
-          <el-form-item data-field-path="scenario.environment.cloudEnabled" label="是否开启" :error="issueMessage('scenario.environment.cloudEnabled')">
-            <el-switch v-model="draft.config.scenario.environment.cloudEnabled" inline-prompt active-text="开" inactive-text="关"
-              data-testid="scenario-env-cloudEnabled" @update:model-value="markDirty" />
-          </el-form-item>
-          <el-form-item data-field-path="scenario.environment.cloudAltitudeMinM" label="云层底边高度（m）" :error="issueMessage('scenario.environment.cloudAltitudeMinM')">
-            <el-input-number v-model="draft.config.scenario.environment.cloudAltitudeMinM" :max="30000" controls-position="right" data-testid="scenario-cloud-min" @update:model-value="markDirty" />
-            <small :class="{ 'field-hint--hidden': !!issueMessage('scenario.environment.cloudAltitudeMinM') }" class="field-hint">范围 0～30000 m；顶边高度须高于底边高度。</small>
-          </el-form-item>
-          <el-form-item data-field-path="scenario.environment.cloudAltitudeMaxM" label="云层顶边高度（m）" :error="issueMessage('scenario.environment.cloudAltitudeMaxM')">
-            <el-input-number v-model="draft.config.scenario.environment.cloudAltitudeMaxM" :max="30000" controls-position="right" data-testid="scenario-cloud-max" @update:model-value="markDirty" />
-            <small :class="{ 'field-hint--hidden': !!issueMessage('scenario.environment.cloudAltitudeMaxM') }" class="field-hint">范围 0～30000 m；须高于云层底边高度。</small>
-          </el-form-item>
-          <el-form-item data-field-path="scenario.environment.cloudWaterDensityGM3" label="云中含水量（g/m³）" :error="issueMessage('scenario.environment.cloudWaterDensityGM3')">
-            <el-input-number v-model="draft.config.scenario.environment.cloudWaterDensityGM3" :step="0.1" controls-position="right" data-testid="scenario-cloud-water" @update:model-value="markDirty" />
-            <small :class="{ 'field-hint--hidden': !!issueMessage('scenario.environment.cloudWaterDensityGM3') }" class="field-hint">典型 0.05～2.0 g/m³</small>
-          </el-form-item>
-        </div>
-        <h4 class="environment-group__title">大气参数</h4>
-        <div class="form-grid form-grid--scenario" data-testid="environment-atmosphere">
-          <el-form-item data-field-path="scenario.environment.atmosphereModel" label="衰减模型" :error="issueMessage('scenario.environment.atmosphereModel')">
-            <el-select :model-value="draft.config.scenario.environment.atmosphereModel" data-testid="scenario-env-atmosphereModel" @update:model-value="changeAtmosphereModel">
-              <el-option label="itu（标准）" value="itu" /><el-option label="simplified（简化）" value="simplified" /><el-option label="auto（自动）" value="auto" />
-            </el-select>
-          </el-form-item>
-          <el-form-item v-for="field in naturalFields('atmosphere')" :key="field.key" :data-field-path="`scenario.environment.${field.key}`" :label="field.label" :error="issueMessage(`scenario.environment.${field.key}`)">
-            <el-input-number v-model="draft.config.scenario.environment[field.key]" :step="field.step"
-              :disabled="draft.config.scenario.environment.atmosphereModel === 'itu'"
-              controls-position="right" :data-testid="`scenario-env-${field.key}`" @update:model-value="markDirty" />
-            <small v-if="field.hint" :class="{ 'field-hint--hidden': !!issueMessage(`scenario.environment.${field.key}`) }" class="field-hint">{{ field.hint }}</small>
-          </el-form-item>
-        </div>
-        <h4 class="environment-group__title">极化失配</h4>
-        <div class="form-grid form-grid--scenario" data-testid="environment-misc">
-          <el-form-item v-for="field in naturalFields('misc')" :key="field.key" :data-field-path="`scenario.environment.${field.key}`" :label="field.label" :error="issueMessage(`scenario.environment.${field.key}`)">
-            <el-input-number v-model="draft.config.scenario.environment[field.key]" :step="field.step"
-              controls-position="right" :data-testid="`scenario-env-${field.key}`" @update:model-value="markDirty" />
-            <small v-if="field.hint" :class="{ 'field-hint--hidden': !!issueMessage(`scenario.environment.${field.key}`) }" class="field-hint">{{ field.hint }}</small>
-          </el-form-item>
-        </div>
-        <h4 class="environment-group__title">海况参数</h4>
-        <div class="form-grid form-grid--scenario" data-testid="environment-sea">
-          <el-form-item data-field-path="scenario.environment.seaState" required label="海况等级" :error="issueMessage('scenario.environment.seaState')">
-            <el-input-number v-model="draft.config.scenario.environment.seaState" :step="1" step-strictly controls-position="right" data-testid="scenario-sea-state" @update:model-value="markDirty" />
-            <small :class="{ 'field-hint--hidden': !!issueMessage('scenario.environment.seaState') }" class="field-hint">1～9 级，0 表示不启用海况损耗</small>
-          </el-form-item>
-          <el-form-item data-field-path="scenario.environment.multipathEnabled" class="multipath-field" label="海面多径衰落" :error="issueMessage('scenario.environment.multipathEnabled')">
-            <el-switch v-model="draft.config.scenario.environment.multipathEnabled" inline-prompt active-text="启用" inactive-text="禁用"
-              data-testid="scenario-multipath" @update:model-value="markDirty" />
-            <template v-if="draft.config.scenario.environment.multipathEnabled">
-              <el-button size="small" class="sea-area-button" :disabled="pending || draft.locked" data-testid="open-sea-area" @click="seaAreaVisible = true">
-                框选海面区域
-              </el-button>
-              <span class="sea-area-summary" data-testid="sea-area-summary">
-                {{ draft.config.scenario.environment.seaPolygon?.length
-                  ? `已框选 ${draft.config.scenario.environment.seaPolygon.length} 个顶点`
-                  : '未框选海面区域' }}
+        <header class="scenario-card-header">
+          <h3 id="scenario-environment-title" class="environment-section__title">环境参数（全局）</h3>
+          <div class="env-summary-pills">
+            <span class="env-status-pill" :class="{ 'is-active': draft.config.scenario.environment.rainEnabled }">降雨 {{ draft.config.scenario.environment.rainEnabled ? '开' : '关' }}</span>
+            <span class="env-status-pill" :class="{ 'is-active': draft.config.scenario.environment.cloudEnabled }">云雾 {{ draft.config.scenario.environment.cloudEnabled ? '开' : '关' }}</span>
+            <span class="env-status-pill" :class="{ 'is-active': draft.config.scenario.environment.atmosphereEnabled }">大气 {{ draft.config.scenario.environment.atmosphereEnabled ? '开' : '关' }}</span>
+            <span class="env-status-pill" :class="{ 'is-active': (draft.config.scenario.environment.seaState ?? 0) > 0 }">海况 {{ draft.config.scenario.environment.seaState ?? 0 }} 级</span>
+          </div>
+        </header>
+
+        <div class="env-cards">
+          <div class="env-card">
+            <div class="env-card__header">
+              <h4 class="environment-group__title">降雨参数</h4>
+              <span class="env-card__badge" :class="{ 'is-on': draft.config.scenario.environment.rainEnabled }">
+                {{ draft.config.scenario.environment.rainEnabled ? '已开启' : '未开启' }}
               </span>
-            </template>
-            <SeaAreaMapPicker v-model="seaAreaVisible" :polygon="draft.config.scenario.environment.seaPolygon" @confirm="applySeaArea" />
-          </el-form-item>
-          <el-form-item data-field-path="scenario.environment.seaModel" label="损耗计算模式" :error="issueMessage('scenario.environment.seaModel')">
-            <el-select v-model="draft.config.scenario.environment.seaModel" data-testid="scenario-env-seaModel" @update:model-value="markDirty">
-              <el-option label="经验模型（coarse）" value="coarse" /><el-option label="多径模型（fine）" value="fine" />
-            </el-select>
-          </el-form-item>
-          <el-form-item data-field-path="scenario.environment.seaPolarization" label="反射系数极化" :error="issueMessage('scenario.environment.seaPolarization')">
-            <el-select v-model="draft.config.scenario.environment.seaPolarization" :disabled="seaFineInactive()" data-testid="scenario-env-seaPolarization" @update:model-value="markDirty">
-              <el-option label="垂直极化" value="vertical" /><el-option label="水平极化" value="horizontal" />
-            </el-select>
-            <small v-if="seaFineInactive()" :class="{ 'field-hint--hidden': !!issueMessage('scenario.environment.seaPolarization') }" class="field-hint" data-testid="sea-polarization-hint">仅多径模型（fine）生效</small>
-          </el-form-item>
-          <el-form-item v-for="field in naturalFields('sea')" :key="field.key" :data-field-path="`scenario.environment.${field.key}`" :label="field.label" :error="issueMessage(`scenario.environment.${field.key}`)">
-            <el-input-number v-model="draft.config.scenario.environment[field.key]" :step="field.step"
-              :disabled="!!field.fineOnly && seaFineInactive()"
-              controls-position="right" :data-testid="`scenario-env-${field.key}`" @update:model-value="markDirty" />
-            <small v-if="naturalFieldHint(field)" :class="{ 'field-hint--hidden': !!issueMessage(`scenario.environment.${field.key}`) }" class="field-hint">{{ naturalFieldHint(field) }}</small>
-          </el-form-item>
+            </div>
+            <div class="form-grid form-grid--scenario env-grid" data-testid="environment-rain">
+              <el-form-item data-field-path="scenario.environment.rainEnabled" label="是否开启" :error="issueMessage('scenario.environment.rainEnabled')">
+                <el-switch v-model="draft.config.scenario.environment.rainEnabled" inline-prompt active-text="开" inactive-text="关"
+                  data-testid="scenario-env-rainEnabled" @update:model-value="markDirty" />
+              </el-form-item>
+              <el-form-item data-field-path="scenario.environment.rainCloudAttenuation" label="雨强档位" :error="issueMessage('scenario.environment.rainCloudAttenuation')">
+                <el-select :model-value="draft.config.scenario.environment.rainCloudAttenuation" data-testid="scenario-rain-cloud-atten" @update:model-value="changeRainTier">
+                  <el-option v-for="option in RAIN_TIER_OPTIONS" :key="option.value" :label="option.label" :value="option.value" />
+                </el-select>
+              </el-form-item>
+              <el-form-item data-field-path="scenario.environment.rainRateMmPerHour" required label="降雨强度（mm/h）" :error="issueMessage('scenario.environment.rainRateMmPerHour')">
+                <el-input-number v-model="draft.config.scenario.environment.rainRateMmPerHour" controls-position="right" data-testid="scenario-rain-rate" @update:model-value="markDirty" />
+                <small :class="{ 'field-hint--hidden': !!issueMessage('scenario.environment.rainRateMmPerHour') }" class="field-hint">0～100 mm/h，超过 100 按 100 封顶</small>
+              </el-form-item>
+              <el-form-item v-for="field in naturalFields('rain')" :key="field.key" :data-field-path="`scenario.environment.${field.key}`" :label="field.label" :error="issueMessage(`scenario.environment.${field.key}`)">
+                <el-input-number v-model="draft.config.scenario.environment[field.key]" :step="field.step"
+                  controls-position="right" :data-testid="`scenario-env-${field.key}`" @update:model-value="markDirty" />
+                <small v-if="field.hint" :class="{ 'field-hint--hidden': !!issueMessage(`scenario.environment.${field.key}`) }" class="field-hint">{{ field.hint }}</small>
+              </el-form-item>
+            </div>
+          </div>
+
+          <div class="env-card">
+            <div class="env-card__header">
+              <h4 class="environment-group__title">云雾参数</h4>
+              <span class="env-card__badge" :class="{ 'is-on': draft.config.scenario.environment.cloudEnabled }">
+                {{ draft.config.scenario.environment.cloudEnabled ? '已开启' : '未开启' }}
+              </span>
+            </div>
+            <div class="form-grid form-grid--scenario env-grid" data-testid="environment-cloud">
+              <el-form-item data-field-path="scenario.environment.cloudEnabled" label="是否开启" :error="issueMessage('scenario.environment.cloudEnabled')">
+                <el-switch v-model="draft.config.scenario.environment.cloudEnabled" inline-prompt active-text="开" inactive-text="关"
+                  data-testid="scenario-env-cloudEnabled" @update:model-value="markDirty" />
+              </el-form-item>
+              <el-form-item data-field-path="scenario.environment.cloudAltitudeMinM" label="云层底边高度（m）" :error="issueMessage('scenario.environment.cloudAltitudeMinM')">
+                <el-input-number v-model="draft.config.scenario.environment.cloudAltitudeMinM" :max="30000" controls-position="right" data-testid="scenario-cloud-min" @update:model-value="markDirty" />
+                <small :class="{ 'field-hint--hidden': !!issueMessage('scenario.environment.cloudAltitudeMinM') }" class="field-hint">范围 0～30000 m；顶边高度须高于底边高度。</small>
+              </el-form-item>
+              <el-form-item data-field-path="scenario.environment.cloudAltitudeMaxM" label="云层顶边高度（m）" :error="issueMessage('scenario.environment.cloudAltitudeMaxM')">
+                <el-input-number v-model="draft.config.scenario.environment.cloudAltitudeMaxM" :max="30000" controls-position="right" data-testid="scenario-cloud-max" @update:model-value="markDirty" />
+                <small :class="{ 'field-hint--hidden': !!issueMessage('scenario.environment.cloudAltitudeMaxM') }" class="field-hint">范围 0～30000 m；须高于云层底边高度。</small>
+              </el-form-item>
+              <el-form-item data-field-path="scenario.environment.cloudWaterDensityGM3" label="云中含水量（g/m³）" :error="issueMessage('scenario.environment.cloudWaterDensityGM3')">
+                <el-input-number v-model="draft.config.scenario.environment.cloudWaterDensityGM3" :step="0.1" controls-position="right" data-testid="scenario-cloud-water" @update:model-value="markDirty" />
+                <small :class="{ 'field-hint--hidden': !!issueMessage('scenario.environment.cloudWaterDensityGM3') }" class="field-hint">典型 0.05～2.0 g/m³</small>
+              </el-form-item>
+            </div>
+          </div>
+
+          <div class="env-card-pair">
+            <div class="env-card">
+              <div class="env-card__header">
+                <h4 class="environment-group__title">大气参数</h4>
+                <span class="env-card__badge" :class="{ 'is-on': draft.config.scenario.environment.atmosphereEnabled }">
+                  {{ draft.config.scenario.environment.atmosphereEnabled ? '已开启' : '未开启' }}
+                </span>
+              </div>
+              <div class="form-grid form-grid--scenario env-grid env-grid--3" data-testid="environment-atmosphere">
+                <el-form-item data-field-path="scenario.environment.atmosphereEnabled" label="是否开启" :error="issueMessage('scenario.environment.atmosphereEnabled')">
+                  <el-switch v-model="draft.config.scenario.environment.atmosphereEnabled" inline-prompt active-text="开" inactive-text="关"
+                    aria-label="大气衰减" data-testid="scenario-env-atmosphereEnabled" @update:model-value="markDirty" />
+                </el-form-item>
+                <el-form-item data-field-path="scenario.environment.atmosphereModel" label="衰减模型" :error="issueMessage('scenario.environment.atmosphereModel')">
+                  <el-select :model-value="draft.config.scenario.environment.atmosphereModel" data-testid="scenario-env-atmosphereModel"
+                    :disabled="draft.config.scenario.environment.atmosphereEnabled === false" @update:model-value="changeAtmosphereModel">
+                    <el-option label="itu（标准）" value="itu" /><el-option label="simplified（简化）" value="simplified" /><el-option label="auto（自动）" value="auto" />
+                  </el-select>
+                </el-form-item>
+                <el-form-item v-for="field in naturalFields('atmosphere')" :key="field.key" :data-field-path="`scenario.environment.${field.key}`" :label="field.label" :error="issueMessage(`scenario.environment.${field.key}`)">
+                  <el-input-number v-model="draft.config.scenario.environment[field.key]" :step="field.step"
+                    :disabled="draft.config.scenario.environment.atmosphereEnabled === false || draft.config.scenario.environment.atmosphereModel === 'itu'"
+                    controls-position="right" :data-testid="`scenario-env-${field.key}`" @update:model-value="markDirty" />
+                  <small v-if="field.hint" :class="{ 'field-hint--hidden': !!issueMessage(`scenario.environment.${field.key}`) }" class="field-hint">{{ field.hint }}</small>
+                </el-form-item>
+              </div>
+            </div>
+
+            <div class="env-card">
+              <div class="env-card__header">
+                <h4 class="environment-group__title">极化失配</h4>
+                <span class="env-card__badge">固定附加损耗</span>
+              </div>
+              <div class="form-grid form-grid--scenario env-grid env-grid--2" data-testid="environment-misc">
+                <el-form-item v-for="field in naturalFields('misc')" :key="field.key" :data-field-path="`scenario.environment.${field.key}`" :label="field.label" :error="issueMessage(`scenario.environment.${field.key}`)">
+                  <el-input-number v-model="draft.config.scenario.environment[field.key]" :step="field.step"
+                    controls-position="right" :data-testid="`scenario-env-${field.key}`" @update:model-value="markDirty" />
+                  <small v-if="field.hint" :class="{ 'field-hint--hidden': !!issueMessage(`scenario.environment.${field.key}`) }" class="field-hint">{{ field.hint }}</small>
+                </el-form-item>
+              </div>
+            </div>
+          </div>
+
+          <div class="env-card">
+            <div class="env-card__header">
+              <h4 class="environment-group__title">海况参数</h4>
+              <span class="env-card__badge" :class="{ 'is-on': (draft.config.scenario.environment.seaState ?? 0) > 0 }">
+                {{ (draft.config.scenario.environment.seaState ?? 0) > 0 ? `海况 ${draft.config.scenario.environment.seaState} 级` : '未启用海况损耗' }}
+              </span>
+            </div>
+            <div class="form-grid form-grid--scenario env-grid" data-testid="environment-sea">
+              <el-form-item data-field-path="scenario.environment.seaState" required label="海况等级" :error="issueMessage('scenario.environment.seaState')">
+                <el-input-number v-model="draft.config.scenario.environment.seaState" :step="1" step-strictly controls-position="right" data-testid="scenario-sea-state" @update:model-value="markDirty" />
+                <small :class="{ 'field-hint--hidden': !!issueMessage('scenario.environment.seaState') }" class="field-hint">1～9 级，0 表示不启用海况损耗</small>
+              </el-form-item>
+              <el-form-item data-field-path="scenario.environment.multipathEnabled" class="multipath-field" label="海面多径衰落" :error="issueMessage('scenario.environment.multipathEnabled')">
+                <div class="multipath-controls">
+                  <el-switch v-model="draft.config.scenario.environment.multipathEnabled" inline-prompt active-text="启用" inactive-text="禁用"
+                    data-testid="scenario-multipath" @update:model-value="markDirty" />
+                  <template v-if="draft.config.scenario.environment.multipathEnabled">
+                    <el-button size="small" class="sea-area-button" :disabled="pending || draft.locked" data-testid="open-sea-area" @click="seaAreaVisible = true">
+                      框选海面区域
+                    </el-button>
+                  </template>
+                </div>
+                <span v-if="draft.config.scenario.environment.multipathEnabled" class="sea-area-summary" data-testid="sea-area-summary">
+                  {{ draft.config.scenario.environment.seaPolygon?.length
+                    ? `已框选 ${draft.config.scenario.environment.seaPolygon.length} 个顶点`
+                    : '未框选海面区域' }}
+                </span>
+                <SeaAreaMapPicker v-model="seaAreaVisible" :polygon="draft.config.scenario.environment.seaPolygon" @confirm="applySeaArea" />
+              </el-form-item>
+              <el-form-item data-field-path="scenario.environment.seaModel" label="损耗计算模式" :error="issueMessage('scenario.environment.seaModel')">
+                <el-select v-model="draft.config.scenario.environment.seaModel" data-testid="scenario-env-seaModel" @update:model-value="markDirty">
+                  <el-option label="经验模型（coarse）" value="coarse" /><el-option label="多径模型（fine）" value="fine" />
+                </el-select>
+              </el-form-item>
+              <el-form-item data-field-path="scenario.environment.seaPolarization" label="反射系数极化" :error="issueMessage('scenario.environment.seaPolarization')">
+                <el-select v-model="draft.config.scenario.environment.seaPolarization" :disabled="seaFineInactive()" data-testid="scenario-env-seaPolarization" @update:model-value="markDirty">
+                  <el-option label="垂直极化" value="vertical" /><el-option label="水平极化" value="horizontal" />
+                </el-select>
+                <small v-if="seaFineInactive()" :class="{ 'field-hint--hidden': !!issueMessage('scenario.environment.seaPolarization') }" class="field-hint" data-testid="sea-polarization-hint">仅多径模型（fine）生效</small>
+              </el-form-item>
+              <el-form-item v-for="field in naturalFields('sea')" :key="field.key" :data-field-path="`scenario.environment.${field.key}`" :label="field.label" :error="issueMessage(`scenario.environment.${field.key}`)">
+                <el-input-number v-model="draft.config.scenario.environment[field.key]" :step="field.step"
+                  :disabled="!!field.fineOnly && seaFineInactive()"
+                  controls-position="right" :data-testid="`scenario-env-${field.key}`" @update:model-value="markDirty" />
+                <small v-if="naturalFieldHint(field)" :class="{ 'field-hint--hidden': !!issueMessage(`scenario.environment.${field.key}`) }" class="field-hint">{{ naturalFieldHint(field) }}</small>
+              </el-form-item>
+            </div>
+          </div>
         </div>
       </section>
         </el-tab-pane>
 
         <el-tab-pane label="节点配置" name="platforms">
           <section class="console-panel scenario-section" aria-label="节点配置">
-            <div class="section-heading">
-<!--              <div>-->
-<!--                <p class="section-kicker">节点配置</p>-->
-<!--                <h3 id="scenario-platform-title">节点配置</h3>-->
-<!--              </div>-->
+            <header class="section-heading">
               <div class="platform-counts" aria-label="节点数量">
                 <el-tag type="primary">信息节点 {{ businessNodeCount }} / {{ INFORMATION_NODE_LIMIT }}</el-tag>
                 <el-tag :type="businessNodeTypeCount === 4 ? 'success' : 'warning'">信息节点类型 {{ businessNodeTypeCount }} / 4</el-tag>
@@ -1976,49 +2021,58 @@ onMounted(() => {
               <div class="platform-actions">
                 <el-button type="primary" :disabled="pending || draft.locked" data-testid="add-platform" @click="openNewPlatform()">新增节点</el-button>
               </div>
+            </header>
+            <div class="console-table-frame scenario-table-frame">
+              <el-table v-if="activeTab === 'platforms'" :data="draft.config.platforms" stripe data-testid="platform-table">
+                <el-table-column v-if="showIds" prop="id" label="节点 ID" min-width="130">
+                  <template #default="{ row }"><code class="scenario-mono">{{ row.id }}</code></template>
+                </el-table-column>
+                <el-table-column label="名称" min-width="180" show-overflow-tooltip>
+                  <template #default="{ row }"><span class="scenario-cell-primary">{{ scenarioPlatformLabel(draft.config.platforms, row.id) }}</span></template>
+                </el-table-column>
+                <el-table-column label="分类" width="120">
+                  <template #default="{ row }">
+                    <span class="scenario-category-pill" :class="isBusinessInformationNodeType(row.type) ? 'is-business' : 'is-supporting'">
+                      {{ isBusinessInformationNodeType(row.type) ? '信息节点' : '支撑实体' }}
+                    </span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="节点类型" min-width="180" show-overflow-tooltip>
+                  <template #default="{ row }">{{ platformTypeLabel(row) }}</template>
+                </el-table-column>
+                <el-table-column label="部署域" width="96" align="center">
+                  <template #default="{ row }">
+                    <span class="scenario-domain-pill">{{ deploymentDomainLabels[row.category] }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="航点" width="84" align="center">
+                  <template #default="{ row }">
+                    <span class="scenario-count-pill" :class="{ 'is-active': row.waypoints.length > 0 }">{{ row.waypoints.length }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="操作" fixed="right" width="180" align="center">
+                  <template #default="{ row, $index }">
+                    <div class="scenario-row-actions">
+                      <el-button link type="primary" :disabled="false" :data-testid="`detail-platform-${$index}`" @click="detailPlatformId = row.id">详情</el-button>
+                      <el-button link type="primary" :disabled="pending || draft.locked" :data-testid="`edit-platform-${$index}`" @click="openPlatformEditor(row, $index)">编辑</el-button>
+                      <el-popconfirm title="确认删除该节点？" confirm-button-text="删除" cancel-button-text="取消" @confirm="removePlatform(row, $index)">
+                        <template #reference><el-button link type="danger" :disabled="pending || draft.locked" :data-testid="`delete-platform-${$index}`">删除</el-button></template>
+                      </el-popconfirm>
+                    </div>
+                  </template>
+                </el-table-column>
+              </el-table>
             </div>
-            <el-table v-if="activeTab === 'platforms'" :data="draft.config.platforms" stripe data-testid="platform-table">
-              <el-table-column v-if="showIds" prop="id" label="节点 ID" min-width="130" />
-              <el-table-column label="名称" min-width="180" show-overflow-tooltip><template #default="{ row }">{{ scenarioPlatformLabel(draft.config.platforms, row.id) }}</template></el-table-column>
-              <el-table-column label="分类" width="120">
-                <template #default="{ row }">
-                  {{ isBusinessInformationNodeType(row.type) ? '信息节点' : '支撑实体' }}
-                </template>
-              </el-table-column>
-              <el-table-column label="节点类型" min-width="180">
-                <template #default="{ row }">{{ platformTypeLabel(row) }}</template>
-              </el-table-column>
-              <el-table-column label="部署域" width="90">
-                <template #default="{ row }">{{ deploymentDomainLabels[row.category] }}</template>
-              </el-table-column>
-              <el-table-column label="航点" width="70" align="center">
-                <template #default="{ row }">{{ row.waypoints.length }}</template>
-              </el-table-column>
-              <el-table-column label="操作" fixed="right" width="190">
-                <template #default="{ row, $index }">
-                  <el-button link type="primary" :disabled="false" :data-testid="`detail-platform-${$index}`" @click="detailPlatformId = row.id">详情</el-button>
-                  <el-button link type="primary" :disabled="pending || draft.locked" :data-testid="`edit-platform-${$index}`" @click="openPlatformEditor(row, $index)">编辑</el-button>
-                  <el-popconfirm title="确认删除该节点？" confirm-button-text="删除" cancel-button-text="取消" @confirm="removePlatform(row, $index)">
-                    <template #reference><el-button link type="danger" :disabled="pending || draft.locked" :data-testid="`delete-platform-${$index}`">删除</el-button></template>
-                  </el-popconfirm>
-                </template>
-              </el-table-column>
-            </el-table>
-
           </section>
         </el-tab-pane>
 
         <el-tab-pane label="链路配置" name="links">
           <section class="console-panel scenario-section" aria-label="链路配置">
-            <div class="section-heading">
-<!--              <div>-->
-<!--                <p class="section-kicker">信息链路</p>-->
-<!--                <h3 id="scenario-link-title">链路参数配置</h3>-->
-<!--              </div>-->
+            <header class="section-heading">
               <div class="platform-counts" aria-label="链路类型覆盖">
                 <el-tag type="primary">链路 {{ draft.config.links.length }}</el-tag>
                 <el-tag :type="linkTypeCount === 5 ? 'success' : 'warning'">已配置 {{ linkTypeCount }} / 5 类</el-tag>
-                <el-tag type="info" data-testid="scenario-selected-satellite">选用卫星：{{ linkSettings.enabledSatellites.TIANTONG ? '天通卫星' : linkSettings.enabledSatellites.SHENTONG ? '神通卫星' : '未选择' }}</el-tag>
+                <el-tag type="info" data-testid="scenario-selected-satellite">选用卫星：{{ linkSettings.enabledSatellites.TIANTONG ? '天通卫星' : '未选择' }}</el-tag>
               </div>
               <div class="platform-actions">
                 <el-button data-testid="open-port-parameters" @click="portParametersVisible = true">端口参数设置</el-button>
@@ -2027,121 +2081,160 @@ onMounted(() => {
                   :disabled="pending || draft.locked" :type-options="linkTypeOptions" @update:model-value="updateLinkSettings" />
                 <el-button type="primary" :disabled="pending || draft.locked" data-testid="add-link" @click="openNewLink">新增链路</el-button>
               </div>
+            </header>
+            <div class="console-table-frame scenario-table-frame">
+              <el-table v-if="activeTab === 'links'" :key="'link-page-' + linkPage" :data="pagedLinks" stripe data-testid="link-table">
+                <el-table-column v-if="showIds" prop="id" label="链路 ID" min-width="120">
+                  <template #default="{ row }"><code class="scenario-mono">{{ row.id }}</code></template>
+                </el-table-column>
+                <el-table-column v-else type="index" :index="linkPageOffset + 1" label="序号" width="64" align="center" />
+                <el-table-column label="类型" min-width="124">
+                  <template #default="{ row }"><span class="scenario-type-pill">{{ linkTypeLabel(row.type) }}</span></template>
+                </el-table-column>
+                <el-table-column label="链路状态" width="96" align="center"><template #default="{ row }">
+                  <el-tag :type="readLinkEnabled(row, linkSettings) ? 'success' : 'info'">
+                    {{ readLinkEnabled(row, linkSettings) ? '启用' : '停用' }}
+                  </el-tag>
+                </template></el-table-column>
+                <el-table-column label="启停" width="88" align="center"><template #default="{ row, $index }">
+                  <el-switch :model-value="readLinkEnabled(row, linkSettings) === true" :disabled="pending || draft.locked"
+                    size="small" inline-prompt active-text="启用" inactive-text="停用"
+                    :data-testid="`link-enabled-toggle-${linkPageOffset + $index}`"
+                    @update:model-value="setLinkEnabled(row, $event)" />
+                </template></el-table-column>
+                <el-table-column label="发送端" min-width="150" show-overflow-tooltip>
+                  <template #default="{ row }"><span class="scenario-cell-primary">{{ scenarioPlatformLabel(draft.config.platforms, row.sourcePlatformId, showIds) }}</span></template>
+                </el-table-column>
+                <el-table-column label="中继节点" min-width="140" show-overflow-tooltip>
+                  <template #default="{ row }">
+                    <span :class="row.relayPlatformId ? 'scenario-cell-primary' : 'scenario-cell-muted'">
+                      {{ row.relayPlatformId ? scenarioPlatformLabel(draft.config.platforms, row.relayPlatformId, showIds) : '不经中继' }}
+                    </span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="接收端" min-width="150" show-overflow-tooltip>
+                  <template #default="{ row }"><span class="scenario-cell-primary">{{ scenarioPlatformLabel(draft.config.platforms, row.targetPlatformId, showIds) }}</span></template>
+                </el-table-column>
+                <el-table-column label="频率（MHz）" min-width="110">
+                  <template #default="{ row }"><span class="scenario-num-cell">{{ effectiveLinkFromPorts(draft.config, row).frequency }}</span></template>
+                </el-table-column>
+                <el-table-column label="带宽（MHz）" min-width="110">
+                  <template #default="{ row }"><span class="scenario-num-cell">{{ effectiveLinkFromPorts(draft.config, row).bandwidth }}</span></template>
+                </el-table-column>
+                <el-table-column label="方向" width="84" align="center">
+                  <template #default="{ row }">
+                    <span class="scenario-dir-pill" :class="row.direction === 'REVERSE' ? 'is-reverse' : 'is-forward'">{{ linkDirectionLabels[row.direction] }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="方向速率" min-width="118">
+                  <template #default="{ row }"><span class="scenario-num-cell">{{ formatDataRate((row.direction === 'REVERSE' ? row.reverseDataRate : row.forwardDataRate) ?? effectiveLinkFromPorts(draft.config, row).dataRate) }}</span></template>
+                </el-table-column>
+                <el-table-column label="操作" fixed="right" width="128" align="center">
+                  <template #default="{ row, $index }">
+                    <div class="scenario-row-actions">
+                      <el-button link type="primary" :disabled="pending || draft.locked" :data-testid="`edit-link-${linkPageOffset + $index}`" @click="openLinkEditor(row, linkPageOffset + $index)">编辑</el-button>
+                      <el-popconfirm title="确认删除该链路及其业务配置？" confirm-button-text="删除" cancel-button-text="取消" @confirm="removeLink(row)">
+                        <template #reference><el-button link type="danger" :disabled="pending || draft.locked" :data-testid="`delete-link-${linkPageOffset + $index}`">删除</el-button></template>
+                      </el-popconfirm>
+                    </div>
+                  </template>
+                </el-table-column>
+              </el-table>
             </div>
-            <el-table v-if="activeTab === 'links'" :key="'link-page-' + linkPage" :data="pagedLinks" stripe data-testid="link-table">
-              <el-table-column v-if="showIds" prop="id" label="链路 ID" min-width="120" />
-              <el-table-column v-else type="index" :index="linkPageOffset + 1" label="序号" width="65" />
-              <el-table-column label="类型" min-width="130"><template #default="{ row }">{{ linkTypeLabel(row.type) }}</template></el-table-column>
-              <el-table-column label="链路状态" width="100"><template #default="{ row }">
-                <el-tag :type="readLinkEnabled(row, linkSettings) ? 'success' : 'info'">
-                  {{ readLinkEnabled(row, linkSettings) ? '启用' : '停用' }}
-                </el-tag>
-              </template></el-table-column>
-              <el-table-column label="启停" width="90"><template #default="{ row, $index }">
-                <el-switch :model-value="readLinkEnabled(row, linkSettings) === true" :disabled="pending || draft.locked"
-                  size="small" inline-prompt active-text="启用" inactive-text="停用"
-                  :data-testid="`link-enabled-toggle-${linkPageOffset + $index}`"
-                  @update:model-value="setLinkEnabled(row, $event)" />
-              </template></el-table-column>
-              <el-table-column label="发送端" min-width="150"><template #default="{ row }">{{ scenarioPlatformLabel(draft.config.platforms, row.sourcePlatformId, showIds) }}</template></el-table-column>
-              <el-table-column label="中继节点" min-width="140"><template #default="{ row }">{{ row.relayPlatformId ? scenarioPlatformLabel(draft.config.platforms, row.relayPlatformId, showIds) : '不经中继' }}</template></el-table-column>
-              <el-table-column label="接收端" min-width="150"><template #default="{ row }">{{ scenarioPlatformLabel(draft.config.platforms, row.targetPlatformId, showIds) }}</template></el-table-column>
-              <el-table-column label="频率（MHz）" min-width="110"><template #default="{ row }">{{ effectiveLinkFromPorts(draft.config, row).frequency }}</template></el-table-column>
-              <el-table-column label="带宽（MHz）" min-width="110"><template #default="{ row }">{{ effectiveLinkFromPorts(draft.config, row).bandwidth }}</template></el-table-column>
-              <el-table-column label="方向" width="80"><template #default="{ row }">{{ linkDirectionLabels[row.direction] }}</template></el-table-column>
-              <el-table-column label="方向速率" min-width="115"><template #default="{ row }">{{ formatDataRate((row.direction === 'REVERSE' ? row.reverseDataRate : row.forwardDataRate) ?? effectiveLinkFromPorts(draft.config, row).dataRate) }}</template></el-table-column>
-              <el-table-column label="操作" fixed="right" width="140">
-                <template #default="{ row, $index }">
-                  <el-button link type="primary" :disabled="pending || draft.locked" :data-testid="`edit-link-${linkPageOffset + $index}`" @click="openLinkEditor(row, linkPageOffset + $index)">编辑</el-button>
-                  <el-popconfirm title="确认删除该链路及其业务配置？" confirm-button-text="删除" cancel-button-text="取消" @confirm="removeLink(row)">
-                    <template #reference><el-button link type="danger" :disabled="pending || draft.locked" :data-testid="`delete-link-${linkPageOffset + $index}`">删除</el-button></template>
-                  </el-popconfirm>
-                </template>
-              </el-table-column>
-            </el-table>
 
-            <el-pagination v-if="activeTab === 'links' && linkPageCount > 1" v-model:current-page="linkPage" :page-size="LINK_PAGE_SIZE"
-              :total="draft.config.links.length" layout="total, prev, pager, next"
-              class="scenario-link-pagination" aria-label="链路列表分页" data-testid="link-pagination" />
+            <footer v-if="activeTab === 'links' && linkPageCount > 1" class="scenario-pagination-footer">
+              <el-pagination v-model:current-page="linkPage" background :page-size="LINK_PAGE_SIZE"
+                :total="draft.config.links.length" layout="total, prev, pager, next"
+                class="scenario-link-pagination" aria-label="链路列表分页" data-testid="link-pagination" />
+            </footer>
           </section>
         </el-tab-pane>
 
         <el-tab-pane label="干扰设备" name="jammers">
-          <section class="console-panel scenario-section" aria-labelledby="scenario-jammer-title">
-            <div class="section-heading">
-<!--              <div>-->
-<!--                <p class="section-kicker">干扰设备</p>-->
-<!--                <h3 id="scenario-jammer-title">干扰参数配置</h3>-->
-<!--              </div>-->
+          <section class="console-panel scenario-section" aria-label="干扰设备">
+            <header class="section-heading">
               <div class="platform-counts" aria-label="干扰设备类型覆盖">
                 <el-tag type="primary">设备 {{ draft.config.jammers.length }}</el-tag>
                 <el-tag :type="jammerTypeCount === 3 ? 'success' : 'info'">已配置 {{ jammerTypeCount }} / 3 种手段</el-tag>
+                <small v-if="!hasJammerPlatform" class="jammer-node-required" data-testid="jammer-node-required">请先在节点配置中新增干扰节点。</small>
               </div>
               <div class="platform-actions">
-                <el-switch :model-value="draft.config.jammingEnabled ?? false" :disabled="pending || draft.locked" active-text="干扰总开关"
-                  aria-label="干扰总开关" data-testid="jamming-enabled" @update:model-value="setJammingEnabled" />
+                <div class="jammer-master-switch" :class="{ 'is-enabled': draft.config.jammingEnabled }">
+                  <el-switch :model-value="draft.config.jammingEnabled ?? false" :disabled="pending || draft.locked" active-text="干扰总开关"
+                    aria-label="干扰总开关" data-testid="jamming-enabled" @update:model-value="setJammingEnabled" />
+                </div>
                 <el-button type="primary" :disabled="pending || draft.locked || !hasJammerPlatform" data-testid="add-jammer" @click="openNewJammer">新增干扰设备</el-button>
-                <small v-if="!hasJammerPlatform" data-testid="jammer-node-required">请先在节点配置中新增干扰节点。</small>
               </div>
-            </div>
-            <el-table v-if="activeTab === 'jammers'" :data="draft.config.jammers" stripe data-testid="jammer-table">
-              <el-table-column v-if="showIds" prop="id" label="设备 ID" min-width="120" />
-              <el-table-column v-else type="index" label="序号" width="60" />
-              <el-table-column label="所属干扰节点" min-width="150"><template #default="{ row }">{{ scenarioPlatformLabel(draft.config.platforms, row.platformId, showIds) }}</template></el-table-column>
-              <el-table-column label="干扰样式" width="100">
-                <template #default="{ row }">
-                  <el-tag size="small" effect="plain" :type="jammerTypeTagType(row.type)">{{ jammerTypeLabel(row.type) }}</el-tag>
-                </template>
-              </el-table-column>
-              <el-table-column label="干扰频段" min-width="210">
-                <template #default="{ row }">
-                  <template v-if="readJammerBands(row).length <= 1">
-                    <div class="jammer-table__value">{{ readJammerBands(row)[0]?.frequency ?? row.frequency }} MHz</div>
-                    <div class="jammer-table__sub">
-                      带宽 {{ readJammerBands(row)[0]?.bandwidth ?? row.bandwidth }} MHz<template v-if="readJammerBands(row)[0]?.mode === 'SPOT'"> · 瞄准 {{ readJammerBands(row)[0]?.spotBandwidthMHz }} MHz</template><template v-else-if="readJammerBands(row)[0]?.mode === 'SWEEP'"> · 占空比 {{ readJammerBands(row)[0]?.sweepDutyCycle }}</template>
+            </header>
+            <div class="console-table-frame scenario-table-frame">
+              <el-table v-if="activeTab === 'jammers'" :data="draft.config.jammers" stripe data-testid="jammer-table">
+                <el-table-column v-if="showIds" prop="id" label="设备 ID" min-width="120">
+                  <template #default="{ row }"><code class="scenario-mono">{{ row.id }}</code></template>
+                </el-table-column>
+                <el-table-column v-else type="index" label="序号" width="60" align="center" />
+                <el-table-column label="所属干扰节点" min-width="150" show-overflow-tooltip>
+                  <template #default="{ row }"><span class="scenario-cell-primary">{{ scenarioPlatformLabel(draft.config.platforms, row.platformId, showIds) }}</span></template>
+                </el-table-column>
+                <el-table-column label="干扰样式" width="104" align="center">
+                  <template #default="{ row }">
+                    <el-tag size="small" effect="plain" :type="jammerTypeTagType(row.type)">{{ jammerTypeLabel(row.type) }}</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="干扰频段" min-width="210">
+                  <template #default="{ row }">
+                    <template v-if="readJammerBands(row).length <= 1">
+                      <div class="jammer-table__value">{{ readJammerBands(row)[0]?.frequency ?? row.frequency }} MHz</div>
+                      <div class="jammer-table__sub">
+                        带宽 {{ readJammerBands(row)[0]?.bandwidth ?? row.bandwidth }} MHz<template v-if="readJammerBands(row)[0]?.mode === 'SPOT'"> · 瞄准 {{ readJammerBands(row)[0]?.spotBandwidthMHz }} MHz</template><template v-else-if="readJammerBands(row)[0]?.mode === 'SWEEP'"> · 占空比 {{ readJammerBands(row)[0]?.sweepDutyCycle }}</template>
+                      </div>
+                    </template>
+                    <div v-else class="jammer-table__bands">
+                      <div v-for="(band, bandIndex) in readJammerBands(row)" :key="bandIndex" class="jammer-table__band">
+                        <span class="jammer-table__value">{{ band.frequency }} MHz</span>
+                        <span class="jammer-table__sub">/ {{ band.bandwidth }} MHz · {{ jammerTypeLabel(band.mode) }}<template v-if="band.mode === 'SPOT'">（{{ band.spotBandwidthMHz }} MHz）</template><template v-else-if="band.mode === 'SWEEP'">（{{ band.sweepDutyCycle }}）</template></span>
+                      </div>
                     </div>
                   </template>
-                  <div v-else class="jammer-table__bands">
-                    <div v-for="(band, bandIndex) in readJammerBands(row)" :key="bandIndex" class="jammer-table__band">
-                      <span class="jammer-table__value">{{ band.frequency }} MHz</span>
-                      <span class="jammer-table__sub">/ {{ band.bandwidth }} MHz · {{ jammerTypeLabel(band.mode) }}<template v-if="band.mode === 'SPOT'">（{{ band.spotBandwidthMHz }} MHz）</template><template v-else-if="band.mode === 'SWEEP'">（{{ band.sweepDutyCycle }}）</template></span>
+                </el-table-column>
+                <el-table-column label="干扰功率" min-width="98">
+                  <template #default="{ row }">
+                    <div class="jammer-table__value">{{ formatJammerPowerPrimary(row) }}</div>
+                  </template>
+                </el-table-column>
+                <el-table-column label="干扰辐射功率" min-width="115">
+                  <template #default="{ row }">
+                    <div :class="row.eirpDbw == null ? 'scenario-cell-muted' : 'jammer-table__value'">{{ row.eirpDbw == null ? '暂无数据' : `${row.eirpDbw} dBW` }}</div>
+                  </template>
+                </el-table-column>
+                <el-table-column label="探测范围" min-width="135">
+                  <template #default="{ row }">
+                    <div class="jammer-table__value">{{ formatKmCell(row.detectionRange) }} km</div>
+                    <div class="jammer-table__sub">最小 {{ formatKmCell(row.detectionMinimumRange ?? 1000) }} km</div>
+                  </template>
+                </el-table-column>
+                <el-table-column label="干扰 / 释放范围" min-width="155">
+                  <template #default="{ row }">
+                    <div class="jammer-table__value">干扰 {{ formatKmCell(row.jammingRange) }} km</div>
+                    <div class="jammer-table__sub">释放 {{ formatKmCell(readJammerReleaseRange(row)) }} km</div>
+                  </template>
+                </el-table-column>
+                <el-table-column label="启用" width="76" align="center">
+                  <template #default="{ row }">
+                    <el-switch :model-value="jammerExtension(row.id)?.enabled" :disabled="pending || draft.locked" :data-testid="`toggle-jammer-${row.id}`" @update:model-value="setJammerEnabled(row.id, $event)" />
+                  </template>
+                </el-table-column>
+                <el-table-column label="操作" width="118" fixed="right" align="center">
+                  <template #default="{ row, $index }">
+                    <div class="scenario-row-actions">
+                      <el-button link type="primary" :disabled="pending || draft.locked" :data-testid="`edit-jammer-${$index}`" @click="openJammerEditor(row, $index)">编辑</el-button>
+                      <el-popconfirm title="确认删除该干扰设备？" confirm-button-text="删除" cancel-button-text="取消" @confirm="removeJammer(row, $index)">
+                        <template #reference><el-button link type="danger" :disabled="pending || draft.locked" :data-testid="`delete-jammer-${$index}`">删除</el-button></template>
+                      </el-popconfirm>
                     </div>
-                  </div>
-                </template>
-              </el-table-column>
-              <el-table-column label="干扰功率" min-width="150">
-                <template #default="{ row }">
-                  <div class="jammer-table__value">{{ formatJammerPowerPrimary(row) }}</div>
-                  <div v-if="formatJammerPowerDetail(row)" class="jammer-table__sub">{{ formatJammerPowerDetail(row) }}</div>
-                </template>
-              </el-table-column>
-              <el-table-column label="探测范围" min-width="135">
-                <template #default="{ row }">
-                  <div class="jammer-table__value">{{ formatKmCell(row.detectionRange) }} km</div>
-                  <div class="jammer-table__sub">最小 {{ formatKmCell(row.detectionMinimumRange ?? 1000) }} km</div>
-                </template>
-              </el-table-column>
-              <el-table-column label="干扰 / 释放范围" min-width="155">
-                <template #default="{ row }">
-                  <div class="jammer-table__value">干扰 {{ formatKmCell(row.jammingRange) }} km</div>
-                  <div class="jammer-table__sub">释放 {{ formatKmCell(readJammerReleaseRange(row)) }} km</div>
-                </template>
-              </el-table-column>
-              <el-table-column label="启用" width="76">
-                <template #default="{ row }">
-                  <el-switch :model-value="jammerExtension(row.id)?.enabled" :disabled="pending || draft.locked" :data-testid="`toggle-jammer-${row.id}`" @update:model-value="setJammerEnabled(row.id, $event)" />
-                </template>
-              </el-table-column>
-              <el-table-column label="操作" width="110" fixed="right" align="center">
-                <template #default="{ row, $index }">
-                  <el-button link type="primary" :disabled="pending || draft.locked" :data-testid="`edit-jammer-${$index}`" @click="openJammerEditor(row, $index)">编辑</el-button>
-                  <el-popconfirm title="确认删除该干扰设备？" confirm-button-text="删除" cancel-button-text="取消" @confirm="removeJammer(row, $index)">
-                    <template #reference><el-button link type="danger" :disabled="pending || draft.locked" :data-testid="`delete-jammer-${$index}`">删除</el-button></template>
-                  </el-popconfirm>
-                </template>
-              </el-table-column>
-            </el-table>
-
+                  </template>
+                </el-table-column>
+              </el-table>
+            </div>
           </section>
         </el-tab-pane>
 
@@ -2451,10 +2544,11 @@ onMounted(() => {
 
 .scenario-tabs :deep(.el-tab-pane) {
   display: grid;
+  align-content: start;
   height: 100%;
-  gap: 1rem;
+  gap: 0.85rem;
   overflow: auto;
-  padding: 0 10px;
+  padding: 0.2rem 0.75rem 0.9rem;
 }
 
 .scenario-tabs :deep(.el-tabs__item) {
@@ -2477,37 +2571,51 @@ onMounted(() => {
 
 .scenario-section {
   /* Grid 子项须允许收缩，表格的整数列宽不能反向撑大页签。 */
+  display: grid;
+  align-content: start;
+  gap: 0.85rem;
   min-width: 0;
-  padding: 1.1rem;
+  padding: 1rem 1.1rem;
+  box-shadow: none;
+}
+
+.scenario-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem 1rem;
+  padding-bottom: 0.65rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--console-border) 85%, transparent);
+}
+
+.environment-section__title {
+  margin: 0;
+  color: var(--console-text);
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.scenario-pagination-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 0.25rem;
 }
 
 .scenario-link-pagination {
-  margin-top: 0.75rem;
+  margin-top: 0;
 }
 
 .section-heading {
-  margin-bottom: 1rem;
+  flex-wrap: wrap;
+  margin-bottom: 0;
   padding-bottom: 0.75rem;
-  border-bottom: 1px solid var(--console-border);
+  border-bottom: 1px solid color-mix(in srgb, var(--console-border) 85%, transparent);
 }
-
-.section-heading h3,
-.section-kicker {
-  margin: 0;
-}
-
-.section-kicker {
-  margin-bottom: 0.25rem;
-  color: var(--console-cyan);
-  font-size: 0.75rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-}
-
 
 .form-grid {
   display: grid;
-  gap: 0 0.75rem;
+  gap: 0.7rem 1rem;
 }
 
 .form-grid--basic {
@@ -2519,29 +2627,45 @@ onMounted(() => {
 }
 
 .form-grid--scenario :deep(.el-form-item) {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   width: 100%;
   max-width: none;
-  margin-bottom: 0.75rem;
-  align-items: start;
-  grid-template-columns: 7.5rem minmax(0, 1fr);
+  margin-bottom: 0;
 }
 
 .form-grid--scenario :deep(.el-form-item__label) {
   display: flex;
   width: 100%;
-  height: 2rem;
+  height: auto;
   align-items: center;
-  justify-content: flex-end;
-  margin: 0;
-  padding-right: 0.375rem;
-  line-height: 2rem;
-  text-align: right;
+  justify-content: flex-start;
+  margin: 0 0 0.3rem;
+  padding: 0;
+  color: var(--console-text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: left;
   white-space: nowrap;
 }
 
 .form-grid--scenario :deep(.el-form-item__content) {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
   min-width: 0;
+  line-height: 1.4;
+}
+
+.form-grid--scenario :deep(.el-select),
+.form-grid--scenario :deep(.el-input),
+.form-grid--scenario :deep(.el-input-number) {
+  width: 100%;
+}
+
+.scenario-description-item {
+  grid-column: 1 / -1;
 }
 
 .scenario-form :deep(.el-input-number) {
@@ -2557,26 +2681,135 @@ onMounted(() => {
 .platform-actions {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-}
-
-.platform-counts,
-.platform-actions {
+  gap: 0.55rem;
   flex-wrap: wrap;
 }
 
-.platform-actions {
-  margin-top: 1rem;
+.platform-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
-.section-heading .platform-actions {
+.platform-actions {
   margin-top: 0;
+}
+
+.scenario-table-frame {
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 8px;
+}
+
+.scenario-cell-primary {
+  font-weight: 500;
+  color: var(--console-text);
+}
+
+.scenario-cell-muted {
+  color: var(--console-text-muted);
+  font-size: 12.5px;
+}
+
+.scenario-mono,
+.scenario-num-cell {
+  font-family: Consolas, "SFMono-Regular", monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 12.5px;
+}
+
+.scenario-category-pill,
+.scenario-domain-pill,
+.scenario-count-pill,
+.scenario-type-pill,
+.scenario-dir-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.scenario-category-pill.is-business {
+  color: #7dd3fc;
+  background: rgba(14, 116, 144, 0.22);
+  border-color: rgba(56, 189, 248, 0.34);
+}
+
+.scenario-category-pill.is-supporting {
+  color: #fbbf24;
+  background: rgba(217, 119, 6, 0.16);
+  border-color: rgba(251, 191, 36, 0.32);
+}
+
+.scenario-domain-pill,
+.scenario-type-pill {
+  color: var(--console-text);
+  background: rgba(100, 116, 139, 0.16);
+  border-color: rgba(148, 163, 184, 0.28);
+}
+
+.scenario-count-pill {
+  min-width: 1.9rem;
+  font-family: Consolas, "SFMono-Regular", monospace;
+  color: var(--console-text-muted);
+  background: rgba(100, 116, 139, 0.14);
+  border-color: rgba(148, 163, 184, 0.24);
+}
+
+.scenario-count-pill.is-active {
+  color: #4ade80;
+  background: rgba(22, 163, 74, 0.16);
+  border-color: rgba(74, 222, 128, 0.32);
+}
+
+.scenario-dir-pill.is-forward {
+  color: #7dd3fc;
+  background: rgba(14, 116, 144, 0.2);
+  border-color: rgba(56, 189, 248, 0.32);
+}
+
+.scenario-dir-pill.is-reverse {
+  color: #c4b5fd;
+  background: rgba(109, 40, 217, 0.2);
+  border-color: rgba(167, 139, 250, 0.34);
+}
+
+.scenario-row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+}
+
+.scenario-row-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.jammer-master-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.2rem 0.7rem;
+  border: 1px solid color-mix(in srgb, var(--console-border) 90%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--console-surface-muted, rgba(13, 27, 42, 0.55)) 78%, transparent);
+}
+
+.jammer-master-switch.is-enabled {
+  border-color: color-mix(in srgb, var(--console-cyan) 48%, var(--console-border));
+}
+
+.jammer-node-required {
+  color: #fbbf24;
+  font-size: 12px;
 }
 
 .scenario-page :deep(.el-table .el-input-number) {
   width: 100%;
 }
-
 
 .sensor-direction-editor {
   display: grid;
@@ -2584,20 +2817,22 @@ onMounted(() => {
   gap: 0.5rem;
 }
 
-.multipath-field :deep(.el-form-item__content) {
-  min-height: 32px;
-  align-items: center;
+.multipath-controls {
+  display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 0.5rem;
+  min-height: 32px;
 }
 
 .sea-area-button {
-  margin-left: 0.25rem;
+  margin-left: 0;
 }
 
 .sea-area-summary {
+  margin-top: 2px;
   color: var(--console-text-muted);
-  font-size: 0.75rem;
+  font-size: 11.5px;
 }
 
 .field-hint--hidden { visibility: hidden; }
@@ -2605,43 +2840,118 @@ onMounted(() => {
 :deep(.el-form-item.is-error:has(.field-hint--hidden) .el-form-item__error) { transform: translateY(-1.5em); }
 .field-hint {
   width: 100%;
+  margin-top: 3px;
   color: var(--console-text-muted);
-  font-size: 0.75rem;
-  line-height: 1.5;
+  font-size: 11.5px;
+  line-height: 1.4;
 }
 
 .environment-section {
-  margin-top: 1rem;
+  margin-top: 0;
 }
 
-.environment-section__title {
-  margin: 0 0 0.75rem;
-  font-size: 0.875rem;
+.env-summary-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.env-status-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--console-border) 85%, transparent);
+  background: rgba(100, 116, 139, 0.14);
+  color: var(--console-text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.env-status-pill.is-active {
+  border-color: rgba(56, 189, 248, 0.36);
+  background: rgba(14, 116, 144, 0.22);
+  color: #7dd3fc;
+}
+
+.env-cards {
+  display: grid;
+  gap: 0.8rem;
+}
+
+.env-card-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 0.8rem;
+}
+
+.env-card {
+  display: grid;
+  align-content: start;
+  gap: 0.65rem;
+  min-width: 0;
+  padding: 0.8rem 0.95rem 0.9rem;
+  border: 1px solid color-mix(in srgb, var(--console-border) 82%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--console-surface-muted, rgba(13, 27, 42, 0.55)) 68%, transparent);
+}
+
+.env-card__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--console-border) 65%, transparent);
 }
 
 .environment-group__title {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 0.75rem;
-  margin: 0.75rem 0 0.5rem;
+  gap: 0.45rem;
+  margin: 0;
   color: var(--console-cyan);
-  font-size: 0.75rem;
-  letter-spacing: 0.06em;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
 }
 
-.environment-group__title::after {
-  flex: 1;
-  border-top: 1px solid var(--console-border);
+.environment-group__title::before {
+  width: 3px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--console-cyan);
   content: '';
+}
+
+.env-card__badge {
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(100, 116, 139, 0.14);
+  color: var(--console-text-muted);
+  font-size: 11.5px;
+}
+
+.env-card__badge.is-on {
+  border-color: rgba(74, 222, 128, 0.32);
+  background: rgba(22, 163, 74, 0.16);
+  color: #4ade80;
+}
+
+.env-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.env-grid--3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.env-grid--2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .environment-section :deep(.el-select) {
   width: 100%;
-}
-
-/* 文档字段名较长，加宽标签列，避免不换行标签溢出。 */
-.environment-section .form-grid--scenario :deep(.el-form-item) {
-  grid-template-columns: 10.5rem minmax(0, 1fr);
 }
 
 .jammer-table__value {
@@ -2687,6 +2997,16 @@ onMounted(() => {
   line-height: 1.5;
 }
 
+@media (max-width: 1180px) {
+  .env-card-pair {
+    grid-template-columns: 1fr;
+  }
+
+  .env-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 960px) {
   .scenario-header {
     align-items: flex-start;
@@ -2698,7 +3018,8 @@ onMounted(() => {
   }
 
   .form-grid--basic,
-  .form-grid--scenario {
+  .form-grid--scenario,
+  .env-grid--3 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
@@ -2706,6 +3027,9 @@ onMounted(() => {
 @media (max-width: 600px) {
   .form-grid--basic,
   .form-grid--scenario,
+  .env-grid,
+  .env-grid--3,
+  .env-grid--2,
   .validation-issue {
     grid-template-columns: 1fr;
   }

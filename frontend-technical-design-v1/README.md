@@ -4,6 +4,28 @@
 
 当前前端需求基线为 **V1.1.49**，SHA-256：`DD14B52B2F097300F2551657D8E1C047318E6F5A9EBAA779C6A918BA323F6972`。合同冻结以“2026-11-07 引擎链路整帧”及后续兼容补充为准。历史记录保留原哈希。
 
+## 旧场景卫星读取兼容与装备写入（2026-12-02）
+
+读取旧场景时，Platform 允许保留已存的神通卫星或省略卫星子类型。写入合同要求通信卫星显式填写天通卫星。旧神通启用开关由 SQLite 读取清理，场景链路设置合同只保留天通开关。
+
+装备写入速率按现有服务端规则校验。卫星仅开放当前天通档位，数传包含当前 1 Mbit/s 档位。历史装备记录继续按读取合同展示。
+
+| 文件 | 工作区 SHA-256 |
+|---|---|
+| `contracts/mock-api.openapi.yaml` | `C4CC5105F0ED276BACDF639BC93BD1D66C30DDA40A9CAA94F9AAB67B9D0A6FE5` |
+| `../scripts/contracts/openapi-schema.snapshot.ts` | `BE2667296799194FA1960053ED0D9C04F048D1C13D3D17640E198171FF10BEB3` |
+
+## 场景大气开关（2026-12-01）
+
+`Environment.atmosphereEnabled` 为可选布尔字段，旧场景缺省为开启。开关写入 `natural_environment.atmosphere.enabled`，关闭时保留模型与简化衰减率。
+
+| 文件 | 工作区 SHA-256 |
+|---|---|
+| `contracts/domain-models.ts` | `BB06BAAA79B86D318D837A951BBE2F979E918B092201CFF6F534934455EE1EF3` |
+| `../src/contracts/domain-models.ts` | `C13361B4D4EAFB0B0FB3F6D319A55B478BED6B756069F2C5F3274FBB2B4C0163` |
+| `contracts/mock-api.openapi.yaml` | `41D2C6F7141307E2041F48AC1506338C45FD7B76F6E83D332F1D6D6F7E2C32CE` |
+| `../scripts/contracts/openapi-schema.snapshot.ts` | `DE3134BDD6AA4DAE7903D5967481169E21EEC055491915883F63778D221B2CD9` |
+
 ## 场景 JSON 导入版本扩展
 
 `POST /api/v1/scenarios/import` 接受纯配置或带 `wrj.scenario.snapshot` 外壳的快照。外层 `version` 接受非负 JSON 整数，包括 0。内层 `schemaVersion` 接受 `X.Y` 格式字符串，点号两侧各有至少一位 ASCII 数字。两处版本值分别校验，可以不同。导入沿用现有写入字段规则，校验通过后映射为内部 `ScenarioConfig 1.0` 保存。导出仍使用快照外壳版本 1 和配置版本 1.0。

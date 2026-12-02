@@ -56,14 +56,22 @@ describe('本地运行包兼容（P4）', () => {
     const shared = buildMissionPackage(withAllTemplateCommPorts()).files
     const { files } = buildMissionPackage(withAllTemplateCommPorts(), undefined, { linkCalc: 'PRESERVE' })
     const media = addedMedia(files)
-    // 无人机 6 + 指挥车 4 + 后方车 3 + 天通 1 + 神通 1。
-    expect(media).toHaveLength(16)
+    expect(media).toHaveLength(15)
     expect(new Set(media).size).toBe(media.length)
     expect(media).toContain('UAV_MESH_MEDIUM__MISSION_UAV_PLATFORM__c_band_uplink')
-    expect(media).toContain('UAV_MESH_MEDIUM__SHEN_TONG_SAT__sat_link')
+    expect(media).toContain('UAV_MESH_MEDIUM__TIAN_TONG_SAT__sat_link')
+    expect(media).not.toContain('UAV_MESH_MEDIUM__SHEN_TONG_SAT__sat_link')
     media.forEach(name => expect(files['comm_PerDefinition.txt']).toContain(`medium ${name} WSF_COMM_MEDIUM_UNGUIDED`))
-    // 端口内速率改写不变，只换介质类型名。
-    RADIO_FILES.forEach(name => expect(files[name]!.replace(/UAV_MESH_MEDIUM__\S+/gu, 'UAV_MESH_MEDIUM')).toBe(shared[name]))
+    // 本地 traffic_distance 兼容行由模板对照用例单独验证，其余内容只允许介质名不同。
+    const withoutTrafficDistance = (text: string) => text.replace(/^[ 	]*traffic_distance .*\n/gmu, '')
+    for (const name of RADIO_FILES) {
+      const normalized = files[name]!.replace(/UAV_MESH_MEDIUM__\S+/gu, 'UAV_MESH_MEDIUM')
+      if (name === 'comm_platform_REAR.txt') {
+        expect(withoutTrafficDistance(normalized)).toBe(withoutTrafficDistance(shared[name]!))
+      } else {
+        expect(normalized).toBe(shared[name])
+      }
+    }
     expect(files['comm_platform_REAR.txt']).toContain('add processor link_calc WSF_LINK_CALC_PROCESSOR')
     expect(files['comm_platform_REAR.txt']).not.toContain('local_link_stub')
     expect(JSON.parse(files['mapping.json']!).localRuntime).toMatchObject({ linkCalc: 'PRESERVED', splitMedia: media })
@@ -140,21 +148,20 @@ describe('本地运行包兼容（P4）', () => {
 
 it('卫星同时写新旧 AuxData 键，目的地顺序一致，中继保留真实业务类型', async () => {
   const { localAuxRoutes, localLinkStub } = await import('../../server/scripts/' + 'mission-generator.js')
-  for (const satellite of ['tiantong_sat', 'shentong_sat']) {
-    const hops = (dst: string) => [{ platform: 'rear_comm_vehicle', inPort: '', outPort: 'sat_link_a' },
-      { platform: satellite, inPort: 'sat_link', outPort: 'sat_link' },
-      { platform: 'mission_uav_01', inPort: 'sat_link', outPort: 'microwave_link' },
-      { platform: dst, inPort: 'microwave_link', outPort: '' }]
-    const routes = { forward: { link1: hops('mission_uav_02'), link2: hops('mission_uav_03') }, reverse: {},
-      traffic: ['mission_uav_02', 'mission_uav_03'].map(dst => ({ [dst]: { forward: [{ traffice_type: 'kForwardTarget', data_volume_bits: 512, trans_freq: 1 }], return: [] } })) }
-    const aux = localAuxRoutes(routes)
-    expect([...aux.get('mission_uav_01')!.keys()]).toEqual(['kForwardTarget_mission_uav_02', 'kForwardTarget_mission_uav_03'])
-    const old = aux.get(satellite)!.get('kForwardTarget')!
-    expect(old.next).toEqual(['mission_uav_01', 'mission_uav_01'])
-    expect(old.dst).toEqual(['mission_uav_02', 'mission_uav_03'])
-    for (const dst of old.dst) expect(aux.get(satellite)!.get(`kForwardTarget_${dst}`)!.dst).toEqual([dst])
-    const stub = localLinkStub('rear_comm_vehicle', routes, [])
-    expect(stub).toContain('target.SetAuxData("kForwardTarget_dst_platform_name", "mission_uav_02|mission_uav_03");')
-    expect(stub).toContain('target.SetAuxData("kForwardTarget_mission_uav_02_dst_platform_name", "mission_uav_02");')
-  }
+  const satellite = 'tiantong_sat'
+  const hops = (dst: string) => [{ platform: 'rear_comm_vehicle', inPort: '', outPort: 'sat_link_a' },
+    { platform: satellite, inPort: 'sat_link', outPort: 'sat_link' },
+    { platform: 'mission_uav_01', inPort: 'sat_link', outPort: 'microwave_link' },
+    { platform: dst, inPort: 'microwave_link', outPort: '' }]
+  const routes = { forward: { link1: hops('mission_uav_02'), link2: hops('mission_uav_03') }, reverse: {},
+    traffic: ['mission_uav_02', 'mission_uav_03'].map(dst => ({ [dst]: { forward: [{ traffice_type: 'kForwardTarget', data_volume_bits: 512, trans_freq: 1 }], return: [] } })) }
+  const aux = localAuxRoutes(routes)
+  expect([...aux.get('mission_uav_01')!.keys()]).toEqual(['kForwardTarget_mission_uav_02', 'kForwardTarget_mission_uav_03'])
+  const old = aux.get(satellite)!.get('kForwardTarget')!
+  expect(old.next).toEqual(['mission_uav_01', 'mission_uav_01'])
+  expect(old.dst).toEqual(['mission_uav_02', 'mission_uav_03'])
+  for (const dst of old.dst) expect(aux.get(satellite)!.get(`kForwardTarget_${dst}`)!.dst).toEqual([dst])
+  const stub = localLinkStub('rear_comm_vehicle', routes, [])
+  expect(stub).toContain('target.SetAuxData("kForwardTarget_dst_platform_name", "mission_uav_02|mission_uav_03");')
+  expect(stub).toContain('target.SetAuxData("kForwardTarget_mission_uav_02_dst_platform_name", "mission_uav_02");')
 })

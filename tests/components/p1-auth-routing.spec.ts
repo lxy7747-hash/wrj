@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory } from 'vue-router'
 import fixtureSource from '../../frontend-technical-design-v1/contracts/deterministic-fixtures.json'
 import App from '../../src/App.vue'
+import { APP_CONFIG } from '../../src/config/app.config'
 import AdminPage from '../../src/pages/admin/admin.vue'
 import AdminDataExchangePage from '../../src/pages/admin-data-exchange/admin-data-exchange.vue'
 import BlueprintPage from '../../src/pages/blueprint/blueprint.vue'
@@ -631,9 +632,12 @@ describe('P1 authentication and routing', () => {
     const permissionMap = wrapper.get('[data-testid="role-permission-map"]')
     expect(permissionMap.findAll('tbody tr').map(row => row.get('td').text())).toEqual(['操作员', '管理员'])
     const permissions = permissionMap.text()
-    expect(permissions).toContain('业务查看、场景编辑、仿真控制、普通报告导出、模板维护')
+    expect(permissions).toContain('业务查看、场景编辑、仿真控制')
+    expect(permissions).toContain('模板维护')
     expect(permissions).toContain('包含操作员全部权限')
-    expect(permissions).toContain('账号与角色维护、备份恢复、审计查询、完整配置导出、三级报告权限')
+    expect(permissions).toContain('账号与角色维护、备份恢复、审计查询、完整配置导出')
+    expect(permissions.includes('普通报告导出')).toBe(APP_CONFIG.showReports)
+    expect(permissions.includes('三级报告权限')).toBe(APP_CONFIG.showReports)
     expect(permissions).not.toContain('BUSINESS_READ')
     await wrapper.get('[data-testid="open-create-user"]').trigger('click')
     await flushPromises()

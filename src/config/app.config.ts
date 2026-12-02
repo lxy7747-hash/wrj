@@ -1,8 +1,8 @@
-import type { OutputConfig } from '../contracts/domain-models'
+import type { OutputConfig, Permission } from '../contracts/domain-models'
 
 export const APP_CONFIG = {
-  /** 仅控制主导航入口显隐；保留报表路由、功能及原有权限。 */
-  showReports: true,
+  /** 控制报表入口与相关权限的界面显隐，保留已有授权和结果。 */
+  showReports: false,
   /** 态势页“进程日志”入口显隐：普通用户一般不需要看，默认关闭，仅开发排查时打开。 */
   showMissionConsoleLog: false,
   /** 系统管理可选入口；只控制显隐，不改变路由和角色权限。 */
@@ -29,6 +29,12 @@ export const APP_CONFIG = {
     eventsEnabled: true,
     linkSwitchEnabled: true,
   } satisfies OutputConfig,
+}
+
+export function visibleRolePermissions(permissions: Permission[]): Permission[] {
+  return permissions.filter(key =>
+    (key !== 'ORDINARY_REPORT_EXPORT' || APP_CONFIG.showReports)
+    && (key !== 'MASTER_DATA_MAINTAIN' || APP_CONFIG.systemManagement.showMasterData))
 }
 
 /** 场景时间步长增大时，隐藏的输出间隔也须满足写入合同。 */

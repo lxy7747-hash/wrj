@@ -1,7 +1,7 @@
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
-import { flushPromises, mount, type DOMWrapper, type VueWrapper } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import ElementPlus, { ElInputNumber, ElRadioGroup, ElSelect, ElTooltip } from 'element-plus'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EngineFrameSnapshot, EngineLinkSegment, EngineRouteSwitch, Link, LinkType } from '../../src/contracts/domain-models'
 import EngineFramePanel from '../../src/components/situation/EngineFramePanel.vue'
 import LinkQualityDialog from '../../src/components/situation/LinkQualityDialog.vue'
@@ -263,6 +263,9 @@ describe('EngineFramePanel', () => {
     wrapper = mount(EngineFramePanel, { props: { section: 'jammers' }, global: { plugins: [pinia, ElementPlus] } })
     expect(wrapper.findAll('[data-testid="jammer-detect-status"]').map(tag => tag.text())).toEqual(['未侦测到目标', '未侦测到目标'])
     expect(wrapper.findAll('[data-testid="jammer-no-detection"]').map(el => el.text())).toEqual(['未侦测到目标', '未侦测到目标'])
+    runtime.engineFrame = { ...runtime.engineFrame!, jammers: [] }
+    await flushPromises()
+    expect(wrapper.get('.jammer-card__empty').text()).toBe('未侦测到目标')
   })
   it('干扰侦测卡片按 W 展示干扰功率，并记录该干扰机启停事件', async () => {
     const runtime = useRuntimeQualityStore()
@@ -304,7 +307,8 @@ describe('EngineFramePanel', () => {
     const withLosses = {
       ...first,
       quality: { ...first.quality, gxbDb: 1 },
-      losses: { ...losses, freeSpaceDb: 0, rainDb: 1, totalDb: 2 },
+      losses: { ...losses, freeSpaceDb: 192.34513889175258, rainDb: 0.021453093245633357, cloudDb: 0.021686256000083805,
+        atmosphericDb: -0.0000123, jammingDb: 0, totalDb: 0.23315663877606363 },
       inputTrace: { ...inputTrace, eirpDbw: 1, jammers: [
         { jammerName: '占位输入来源', platformId: null, distanceM: null, eirpDbw: null, lossDb: null },
       ] },
@@ -324,8 +328,9 @@ describe('EngineFramePanel', () => {
     await details.get('summary').trigger('click')
     expect(details.attributes('open')).toBeDefined()
     expect(lossRows()).toMatchObject({
-      '自由空间损耗（dB）': '0', '海面多径损耗（dB）': '暂无数据', '雨衰损耗（dB）': '1',
-      '云雨合并损耗（dB）': '暂无数据', '总复合损耗（dB）': '2',
+      '自由空间损耗（dB）': '192.345', '海面多径损耗（dB）': '暂无数据', '雨衰损耗（dB）': '0.021',
+      '云衰损耗（dB）': '0.022', '大气损耗（dB）': '-1.23e-5', '干扰损耗（dB）': '0',
+      '云雨合并损耗（dB）': '暂无数据', '总复合损耗（dB）': '0.233',
     })
     expect(card.text()).not.toContain('old-out')
     expect(card.text()).not.toContain('old-in')
@@ -375,15 +380,16 @@ describe('EngineFramePanel', () => {
     const link = { ...original, error: '示例错误明细', losses: { ...original.losses, jammingDb: 0 } }
     wrapper = mount(LinkQualityDialog, { props: { modelValue: true, link: null, engineFrame: frame, engineSegments: [link] },
       global: { plugins: [pinia, ElementPlus], stubs: { ElDialog: { template: '<div><slot name="header" /><slot /></div>' } } } })
-    expect(wrapper.text()).toContain('8.200 GHz'); expect(wrapper.text()).toContain('雨衰损耗'); expect(wrapper.text()).toContain('2.06 dB')
+    expect(wrapper.get('[aria-label="通信参数"]').text()).toContain('载波频率（GHz）8.2')
+    expect(wrapper.text()).toContain('雨衰损耗'); expect(wrapper.text()).toContain('2.06 dB')
     expect(wrapper.text()).toContain('总复合损耗（引擎原值）'); expect(wrapper.text()).toContain('5.92 dB')
     expect(wrapper.text()).toContain('时延（原值，单位待确认）'); expect(wrapper.text()).toContain('0.823583')
     expect(wrapper.text()).toContain('干扰损耗0.00 dB')
     expect(wrapper.text()).not.toContain('接收功率')
     expect(wrapper.text()).toContain('异常（状态未知）')
     expect(wrapper.get('details').text()).toContain('干扰损耗（dB）0')
-    expect(wrapper.findAll('dt').filter(item => item.text() === '传输距离')).toHaveLength(1)
-    expect(wrapper.get('details').findAll('h4').map(item => item.text())).toEqual(['损耗明细', '通信参数'])
+    expect(wrapper.get('details summary').text()).toBe('分项损耗')
+    expect(wrapper.findAll('.link-frame-parameters h4').map(item => item.text())).toEqual(['通信参数', '本段受扰情况'])
     expect(wrapper.text()).not.toContain('干扰来源（计算输入）')
     expect(wrapper.text()).not.toContain('错误信息')
     expect(wrapper.text()).not.toContain('示例错误明细')
@@ -419,6 +425,107 @@ describe('EngineFramePanel', () => {
     ] })
     expect(endpoint()).toBe('场景节点甲（C 波段上行） → 场景节点乙（C 波段上行）')
   })
+  it('链路保留七项通信参数和各源的距离，点击来源才显示同帧同频段的七项设备参数', async () => {
+    const raw = {
+      frame_id: 1,
+      link_calc: { links: [
+        { link_id: 'A', distance_km: 1.25, quality: { input_trace: {
+          frequency_ghz: 3.5, bandwidth_mhz: 8, eirp_dBW: -2, peak_gain_dB: 0, noise_figure_dB: 1.75, link_rps: 12.25,
+          jammers: [{ jammer_name: 'J2', dist_km: 0, eirp_dbw: 99 }, { jammer_name: 'J1', frequency_ghz: 2, dist_km: 3 }],
+        } } },
+        { link_id: 'B', quality: { input_trace: { jammers: [{ jammer_name: '未关联', eirp_dbw: 99 }] } } },
+      ] },
+      jammer_params: [
+        { jammer_name: 'J1', rf_jammer: { active_params: { power_w: 4, antenna_gain_dbi: 0, freq_band: [
+          { frequency_ghz: 1, bandwidth_mhz: 11, mode: 'spot', spot_bandwidth_mhz: 9 },
+          { frequency_ghz: 2, bandwidth_mhz: 12, mode: 'sweep', sweep_duty_cycle: 0.25 },
+        ] } } },
+        { jammer_name: 'J2', rf_jammer: { mode: 'spot', active_params: {
+          power_w: 0, antenna_gain_dbi: 1, freq_band_hz: 3e9, bandwidth_mhz: 4, spot_bandwidth_mhz: 2, sweep_duty_cycle: 0, jammer_range_nm: 70,
+        } } },
+      ],
+    }
+    const frame = { ...adaptEngineFrameSnapshot(raw).data!, runId: 'RUN-1' }
+    wrapper = mount(LinkQualityDialog, { props: { modelValue: true, link: null, engineFrame: frame, engineSegments: frame.links },
+      global: { stubs: { ElDialog: { template: '<div><slot name="header" /><slot /></div>' } } } })
+    const cards = () => wrapper!.findAll('.engine-segment')
+    const fields = (list: Pick<DOMWrapper<Element>, 'findAll'>) => Object.fromEntries(list.findAll('dt').map(dt => [dt.text(), dt.element.nextElementSibling!.textContent]))
+    const comm = () => cards()[0]!.get('[aria-label="通信参数"] dl')
+    const interference = () => cards()[0]!.get('[aria-label="本段受扰情况"]')
+    const sourceRows = () => interference().findAll(':scope > dl')
+    const deviceFields = (row: Pick<DOMWrapper<Element>, 'get'>) => fields(row.get('[aria-label="干扰参数"] dl'))
+    expect(fields(comm())).toEqual({
+      '载波频率（GHz）': '3.5', '载波带宽（MHz）': '8', '等效全向辐射功率（dBW）': '-2', '天线峰值增益（dB）': '0',
+      '接收机噪声系数（dB）': '1.75', '链路速率（Mbit/s）': '12.25', '链路段传输距离（km）': '1.25',
+    })
+    expect(sourceRows().map(fields)).toEqual([
+      { '干扰源': 'J2', '干扰距离（km）': '0' }, { '干扰源': 'J1', '干扰距离（km）': '3' },
+    ])
+    expect(wrapper.find('[aria-label="干扰参数"]').exists()).toBe(false)
+    await sourceRows()[0]!.get('button').trigger('click')
+    expect(deviceFields(sourceRows()[0]!)).toEqual({
+      '干扰功率（W）': '0', '干扰天线增益（dBi）': '1', '干扰频率（GHz）': '3',
+      '干扰带宽（MHz）': '4', '干扰模式': '瞄准干扰', '瞄准带宽（MHz）': '2', '扫频占空比（0～1）': '0',
+    })
+    await sourceRows()[1]!.get('button').trigger('click')
+    expect(deviceFields(sourceRows()[1]!)).toEqual({
+      '干扰功率（W）': '4', '干扰天线增益（dBi）': '0', '干扰频率（GHz）': '2', '干扰带宽（MHz）': '12',
+      '干扰模式': '扫频干扰', '瞄准带宽（MHz）': '暂无数据', '扫频占空比（0～1）': '0.25',
+    })
+    const unmatched = cards()[1]!.get('[aria-label="本段受扰情况"] dl')
+    expect(fields(unmatched)['干扰距离（km）']).toBe('暂无数据')
+    await unmatched.get('button').trigger('click')
+    expect(Object.values(deviceFields(unmatched))).toEqual(Array(7).fill('暂无数据'))
+
+    const byBand = { ...adaptEngineFrameSnapshot({ ...raw, frame_id: 1.5, link_calc: { links: [{
+      link_id: 'A', quality: { input_trace: { jammers: [{ jammer_name: 'J1' }] } },
+    }] } }).data!, runId: 'RUN-1' }
+    await wrapper.setProps({ engineFrame: byBand, engineSegments: byBand.links })
+    expect(sourceRows()).toHaveLength(1)
+    await sourceRows()[0]!.get('button').trigger('click')
+    const bands = interference().findAll('[aria-label="干扰参数"]')
+    expect(bands.map(band => band.get('h4').text())).toEqual(['设备回传频段 1', '设备回传频段 2'])
+    expect(bands.map(band => fields(band)['干扰带宽（MHz）'])).toEqual(['11', '12'])
+
+    const next = { ...adaptEngineFrameSnapshot({ ...raw, frame_id: 2, link_calc: { links: [{ link_id: 'A' }] } }).data!, runId: 'RUN-1' }
+    await wrapper.setProps({ engineFrame: next, engineSegments: next.links })
+    expect(Object.values(fields(comm()))).toEqual(Array(7).fill('暂无数据'))
+    expect(interference().text()).toContain('本帧未提供干扰来源')
+    expect(interference().find('button').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="干扰参数"]').exists()).toBe(false)
+  })
+
+  it.each(['态势', '回放'])('%s设备卡的详情跟随当前帧更新，缺失参数不沿用上一帧', async (view) => {
+    const base = useRuntimeQualityStore().engineFrame!
+    const frameWithPower = (powerW: number | null) => ({
+      ...base, jammers: [{
+        name: '设备甲', platformId: null, detectStatus: null, deviceStatus: null, powerW, frequencyHz: null,
+        rangeM: 1500, detections: [], actions: [],
+      }],
+    })
+    const evidence = (powerW: number | null) => ({
+      engineFrame: frameWithPower(powerW), engineEvents: [], engineSwitches: [], engineAlarms: [],
+    })
+    const runtime = useRuntimeQualityStore()
+    runtime.engineFrame = frameWithPower(view === '回放' ? 99 : 0)
+    wrapper = mount(EngineFramePanel, {
+      props: { section: 'jammers', evidence: view === '回放' ? evidence(0) : undefined },
+      global: { plugins: [pinia, ElementPlus] },
+    })
+    await wrapper.get('button[aria-label="查看设备甲的干扰设备详情"]').trigger('click')
+    const body = new DOMWrapper(document.body)
+    const dialog = () => body.get('[role="dialog"][aria-label="干扰设备详情 · 设备甲"]')
+    await vi.waitFor(() => expect(dialog().isVisible()).toBe(true))
+    const parameters = () => dialog().get('[aria-label="干扰参数"]')
+    expect(parameters().findAll('dt')).toHaveLength(7)
+    expect(parameters().text()).toContain('干扰功率（W）0')
+    expect(parameters().text()).not.toContain('干扰距离')
+    if (view === '回放') await wrapper.setProps({ evidence: evidence(null) })
+    else runtime.engineFrame = frameWithPower(null)
+    await flushPromises()
+    expect(parameters().findAll('dd').map(dd => dd.text())).toEqual(Array(7).fill('暂无数据'))
+  })
+
   it('同帧核对展示回传输入，并提示节点记录缺失或时刻不一致', async () => {
     const base = useRuntimeQualityStore().engineFrame!
     const link = { ...base.links[0]!, inputTrace: { ...inputTrace, frequencyGHz: 2.75 } }
@@ -480,10 +587,10 @@ describe('EngineFramePanel', () => {
     )
     expect(mainRows(cards[0]!)).toMatchObject({
       '干信比(GXB)': '0.00 dB',
-      '发射辐射功率': '30.00 dBW',
       '抗干扰余量': '26.30 dB',
       '时延': '1.369 ms',
     })
+    expect(cards[0]!.get('[aria-label="通信参数"]').text()).toContain('等效全向辐射功率（dBW）30')
     expect(mainRows(cards[0]!)).toHaveProperty('干扰损耗')
     expect(cards[0]!.text()).not.toContain('接收功率')
     expect(cards[0]!.text()).not.toContain('信噪比 SNR')
@@ -499,10 +606,7 @@ describe('EngineFramePanel', () => {
     const detailRows = Object.fromEntries(
       cards[0]!.findAll('details dl > div').map(row => [row.get('dt').text(), row.get('dd').text()]),
     )
-    expect(detailRows).toMatchObject({
-      '抗干扰余量（dB）': '26.3',
-      '时延（ms）': '1.369',
-    })
+    expect(detailRows).toHaveProperty('总复合损耗（dB）')
     expect(detailRows).not.toHaveProperty('云雨合并损耗（dB）')
     expect(detailRows).not.toHaveProperty('时延（原值，单位待确认）')
   })
@@ -695,5 +799,119 @@ describe('EngineFramePanel', () => {
     } finally {
       setJammerPowerUnit('W')
     }
+  })
+
+  it('beyond line-of-sight 错误转成中文“超视距”，并将状态标签显示为“中断（超视距）”', () => {
+    const runtime = useRuntimeQualityStore()
+    const base = runtime.engineFrame!.links[0]!
+    const blosSegment: EngineLinkSegment = {
+      ...base,
+      linkId: 'SEG-BLOS',
+      status: 'DOWN',
+      error: 'beyond line-of-sight',
+      distanceM: 60287.102,
+      losses: { ...base.losses, freeSpaceDb: 141.07, jammingDb: 0 },
+      quality: { ...base.quality, gxbDb: -999, ber: 1, marginDb: 0 },
+    }
+    runtime.engineFrame = { ...runtime.engineFrame!, links: [blosSegment] }
+    wrapper = mount(EngineFramePanel, { props: { section: 'quality' }, global: { plugins: [pinia, ElementPlus] } })
+    const card = wrapper.get('[data-link-id="SEG-BLOS"]')
+    const tag = card.get('.el-tag')
+    expect(tag.text()).toBe('中断（超视距）')
+    expect(tag.classes()).toContain('el-tag--danger')
+    expect(card.get('.quality-card-error').text()).toBe('超视距')
+    expect(card.get('[data-testid="quality-card-evidence"]').text()).toContain('中断依据（非干扰主导）')
+    expect(card.get('[data-testid="quality-card-evidence"]').text()).toContain('引擎提示：超视距')
+    expect(card.text()).not.toContain('beyond line-of-sight')
+    expect(card.text()).not.toContain('异常（状态未知）')
+
+    const dialog = mount(LinkQualityDialog, {
+      props: { modelValue: true, link: null, engineFrame: runtime.engineFrame, engineSegments: [blosSegment] },
+      global: { plugins: [pinia, ElementPlus], stubs: { ElDialog: { template: '<div><slot name="header" /><slot /></div>' } } },
+    })
+    expect(dialog.text()).toContain('中断（超视距）')
+    expect(dialog.text()).not.toContain('异常（状态未知）')
+    dialog.unmount()
+  })
+
+  it('历史事件将十六进制 pathId 解析为中文节点路径展示，并避免切换事件显示空的任务机与干扰站', () => {
+    const runtime = useRuntimeQualityStore()
+    const pathHash = '78819d3f6a479f08bb7bbc1a0745c9a6'
+    const oldHash = 'f0ac80c692f990d50acb1a0dd71f8012'
+    const unknownHash = 'cf5c3a69b1857bd3cfde89a90d84e9cf'
+    const evidence = {
+      engineFrame: runtime.engineFrame,
+      engineSwitches: [{
+        frameId: 1152,
+        simulationTime: 1152,
+        route: {
+          pathId: pathHash,
+          oldPathId: oldHash,
+          direction: 'FORWARD' as const,
+          sourceName: 'rear_comm_vehicle',
+          targetName: 'mission_uav_02',
+          sourcePlatformId: 'rear_comm_vehicle',
+          targetPlatformId: 'mission_uav_02',
+          transTypes: [],
+          nodes: [
+            { platformName: 'rear_comm_vehicle', platformId: 'rear_comm_vehicle', inPort: null, outPort: 'sat_link_a' },
+            { platformName: 'tiantong_sat', platformId: 'tiantong_sat', inPort: 'sat_link', outPort: 'sat_link' },
+            { platformName: 'mission_uav_02', platformId: 'mission_uav_02', inPort: 'sat_link', outPort: null },
+          ],
+          oldNodes: [
+            { platformName: 'rear_comm_vehicle', platformId: 'rear_comm_vehicle', inPort: null, outPort: 'fiber_link' },
+            { platformName: 'command_vehicle', platformId: 'command_vehicle', inPort: 'fiber_link', outPort: 'c_band_uplink' },
+            { platformName: 'mission_uav_02', platformId: 'mission_uav_02', inPort: 'c_band_uplink', outPort: null },
+          ],
+          reasons: [{ linkId: 'L-1', reasons: ['bey_switch'] }],
+        },
+      }],
+      engineAlarms: [],
+      engineEvents: [
+        {
+          frameId: 1152,
+          simulationTime: 1152,
+          event: { type: 'bey_switch', pathId: pathHash, uavNames: [], jammerNames: [], uavIds: [], jammerIds: [] },
+        },
+        {
+          frameId: 1153,
+          simulationTime: 1153,
+          event: { type: 'bey_switch', pathId: unknownHash, uavNames: [], jammerNames: [], uavIds: [], jammerIds: [] },
+        },
+        {
+          frameId: 1160,
+          simulationTime: 1160,
+          event: { type: 'into_detect', pathId: null, uavNames: ['mission_uav_02'], jammerNames: ['jammer_station_01'], uavIds: ['mission_uav_02'], jammerIds: ['jammer_station_01'] },
+        },
+      ],
+    }
+    wrapper = mount(EngineFramePanel, {
+      props: {
+        section: 'events',
+        evidence,
+        nodeNames: {
+          rear_comm_vehicle: '后方指挥节点',
+          command_vehicle: '地面指挥节点',
+          tiantong_sat: '天通卫星',
+          mission_uav_02: '作业无人机-02',
+          jammer_station_01: '地面干扰站',
+        },
+      },
+      global: { plugins: [pinia, ElementPlus] },
+    })
+    const items = wrapper.findAll('.engine-event-item')
+    expect(items).toHaveLength(3)
+    expect(items[0]!.text()).toContain('超视距切换')
+    expect(items[0]!.text()).toContain('路径：前向 · 后方指挥节点 → 天通卫星 → 作业无人机-02')
+    expect(items[0]!.text()).toContain('原路径：后方指挥节点 → 地面指挥节点 → 作业无人机-02')
+    expect(items[0]!.text()).not.toContain(pathHash)
+    expect(items[0]!.text()).not.toContain('暂无数据')
+
+    expect(items[1]!.text()).toContain('路径：未知路径（编号 cf5c3a69…）')
+    expect(items[1]!.text()).not.toContain(unknownHash)
+
+    expect(items[2]!.text()).toContain('进入探测圈')
+    expect(items[2]!.text()).toContain('任务机：作业无人机-02 · 干扰站：地面干扰站')
+    expect(items[2]!.text()).not.toContain('路径：')
   })
 })

@@ -5,7 +5,8 @@ import { join, resolve, relative, isAbsolute } from 'node:path'
 import type { Report, ScenarioDraft, SimulationRun } from '../../src/contracts/domain-models.js'
 import { fileReceptionMapping } from '../../src/features/situation/file-reception.js'
 import { snapshotReplayMap } from '../../src/features/replays/replay-map-config.js'
-import { isMissionResultId, isMissionResultRecord, isMissionResultSnapshot, normalizeMissionResultSnapshot, snapshotMissionResultParameters, type MissionResultParameters, type MissionResultRecord, type MissionResultSnapshot } from '../../src/features/results/mission-result.js'
+import { isMissionResultId, isMissionResultRecord, isMissionResultParameterSnapshot, isMissionResultSnapshot, isPreviousRunComparison, normalizeMissionResultSnapshot, snapshotMissionResultParameters, type MissionResultParameters, type MissionResultRecord, type MissionResultSnapshot, type PreviousRunComparison } from '../../src/features/results/mission-result.js'
+import { previousRunComparison } from '../previous-run-comparison.js'
 import { readLocalReplay, readReplayPositions } from './afsim-replay-reader.js'
 import { buildLocalReport, readLocalReport } from './report-file.js'
 import { buildInitialNodes, readAfsimLogFile, resolveManifestConnections, sameFileVersion } from './afsim-log-reader.js'
@@ -14,6 +15,8 @@ import type { EquipmentPublishedReference } from '../../src/features/admin/equip
 import { filterMissionReport, publishReportFilterIndex, type ContinuousEventArchive } from './report-filter.js'
 import { isLocalReport, parseLocalReportFilter } from '../../src/features/reports/local-report.js'
 import type { LocalReportFilter, LocalReportFilterResult } from '../../src/contracts/domain-models.js'
+
+export { previousRunComparison }
 
 export interface MissionResultDeleteOutcome {
   deletedIds: string[]
@@ -36,6 +39,7 @@ export interface MissionResultReportView {
   record: MissionResultRecord
   report: Report
   parameters?: MissionResultParameters
+  previousComparison?: PreviousRunComparison | null
   initialFilter?: Omit<LocalReportFilterResult, 'report'>
 }
 
@@ -117,7 +121,8 @@ export class LocalMissionResults implements MissionResults {
       resultId: `RESULT-${randomUUID()}`, scenarioId: run.scenarioId, scenarioName: `文件与 WebSocket · ${replay.initial.fileName}`,
       revision: 1, startedAt: run.startedAt, completedAt, runId: run.runId, taskId: run.taskId, executionSource: 'REMOTE_WS',
     }
-    const snapshot = { record, replay, report, ...(frozenParameters === undefined ? {} : { parameters: frozenParameters }) }
+    const previousComparison = await previousRunComparison(this, { record, parameters: frozenParameters })
+    const snapshot = { record, replay, report, previousComparison, ...(frozenParameters === undefined ? {} : { parameters: frozenParameters }) }
     if (!isMissionResultSnapshot(snapshot)) throw new Error('播放文件快照或报告来源不一致，无法发布接收结果。')
     await mkdir(this.directory, { recursive: true })
     await publishReportFilterIndex(this.directory, record, report, replay, log, { devices: fileReceptionMapping(replay.initial).manifest.devices })
@@ -168,13 +173,15 @@ export class LocalMissionResults implements MissionResults {
       scenarioName: draft.config.scenario.name, revision: draft.revision, startedAt, completedAt,
       ...(context === undefined ? {} : { runId: context.runId, taskId: context.taskId }),
     }
-    const snapshot = await measure('构建并校验快照', () => {
+    const snapshot = await measure('构建并校验快照', async () => {
       // 归档的通用射频编号保持原样；只有 manifest 端点对精确匹配时才补充显示类型。
       const mappedConnections = resolveManifestConnections(log, devices)
       const mappedReplay = { ...replay, initial: { ...replay.initial, connections: mappedConnections },
         durationS: Math.max(replay.durationS, ...mappedConnections.map(connection => connection.time)) }
       // 只冻结 capture 时已保存草稿的可比输入；不得从输出 CSV 推断功率、频段或质量结果。
-      const value = { record, replay: mappedReplay, replayMap: snapshotReplayMap(draft.config), report, parameters: snapshotMissionResultParameters(draft) }
+      const parameters = snapshotMissionResultParameters(draft)
+      const previousComparison = await previousRunComparison(this, { record, parameters })
+      const value = { record, replay: mappedReplay, replayMap: snapshotReplayMap(draft.config), report, parameters, previousComparison }
       if (!isMissionResultSnapshot(value)) throw new Error('结果未完整结束，或回放与报告的来源不一致。')
       return value
     })
@@ -247,6 +254,7 @@ export class LocalMissionResults implements MissionResults {
   private async buildReportView(snapshot: MissionResultSnapshot): Promise<MissionResultReportView> {
     const view: MissionResultReportView = {
       record: snapshot.record, report: snapshot.report,
+      previousComparison: snapshot.previousComparison,
       ...(snapshot.parameters === undefined ? {} : { parameters: snapshot.parameters }),
     }
     try {
@@ -279,7 +287,8 @@ export class LocalMissionResults implements MissionResults {
     }
     try {
       const view = JSON.parse(await readFile(filePath, 'utf8')) as MissionResultReportView
-      if (isMissionResultRecord(view?.record) && view.record.resultId === id && isLocalReport(view.report)) return { sig, view }
+      if (isMissionResultParameterSnapshot({ record: view?.record, parameters: view?.parameters }) && view.record.resultId === id && isLocalReport(view.report)
+        && (view.previousComparison == null || isPreviousRunComparison(view.previousComparison, view.record))) return { sig, view }
     } catch { /* fall through */ }
     return null
   }

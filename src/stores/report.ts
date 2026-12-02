@@ -1,6 +1,6 @@
 import { apiFetch } from '../features/shared/api-fetch'
 import { saveDownload } from '../features/shared/download'
-import { isMissionResultRecord, isMissionResultSnapshot, isMissionResultParameterSnapshot, type MissionResultParameterComparison, type MissionResultParameters, type MissionResultRecord, type MissionResultSnapshot } from '../features/results/mission-result'
+import { isMissionResultRecord, isMissionResultSnapshot, isMissionResultParameterSnapshot, isPreviousRunComparison, type MissionResultParameterComparison, type MissionResultParameters, type MissionResultRecord, type MissionResultSnapshot, type PreviousRunComparison } from '../features/results/mission-result'
 import { defineStore } from 'pinia'
 import type {
   CapabilityState,
@@ -90,6 +90,7 @@ interface MissionResultReportPayload {
   report: Report
   parameters?: MissionResultParameters
   initialFilter?: MissionResultInitialFilter
+  previousComparison?: PreviousRunComparison | null
 }
 
 function isMissionResultFilterMeta(value: unknown, allowedKeys: readonly string[]): value is MissionResultInitialFilter {
@@ -116,9 +117,10 @@ function isLocalReportFilterResult(value: unknown): value is LocalReportFilterRe
 function isMissionResultReportPayload(value: unknown): value is MissionResultReportPayload {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const payload = value as Partial<MissionResultReportPayload>
-  if (!Object.keys(payload).every(key => ['record', 'report', 'parameters', 'initialFilter'].includes(key))) return false
+  if (!Object.keys(payload).every(key => ['record', 'report', 'parameters', 'initialFilter', 'previousComparison'].includes(key))) return false
   if (!isMissionResultParameterSnapshot({ record: payload.record, ...(payload.parameters === undefined ? {} : { parameters: payload.parameters }) })) return false
   if (!isLocalReport(payload.report)) return false
+  if (payload.previousComparison != null && !isPreviousRunComparison(payload.previousComparison, payload.record!)) return false
   if (payload.initialFilter !== undefined && !isMissionResultFilterMeta(payload.initialFilter, ['filter', 'timeline', 'timelineTotal', 'stages', 'links'])) return false
   const e = payload.report.localEvidence
   return (e.simulationComplete || payload.record!.executionSource === 'REMOTE_WS') && !e.waitingForPositionLine
@@ -171,6 +173,7 @@ export const useReportStore = defineStore('report', {
     archiveId: null as string | null,
     resultSource: null as MissionResultRecord | null,
     resultComparisons: [] as MissionResultParameterComparison[],
+    previousComparison: null as PreviousRunComparison | null,
     comparisonsLoading: false,
     comparisonsLoaded: false,
     comparisonsEpoch: 0,
@@ -266,6 +269,7 @@ export const useReportStore = defineStore('report', {
           this.preloadedEmptyFilterResultId = snapshot.record.resultId
         }
         this.resultComparisons = snapshot.parameters === undefined ? [] : [{ record: snapshot.record, parameters: snapshot.parameters }]
+        this.previousComparison = snapshot.previousComparison ?? null
         this.reports = [snapshot.report]
         this.selectedReport = snapshot.report
         this.capabilityState = 'SUCCESS'
@@ -343,6 +347,7 @@ export const useReportStore = defineStore('report', {
       this.resultSource = null
       this.archiveId = null
       this.resultComparisons = []
+      this.previousComparison = null
       this.comparisonsEpoch += 1
       this.comparisonsLoading = false
       this.comparisonsLoaded = false
@@ -767,6 +772,7 @@ export const useReportStore = defineStore('report', {
       this.resultSource = null
       this.archiveId = null
       this.resultComparisons = []
+      this.previousComparison = null
       this.comparisonsEpoch += 1
       this.comparisonsLoading = false
       this.comparisonsLoaded = false

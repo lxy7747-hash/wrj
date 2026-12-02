@@ -25,7 +25,6 @@ const PLATFORM_LABELS: Record<TemplatePlatformType, string> = {
   COMMAND_VEHICLE_PLATFORM: '集群指挥车',
   REAR_COMM_PLATFORM: '后方通信车',
   TIAN_TONG_SAT: '天通卫星',
-  SHEN_TONG_SAT: '神通卫星',
 }
 const PORT_LABELS: Record<string, string> = {
   sat_link: '卫通', sat_link_a: '卫通 A（前向）', sat_link_b: '卫通 B（返向）', microwave_link: '微波',

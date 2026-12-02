@@ -603,7 +603,7 @@
 |---|---|---|
 | `linkSettings.linkCalc`（`emergencyThreshold` 1e-5、`warningThreshold` 1e-6、`valueThresholdBer` 1e-7、`jammingRangeKm` 30、`channelEncodingScheme` 0） | 链路设置：链路计算阈值 | `link_calc` 的 `emergency_threshold`、`warning_threshold`、`value_threshold_ber`、`jamming_range <n> km`、`channel_encoding_scheme`；替换原示例固定的 0.80 / 0.50 |
 | `environment.rainCloudAttenuation` 新增 `stormRain` | 雨强档位（0/10/25/50/100 mm/h），选择后同步降雨强度 | — |
-| `environment.rainEnabled/rainAltitudeLimitM/rainAttenuationDb/cloudEnabled/atmosphereModel/simplifiedAttenuationDbPerKm/polarizationMismatchDb/pointingErrorDb/seaLowAltitudeThresholdM/seaPathOverSeaThresholdKm/seaModel/seaPolarization/seaWaterTempC/seaSurfaceRoughnessM` | 场景环境：链路计算环境参数（折叠区） | `natural_environment`；大气默认 `itu`、简化衰减率 0（原示例 `ITU-R_P676` + 0.02 会让简化模型覆盖 ITU）；贴海高度默认 100 m（原 300） |
+| `environment.rainEnabled/rainAltitudeLimitM/rainAttenuationDb/cloudEnabled/atmosphereEnabled/atmosphereModel/simplifiedAttenuationDbPerKm/polarizationMismatchDb/pointingErrorDb/seaLowAltitudeThresholdM/seaPathOverSeaThresholdKm/seaModel/seaPolarization/seaWaterTempC/seaSurfaceRoughnessM` | 场景环境：链路计算环境参数（折叠区） | `natural_environment`；`atmosphereEnabled` 写入 `atmosphere.enabled`，缺省为 `true`；大气默认 `itu`、简化衰减率 0（原示例 `ITU-R_P676` + 0.02 会让简化模型覆盖 ITU）；贴海高度默认 100 m（原 300） |
 | `environment.seaState` | 0～9 整数（写入校验） | `sea_state_level` |
 | `links[].rxFrequency/rxBandwidth/txPolarization/rxPolarization/noiseFigureDb` | 链路编辑：收发参数分开；缺省接收同发射、微波水平其余垂直、噪声系数 3 dB（2026-11-01 起天通也为 3 dB） | 设备 `transmitter`/`receiver` 与 `port_params` |
 | 卫星/微波 `dataRate` | 只读固定：卫星 16 Mbit/s（天通 16 kbit/s）、微波 80 Mbit/s | 生成器按固定值写出，不读配置值 |
@@ -785,7 +785,7 @@
 - `linkSettings.messageIntervalS` 控制无人机／后方车业务周期，`linkSettings.linkCalc.updateIntervalS` 控制 link_calc 更新周期；均可选、有限且大于 0，缺省 5 秒。
 - 干扰新增可选参数：`radarFrequency` 2400 MHz、`radarBandwidth` 1 MHz、`radarPower` 1000 W、`noiseFigureDb` 3 dB、`gtDbk` -12 dB/K、`eirpDbw` 40 dBW、`antennaGainDbi` 0 dBi、`txLossDb` 0 dB、`sweepDutyCycle` 0.1。雷达带宽／功率须大于 0，占空比在 (0,1]，其余为有限数。同类干扰平台共享的雷达参数仍须一致。
 - 雷达频率／带宽／功率写入 sensor 和 jammer_param 的 `frequency_ghz`／`bandwidth_mhz`／`power_w`；实际干扰参数写入 `weapon_frequency_ghz`／`weapon_bandwidth_mhz`／`weapon_power_w`，不混用两套功率。旧 `frequency_hz`／`bandwidth_hz`／`antenna_gain_dbi` 键删除。`spot_bandwidth_mhz` 在 SPOT 下取 5，其余方式取 20。
-- V1.2 干扰功率 -10～30 dBm 的 5 dB 档位、BARRAGE 100/200/400 MHz、SPOT 5 MHz 校验不变。读取旧配置时只在返回副本／生成阶段补默认值，保留已存值，不迁移数据库。
+- 本节的 V1.2 干扰参数属于 2026-11-06 模板基线。当前 Mock 控制命令与前端使用同一套档位校验，见 [jammer-settings.ts](../src/features/scenarios/jammer-settings.ts)。读取旧配置时只在返回副本／生成阶段补默认值，保留已存值，不迁移数据库。
 
 ### 25.3 目的地路由与本地运行
 

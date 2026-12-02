@@ -303,7 +303,7 @@ it('11-06 可选参数兼容旧场景，读取仅补副本且显式值优先', a
   expect(templateSchema('ScenarioConfigWrite')(old)).toBe(true)
   for (const mode of ['read', 'write'] as const) expect(inspectScenarioConfig(old, mode).result.valid).toBe(true)
   expect(readLinkSettings(old).messageIntervalS).toBe(5)
-  expect(readLinkCalcSettings(old.linkSettings?.linkCalc).updateIntervalS).toBe(5)
+  expect(readLinkCalcSettings(old.linkSettings?.linkCalc).updateIntervalS).toBe(1)
   expect(readJammerParameters(old.jammers[0]!)).toMatchObject(JAMMER_CALC_DEFAULTS)
   const parameters = readDeviceParameters(old)
   expect(parameters.ports.MISSION_UAV_PLATFORM!.microwave_link).toMatchObject({ txBandwidth: 10, rxBandwidth: 10, eirpDbw: 30, gtDbk: -3 })

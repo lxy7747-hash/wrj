@@ -29,6 +29,7 @@ export interface MissionResultParameters {
   scenarioId: string
   revision: number
   platformCount: number
+  durationS?: number
   linkCount: number
   jammerCount: number
   links: Array<{ id: string; type: string; frequencyMHz: number; bandwidthMHz: number; txPowerW: number }>
@@ -47,6 +48,21 @@ export interface MissionResultSnapshot {
   replayMap?: ReplayMapConfig
   report: Report
   parameters?: MissionResultParameters
+  previousComparison?: PreviousRunComparison | null
+}
+
+export interface PreviousRunComparison {
+  reference: MissionResultRecord
+  rows: Array<[string, string, string]>
+}
+
+export function isPreviousRunComparison(value: unknown, record: MissionResultRecord): value is PreviousRunComparison {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const { reference, rows } = value as PreviousRunComparison
+  return Object.keys(value).length === 2 && isMissionResultRecord(reference)
+    && reference.scenarioId === record.scenarioId && reference.resultId !== record.resultId
+    && reference.executionSource === record.executionSource && Date.parse(reference.completedAt) <= Date.parse(record.completedAt)
+    && Array.isArray(rows) && rows.every(row => Array.isArray(row) && row.length === 3 && row.every(cell => typeof cell === 'string' && cell.length > 0))
 }
 
 export type MissionResultReplayView = Pick<MissionResultSnapshot, 'record' | 'replay' | 'replayMap'>
@@ -76,6 +92,7 @@ export function isMissionResultParameterSnapshot(value: unknown): value is Missi
 export function snapshotMissionResultParameters(draft: ScenarioDraft): MissionResultParameters {
   return {
     scenarioId: draft.config.scenario.id, revision: draft.revision,
+    durationS: draft.config.scenario.duration,
     platformCount: draft.config.platforms.length, linkCount: draft.config.links.length, jammerCount: draft.config.jammers.length,
     ...(draft.config.scenario.phases === undefined ? {} : { phases: structuredClone(draft.config.scenario.phases) }),
     links: draft.config.links.map(link => ({ id: link.id, type: link.type, frequencyMHz: link.frequency, bandwidthMHz: link.bandwidth, txPowerW: link.txPower })),
@@ -105,7 +122,8 @@ function isFiniteNonNegative(value: unknown): value is number { return typeof va
 export function isMissionResultParameters(value: unknown): value is MissionResultParameters {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const parameters = value as MissionResultParameters
-  if (![7, 8, 9].includes(Object.keys(parameters).length) || !Object.keys(parameters).every(key => ['scenarioId', 'revision', 'platformCount', 'linkCount', 'jammerCount', 'links', 'jammers', 'phases', 'source'].includes(key))
+  if (!Object.keys(parameters).every(key => ['scenarioId', 'revision', 'durationS', 'platformCount', 'linkCount', 'jammerCount', 'links', 'jammers', 'phases', 'source'].includes(key))
+    || (parameters.durationS !== undefined && (!isFiniteNonNegative(parameters.durationS) || parameters.durationS <= 0))
     || (parameters.source !== undefined && parameters.source !== 'PROJECT_REFERENCE')
     || taskPhaseIssue(parameters.phases) !== null || typeof parameters.scenarioId !== 'string' || !parameters.scenarioId.startsWith('SCN-')
     || !Number.isSafeInteger(parameters.revision) || parameters.revision < 1
@@ -146,9 +164,10 @@ export function normalizeMissionResultSnapshot(value: unknown): unknown {
 
 export function isMissionResultSnapshot(value: unknown): value is MissionResultSnapshot {
   if (!value || typeof value !== 'object' || Array.isArray(value)
-    || !Object.keys(value).every(key => ['record', 'replay', 'report', 'parameters', 'replayMap'].includes(key))) return false
-  const { record, replay, report, parameters, replayMap } = value as MissionResultSnapshot
+    || !Object.keys(value).every(key => ['record', 'replay', 'report', 'parameters', 'replayMap', 'previousComparison'].includes(key))) return false
+  const { record, replay, report, parameters, replayMap, previousComparison } = value as MissionResultSnapshot
   if (!isMissionResultRecord(record) || !replay || !isLocalReplaySnapshot(replay) || !isLocalReport(report)) return false
+  if (previousComparison != null && !isPreviousRunComparison(previousComparison, record)) return false
   if (replayMap !== undefined && !isReplayMapConfig(replayMap, record.scenarioId)) return false
   if (parameters !== undefined) {
     if (!isMissionResultParameters(parameters)) return false

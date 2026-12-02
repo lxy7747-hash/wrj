@@ -47,7 +47,7 @@ const ENVIRONMENT_KEYS = [
 const RETIRED_ENVIRONMENT_KEYS = ['temperatureC', 'humidityPercent', 'rainLossDbPerKm', 'transmissionDistance'] as const
 const OPTIONAL_ENVIRONMENT_KEYS = [...RETIRED_ENVIRONMENT_KEYS, 'simClockSpeed', 'rainCloudAttenuation',
   'cloudAltitudeMinM', 'cloudAltitudeMaxM', 'cloudWaterDensityGM3', 'seaPolygon',
-  'rainEnabled', 'rainAltitudeLimitM', 'rainAttenuationDb', 'cloudEnabled', 'atmosphereModel', 'simplifiedAttenuationDbPerKm',
+  'rainEnabled', 'rainAltitudeLimitM', 'rainAttenuationDb', 'cloudEnabled', 'atmosphereEnabled', 'atmosphereModel', 'simplifiedAttenuationDbPerKm',
   'polarizationMismatchDb', 'pointingErrorDb', 'seaLowAltitudeThresholdM', 'seaPathOverSeaThresholdKm', 'seaModel',
   'seaPolarization', 'seaWaterTempC', 'seaSurfaceRoughnessM'] as const
 const POLARIZATIONS = ['vertical', 'horizontal'] as const
@@ -120,7 +120,7 @@ export const PLATFORM_TYPE_DOMAINS: Record<PlatformType, DeploymentDomain> = {
   GROUND_JAMMER_DETECTION_STATION: 'ground',
   AIRBORNE_JAMMER_PLATFORM: 'air',
 }
-export const SATELLITE_TYPES = ['TIANTONG', 'SHENTONG'] as const
+export const SATELLITE_TYPES = ['TIANTONG'] as const
 /** 平台阵营枚举；缺省表示未显式配置，读取时按平台类型推断，不自动回写旧数据。 */
 export const FACTIONS = ['BLUE', 'RED', 'NEUTRAL'] as const
 /**
@@ -222,11 +222,25 @@ export function dropRetiredScenarioFields<T>(config: T): T {
       }
     }
   }
-  // 热链已去掉“终点平台类型”配置；旧数据里残留的 endPlatformType 在读入/校验/保存前统一丢弃。
+  // 热链已去掉“终点平台类型”配置；旧数据里残留的 endPlatformType 与已下线的神通卫星开关/端口在读入/校验/保存前统一丢弃。
   const linkSettings = typeof root.linkSettings === 'object' && root.linkSettings !== null && !Array.isArray(root.linkSettings)
     ? root.linkSettings as Record<string, unknown> : undefined
   if (linkSettings !== undefined) {
     for (const key of RETIRED_LINK_SETTINGS_KEYS) delete linkSettings[key]
+    const enabledSatellites = linkSettings.enabledSatellites
+    if (typeof enabledSatellites === 'object' && enabledSatellites !== null && !Array.isArray(enabledSatellites)) {
+      delete (enabledSatellites as Record<string, unknown>).SHENTONG
+    }
+  }
+  const deviceParameters = typeof root.deviceParameters === 'object' && root.deviceParameters !== null && !Array.isArray(root.deviceParameters)
+    ? root.deviceParameters as Record<string, unknown> : undefined
+  if (deviceParameters !== undefined) {
+    for (const section of ['ports', 'commPorts'] as const) {
+      const map = deviceParameters[section]
+      if (typeof map === 'object' && map !== null && !Array.isArray(map)) {
+        delete (map as Record<string, unknown>).SHEN_TONG_SAT
+      }
+    }
   }
   const hotLinks = linkSettings !== undefined && typeof linkSettings.hotLinks === 'object' && linkSettings.hotLinks !== null && !Array.isArray(linkSettings.hotLinks)
     ? linkSettings.hotLinks as Record<string, unknown> : undefined
@@ -259,6 +273,132 @@ export function dropRetiredUiExtensionFields<T>(uiExtensions: T): T {
     for (const key of RETIRED_JAMMER_UI_EXTENSION_KEYS) delete jammer[key]
   }
   return uiExtensions
+}
+
+/**
+ * 场景/模板 JSON 导入迁移：原地移除已下线的神通卫星平台，并清理引用该平台的链路、传感器、干扰机与信息需求。
+ * 保留天通卫星及其他节点；未包含神通卫星时不产生副作用。
+ */
+export function dropRetiredShentongPlatforms<T>(config: T, uiExtensions?: unknown): T {
+  if (typeof config !== 'object' || config === null || Array.isArray(config)) return config
+  const root = config as Record<string, unknown>
+  if (!Array.isArray(root.platforms)) return config
+  const removedPlatformIds = new Set<string>()
+  const keptPlatforms: unknown[] = []
+  let removedAny = false
+  for (const platform of root.platforms) {
+    if (typeof platform === 'object' && platform !== null && !Array.isArray(platform)
+      && (platform as { type?: unknown }).type === 'COMMUNICATION_SATELLITE'
+      && (platform as { satelliteType?: unknown }).satelliteType === 'SHENTONG') {
+      removedAny = true
+      const id = (platform as { id?: unknown }).id
+      if (typeof id === 'string' && id.trim() !== '') removedPlatformIds.add(id)
+      continue
+    }
+    keptPlatforms.push(platform)
+  }
+  if (!removedAny) return config
+  root.platforms = keptPlatforms
+  if (removedPlatformIds.size === 0) return config
+
+  const removedLinkIds = new Set<string>()
+  if (Array.isArray(root.links)) {
+    root.links = root.links.filter(link => {
+      if (typeof link !== 'object' || link === null || Array.isArray(link)) return true
+      const record = link as { id?: unknown; sourcePlatformId?: unknown; targetPlatformId?: unknown; relayPlatformId?: unknown }
+      const referencesRemoved = (typeof record.sourcePlatformId === 'string' && removedPlatformIds.has(record.sourcePlatformId))
+        || (typeof record.targetPlatformId === 'string' && removedPlatformIds.has(record.targetPlatformId))
+        || (typeof record.relayPlatformId === 'string' && removedPlatformIds.has(record.relayPlatformId))
+      if (!referencesRemoved) return true
+      if (typeof record.id === 'string' && record.id.trim() !== '') removedLinkIds.add(record.id)
+      return false
+    })
+  }
+
+  const hotLinks = (root.linkSettings as { hotLinks?: unknown } | undefined)?.hotLinks
+  if (removedLinkIds.size && isClosedObject(hotLinks, ['forward', 'reverse'])) {
+    for (const direction of ['forward', 'reverse']) {
+      const chains = hotLinks[direction]
+      if (Array.isArray(chains)) {
+        // 热链是完整路径，只删掉其中一跳会改变路径含义。
+        hotLinks[direction] = chains.filter(chain =>
+          !Array.isArray(chain) || !chain.every(id => typeof id === 'string') || !chain.some(id => removedLinkIds.has(id)),
+        )
+      }
+    }
+  }
+
+  const removedSensorIds = new Set<string>()
+  if (Array.isArray(root.sensors)) {
+    root.sensors = root.sensors.filter(sensor => {
+      if (typeof sensor !== 'object' || sensor === null || Array.isArray(sensor)) return true
+      const record = sensor as { id?: unknown; platformId?: unknown }
+      if (typeof record.platformId !== 'string' || !removedPlatformIds.has(record.platformId)) return true
+      if (typeof record.id === 'string' && record.id.trim() !== '') removedSensorIds.add(record.id)
+      return false
+    })
+  }
+
+  const removedJammerIds = new Set<string>()
+  if (Array.isArray(root.jammers)) {
+    root.jammers = root.jammers.filter(jammer => {
+      if (typeof jammer !== 'object' || jammer === null || Array.isArray(jammer)) return true
+      const record = jammer as { id?: unknown; platformId?: unknown }
+      if (typeof record.platformId !== 'string' || !removedPlatformIds.has(record.platformId)) return true
+      if (typeof record.id === 'string' && record.id.trim() !== '') removedJammerIds.add(record.id)
+      return false
+    })
+  }
+
+  if (removedLinkIds.size > 0 || removedSensorIds.size > 0 || removedJammerIds.size > 0) {
+    for (const platform of keptPlatforms) {
+      if (typeof platform !== 'object' || platform === null || Array.isArray(platform)) continue
+      const record = platform as Record<string, unknown>
+      if (removedLinkIds.size > 0 && Array.isArray(record.linkIds)) {
+        record.linkIds = record.linkIds.filter(id => typeof id !== 'string' || !removedLinkIds.has(id))
+      }
+      if (removedSensorIds.size > 0 && Array.isArray(record.sensorIds)) {
+        record.sensorIds = record.sensorIds.filter(id => typeof id !== 'string' || !removedSensorIds.has(id))
+      }
+      if (removedJammerIds.size > 0 && Array.isArray(record.jammerIds)) {
+        record.jammerIds = record.jammerIds.filter(id => typeof id !== 'string' || !removedJammerIds.has(id))
+      }
+    }
+  }
+
+  if (Array.isArray(root.informationDemand)) {
+    root.informationDemand = root.informationDemand.filter(demand => {
+      if (typeof demand !== 'object' || demand === null || Array.isArray(demand)) return true
+      const record = demand as Record<string, unknown>
+      if (typeof record.linkId === 'string' && removedLinkIds.has(record.linkId)) return false
+      if (typeof record.sourcePlatformId === 'string' && removedPlatformIds.has(record.sourcePlatformId)) return false
+      if (Array.isArray(record.destinationPlatformIds)) {
+        const hadDestinations = record.destinationPlatformIds.length > 0
+        record.destinationPlatformIds = record.destinationPlatformIds.filter(id => typeof id !== 'string' || !removedPlatformIds.has(id))
+        if (hadDestinations && (record.destinationPlatformIds as unknown[]).length === 0) return false
+      }
+      if (removedLinkIds.size > 0 && Array.isArray(record.assignedLinkIds)) {
+        record.assignedLinkIds = record.assignedLinkIds.filter(id => typeof id !== 'string' || !removedLinkIds.has(id))
+      }
+      return true
+    })
+  }
+
+  if (typeof uiExtensions === 'object' && uiExtensions !== null && !Array.isArray(uiExtensions)) {
+    const ext = uiExtensions as Record<string, unknown>
+    if (removedJammerIds.size > 0 && Array.isArray(ext.jammers)) {
+      ext.jammers = ext.jammers.filter(item => typeof item !== 'object' || item === null || Array.isArray(item)
+        || typeof (item as { jammerId?: unknown }).jammerId !== 'string'
+        || !removedJammerIds.has((item as { jammerId: string }).jammerId))
+    }
+    if (removedSensorIds.size > 0 && Array.isArray(ext.sensors)) {
+      ext.sensors = ext.sensors.filter(item => typeof item !== 'object' || item === null || Array.isArray(item)
+        || typeof (item as { sensorId?: unknown }).sensorId !== 'string'
+        || !removedSensorIds.has((item as { sensorId: string }).sensorId))
+    }
+  }
+
+  return config
 }
 
 /** 只用于旧数据读取/导入：原地补回必填运动字段，不改已有值，不在保存入口调用。 */
@@ -656,14 +796,15 @@ function inspectLinkSettings(value: unknown, platforms: unknown, errors: Validat
       if (typeof value.enabledTypes[type] !== 'boolean') addError(errors, 'LINK_SWITCH_INVALID', '历史链路类型开关必须为布尔值，请修正导入配置。', `linkSettings.enabledTypes.${type}`)
     }
   }
-  if (!isClosedObject(value.enabledSatellites, SATELLITE_TYPES)) {
-    addError(errors, 'SATELLITE_SWITCHES_INVALID', '必须配置天通和神通卫星启用开关。', 'linkSettings.enabledSatellites')
+  // 旧草稿可能仍带神通开关；保存时会移除，预校验只检查现用的天通开关。
+  if (!isClosedObject(value.enabledSatellites, SATELLITE_TYPES, ['SHENTONG'])) {
+    addError(errors, 'SATELLITE_SWITCHES_INVALID', '必须配置天通卫星启用开关。', 'linkSettings.enabledSatellites')
   } else for (const type of SATELLITE_TYPES) {
     const path = `linkSettings.enabledSatellites.${type}`
     if (typeof value.enabledSatellites[type] !== 'boolean') addError(errors, 'SATELLITE_SWITCH_INVALID', '卫星启用开关必须为布尔值。', path)
     else if (value.enabledSatellites[type] && Array.isArray(platforms) && !platforms.some((p) => (
       typeof p === 'object' && p !== null && p.type === 'COMMUNICATION_SATELLITE' && p.satelliteType === type
-    ))) addError(errors, 'SATELLITE_NOT_CONFIGURED', `请先在节点配置中配置${type === 'TIANTONG' ? '天通' : '神通'}卫星。`, path)
+    ))) addError(errors, 'SATELLITE_NOT_CONFIGURED', '请先在节点配置中配置天通卫星。', path)
   }
   if (!isFiniteNumber(value.switchCooldownS, 0)) addError(errors, 'LINK_COOLDOWN_INVALID', '防乒乓滞回时间必须为非负有限秒数。', 'linkSettings.switchCooldownS')
   if (Object.hasOwn(value, 'switchStableChecks') && !(Number.isInteger(value.switchStableChecks) && isFiniteNumber(value.switchStableChecks, 1, 100))) {
@@ -829,7 +970,7 @@ function inspectTemplatePlatformRoutes(value: Record<string, unknown>, index: nu
   }
 }
 
-function inspectDeviceParameters(value: unknown, errors: ValidationIssue[]): void {
+function inspectDeviceParameters(value: unknown, errors: ValidationIssue[], mode: 'read' | 'write'): void {
   if (!isClosedObject(value, [], ['ports', 'commPorts', 'antennaGains'])) {
     addError(errors, 'DEVICE_PARAMETERS_INVALID', '通信设备参数结构不正确。', 'deviceParameters')
     return
@@ -838,6 +979,7 @@ function inspectDeviceParameters(value: unknown, errors: ValidationIssue[]): voi
     if (value.ports === null || typeof value.ports !== 'object' || Array.isArray(value.ports)) {
       addError(errors, 'DEVICE_PORTS_INVALID', '通信端口参数必须为对象。', 'deviceParameters.ports')
     } else for (const [platformType, ports] of Object.entries(value.ports)) {
+      if (mode === 'read' && platformType === 'SHEN_TONG_SAT') continue
       const platformPath = `deviceParameters.ports.${platformType}`
       if (!(TEMPLATE_PLATFORM_TYPES as readonly string[]).includes(platformType) || ports === null || typeof ports !== 'object' || Array.isArray(ports)) {
         addError(errors, 'DEVICE_PORTS_INVALID', '通信平台类型或端口参数不正确。', platformPath)
@@ -876,6 +1018,7 @@ function inspectDeviceParameters(value: unknown, errors: ValidationIssue[]): voi
     if (commPorts === null || typeof commPorts !== 'object' || Array.isArray(commPorts)) {
       addError(errors, 'DEVICE_COMM_PORTS_INVALID', '通信端口清单必须为对象。', 'deviceParameters.commPorts')
     } else for (const [platformType, ports] of Object.entries(commPorts)) {
+      if (mode === 'read' && platformType === 'SHEN_TONG_SAT') continue
       const platformPath = `deviceParameters.commPorts.${platformType}`
       if (!(TEMPLATE_PLATFORM_TYPES as readonly string[]).includes(platformType) || ports === null || typeof ports !== 'object' || Array.isArray(ports)) {
         addError(errors, 'DEVICE_COMM_PORTS_INVALID', '通信平台类型或端口清单不正确。', platformPath)
@@ -1469,7 +1612,7 @@ export function inspectScenarioConfig(value: unknown, mode: 'read' | 'write' = '
   if (Object.hasOwn(environment, 'rainCloudAttenuation') && !Object.hasOwn(RAIN_TIER_RATES, environment.rainCloudAttenuation as string)) {
     addError(errors, 'WEATHER_INVALID', '雨强档位请选择无雨、小雨、中雨、大雨或暴雨。', 'scenario.environment.rainCloudAttenuation')
   }
-  for (const key of ['rainEnabled', 'cloudEnabled'] as const) {
+  for (const key of ['rainEnabled', 'cloudEnabled', 'atmosphereEnabled'] as const) {
     if (Object.hasOwn(environment, key) && typeof environment[key] !== 'boolean') addError(errors, 'NATURAL_ENVIRONMENT_SWITCH_INVALID', '开关格式不正确。', `scenario.environment.${key}`)
   }
   for (const [key, label, minimum, maximum] of NATURAL_ENVIRONMENT_NUMBERS) {
@@ -1492,7 +1635,7 @@ export function inspectScenarioConfig(value: unknown, mode: 'read' | 'write' = '
     else warnings.push({ severity: 'WARNING', code, message, fieldPath })
   }
   const simplifiedRate = environment.simplifiedAttenuationDbPerKm
-  if (environment.atmosphereModel === 'simplified' && (simplifiedRate === undefined || simplifiedRate === 0)) {
+  if (environment.atmosphereEnabled !== false && environment.atmosphereModel === 'simplified' && (simplifiedRate === undefined || simplifiedRate === 0)) {
     effectIssue('ATMOSPHERE_SIMPLIFIED_RATE_REQUIRED', '简化模型需填写大于 0 的衰减率，否则大气损耗为 0。', 'scenario.environment.simplifiedAttenuationDbPerKm')
   }
   // 存量场景普遍启用多径但未框选，保存与导入均只提示，不阻断。
@@ -1553,15 +1696,13 @@ export function inspectScenarioConfig(value: unknown, mode: 'read' | 'write' = '
         addError(errors, 'NODE_TYPE_LIMIT_EXCEEDED', `${INFORMATION_NODE_TYPE_LABELS[type]}当前场景不能超过 ${limit} 个。`, 'platforms')
       }
     }
-    for (const satelliteType of SATELLITE_TYPES) {
-      const count = platforms.filter((platform) => (
-        typeof platform === 'object' && platform !== null
-        && (platform as { type?: unknown }).type === 'COMMUNICATION_SATELLITE'
-        && (platform as { satelliteType?: unknown }).satelliteType === satelliteType
-      )).length
-      if (count > 1) {
-        addError(errors, 'SATELLITE_TYPE_DUPLICATED', '天通卫星和神通卫星各只能配置一颗。', 'platforms')
-      }
+    const satellites = platforms.filter(platform => platform?.type === 'COMMUNICATION_SATELLITE')
+    // 已保存的旧配置允许天通、神通各一颗；新写入仍只接受一颗天通。
+    const legacyPair = mode === 'read' && satellites.length === 2
+      && satellites.some(platform => platform.satelliteType === 'TIANTONG')
+      && satellites.some(platform => platform.satelliteType === 'SHENTONG')
+    if (satellites.length > 1 && !legacyPair) {
+      addError(errors, 'SATELLITE_TYPE_DUPLICATED', '通信卫星（天通卫星）只能配置一颗。', 'platforms')
     }
     if (platformIds.size !== value.platforms.length) addError(errors, 'PLATFORM_ID_DUPLICATED', '节点 ID 不允许为空或重复。', 'platforms')
     if (missingBusinessTypes.length > 0) {
@@ -1585,8 +1726,9 @@ export function inspectScenarioConfig(value: unknown, mode: 'read' | 'write' = '
       if (!platformTypeValid) addError(errors, 'PLATFORM_TYPE_INVALID', '节点类型不正确。', `${path}.type`)
       if (platform.type === 'COMMUNICATION_SATELLITE') {
         // 旧数据读取兼容缺省；写入必须由用户明确指定卫星子类型。
-        if ((mode === 'write' || Object.hasOwn(platform, 'satelliteType')) && !(SATELLITE_TYPES as readonly unknown[]).includes(platform.satelliteType)) {
-          addError(errors, 'SATELLITE_TYPE_INVALID', '通信卫星必须选择天通卫星或神通卫星。', `${path}.satelliteType`)
+        const legacySubtype = mode === 'read' && platform.satelliteType === 'SHENTONG'
+        if ((mode === 'write' || Object.hasOwn(platform, 'satelliteType')) && !legacySubtype && !(SATELLITE_TYPES as readonly unknown[]).includes(platform.satelliteType)) {
+          addError(errors, 'SATELLITE_TYPE_INVALID', '通信卫星仅支持天通卫星。', `${path}.satelliteType`)
         }
       } else if (Object.hasOwn(platform, 'satelliteType')) {
         addError(errors, 'SATELLITE_TYPE_NOT_APPLICABLE', '只有通信卫星可以配置卫星类型。', `${path}.satelliteType`)
@@ -1725,7 +1867,7 @@ export function inspectScenarioConfig(value: unknown, mode: 'read' | 'write' = '
     if (mode === 'write' && Array.isArray(value.platforms)) inspectTemplateJammerConsistency(value.jammers, value.platforms, errors)
   }
 
-  if (Object.hasOwn(value, 'deviceParameters')) inspectDeviceParameters(value.deviceParameters, errors)
+  if (Object.hasOwn(value, 'deviceParameters')) inspectDeviceParameters(value.deviceParameters, errors, mode)
 
   if (Array.isArray(value.links)) inspectSpectrumConflicts(value.links, Array.isArray(value.jammers) ? value.jammers : [], warnings, Array.isArray(value.platforms) ? value.platforms : [])
 

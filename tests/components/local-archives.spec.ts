@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import ElementPlus, { ElMessage } from 'element-plus'
 import ArchivePanel from '../../src/components/admin/ArchivePanel.vue'
+import { APP_CONFIG } from '../../src/config/app.config'
 import ReportsPage from '../../src/pages/reports/reports.vue'
 import ReplaysPage from '../../src/pages/replays/replays.vue'
 import { useAdminStore } from '../../src/stores/admin'
@@ -31,7 +32,10 @@ async function click(name: string) {
   await flushPromises()
 }
 describe('真实归档用户流程', () => {
-  it('空库登记、列表、筛选、详情、回放与报告跳转通过正式 Store', async () => {
+  it.each([false, true])('报表显示=%s 时归档入口遵循配置，登记与回放仍然可用', async visible => {
+    const previous = APP_CONFIG.showReports
+    APP_CONFIG.showReports = visible
+    onTestFinished(() => { APP_CONFIG.showReports = previous })
     const spy = vi.fn().mockResolvedValueOnce(success([])).mockResolvedValueOnce(success(LOCAL_ARCHIVE.record)).mockResolvedValue(success([LOCAL_ARCHIVE.record]))
     vi.stubGlobal('fetch', spy)
     const message = vi.spyOn(ElMessage, 'success')
@@ -52,8 +56,11 @@ describe('真实归档用户流程', () => {
     await click('历史回放')
     expect(router.currentRoute.value.query.archiveId).toBe(LOCAL_ARCHIVE.record.archiveId)
     expect(router.currentRoute.value.path).toBe('/replays')
-    await click('评估报表')
-    expect(router.currentRoute.value.path).toBe('/reports')
+    expect(wrapper!.findAll('button').some(row => row.text() === '评估报表')).toBe(visible)
+    if (visible) {
+      await click('评估报表')
+      expect(router.currentRoute.value.path).toBe('/reports')
+    }
     await click('刷新归档')
     expect(spy.mock.calls.at(-1)![0]).toContain('/admin/local-archives')
   })

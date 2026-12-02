@@ -146,7 +146,7 @@ watch(visible, value => { if (!value) clear() }, { flush: 'sync' })
           <div>
             <span v-if="existing(row) || sourceTypes[initial.nodes.find(n => n.platformId === row.sourceId)!.type]">{{ PLATFORM_TYPE_LABELS[row.type!] }}</span>
             <el-select v-else :model-value="row.type" :options="typeOptions" :disabled="confirming" placeholder="请选择场景类型" :aria-label="`场景类型 ${row.sourceId}`" @update:model-value="chooseType(row, $event)" />
-            <el-select v-if="row.type === 'COMMUNICATION_SATELLITE' && !existing(row)" v-model="row.satelliteType" :disabled="confirming" placeholder="请选择卫星类型" :aria-label="`卫星类型 ${row.sourceId}`" @update:model-value="row.selected = !inspectNode(row)"><el-option label="天通卫星" value="TIANTONG" /><el-option label="神通卫星" value="SHENTONG" /></el-select>
+            <el-select v-if="row.type === 'COMMUNICATION_SATELLITE' && !existing(row)" v-model="row.satelliteType" :disabled="confirming" placeholder="请选择卫星类型" :aria-label="`卫星类型 ${row.sourceId}`" @update:model-value="row.selected = !inspectNode(row)"><el-option label="天通卫星" value="TIANTONG" /></el-select>
           </div>
           <span :class="{ 'import-error': nodeErrors.get(row.sourceId) }">{{ nodeErrors.get(row.sourceId) || (row.selected ? (existing(row) ? '更新位置' : '新增') : '不导入') }}</span>
         </div>

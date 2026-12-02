@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { EngineFrameSnapshot, EngineLinkSegment, Link, Platform } from '../../contracts/domain-models'
+import type { EngineFrameSnapshot, EngineLinkSegment, Link, Platform, UiLinkStatus } from '../../contracts/domain-models'
+import { isBeyondLineOfSightError, type EngineConfiguredLinkStatus } from '../../features/situation/engine-link-statuses'
 import { formatCommunicationPortLabel } from '../../features/situation/file-message-links'
 import type { PositionUpdate } from '../../features/situation/position-updates'
 import { scenarioPlatformLabel } from '../../features/scenarios/scenario-basic'
@@ -8,8 +9,9 @@ import type { RuntimeLinkQualityView } from '../../features/situation/runtime-qu
 import { RUNTIME_STATUS_LABELS, runtimeDecisionReason } from '../../features/situation/runtime-quality-view'
 import { reportTime } from '../../features/reports/local-report'
 import { reportLinkLabel } from '../../features/reports/report-link-label'
-import { engineSegmentInputRows, engineSegmentQualityDetails } from '../../features/reports/engine-segment-details'
+import { engineSegmentLossRows, frameCommunicationRows, frameParameterText } from '../../features/reports/engine-segment-details'
 import { summarizeSegmentJammingEvidence } from '../../features/situation/engine-narrative'
+import LinkFrameParameters from './LinkFrameParameters.vue'
 import {
   LINK_TYPE_LABELS,
   PLATFORM_TYPE_LABELS,
@@ -21,6 +23,7 @@ const props = defineProps<{
   modelValue: boolean
   link: SituationLinkView | null
   configuredLink?: Link | null
+  oldPathQuality?: { lastReport?: EngineConfiguredLinkStatus; switchStatus?: UiLinkStatus }
   directions?: readonly Pick<Link, 'id' | 'direction'>[]
   runtimeQuality?: RuntimeLinkQualityView | null
   engineSegments?: EngineLinkSegment[]
@@ -58,6 +61,7 @@ const selectedLinkId = computed(() => props.configuredLink?.id ?? props.runtimeQ
   ?? props.fileLink?.linkId ?? engineSegments.value[0]?.linkIds[0] ?? '')
 const subtitle = computed(() => {
   const label = reportLinkLabel(selectedLinkId.value, null, props.configuredLink?.type ?? props.link?.type)
+  if (props.oldPathQuality) return `${label} · 旧路径`
   if (engineSegments.value.length) return `${label} · ${props.engineSourceLabel ?? '引擎数据（状态未确认）'}`
   if (props.runtimeQuality) return `${label} · 本次运行 · 帧 ${props.runtimeQuality.frameId}`
   if (props.link) return `${label} · 固定帧 ${props.link.frameId}`
@@ -99,7 +103,8 @@ function segmentEndpoints(segment: EngineLinkSegment) {
 }
 
 const communicationType = computed(() => props.configuredLink ? LINK_TYPE_LABELS[props.configuredLink.type] : '暂无数据')
-const engineStatusLabel = (segment: EngineLinkSegment) => segment.error ? '异常（状态未知）'
+const engineStatusLabel = (segment: EngineLinkSegment) => isBeyondLineOfSightError(segment.error) ? '中断（超视距）'
+  : segment.error ? '异常（状态未知）'
   : segment.status === 'UP' ? '正常' : segment.status === 'DEGRADED' ? '劣化' : segment.status === 'DOWN' ? '中断' : '未知'
 const runtimeLossFields = [
   { key: 'freeSpaceLossDb', label: '自由空间损耗' },
@@ -122,6 +127,16 @@ const canonicalStatusLabel = computed(() => ({
 
 const freshnessLabel = computed(() => (props.link?.ageMs === 0 ? '新鲜' : '存在延迟'))
 const stale = computed(() => props.link !== null && props.link.ageMs > 0)
+const otherFrameParameters = computed(() => {
+  if (props.engineFrame || props.oldPathQuality) return {}
+  const measurement = runtimeMeasurement.value
+  if (measurement) return { input: measurement.quality.inputTrace, distanceM: measurement.distanceMeters }
+  const record = !stale.value && props.link?.detailed
+  return record ? {
+    input: { frequencyGHz: record.frequency / 1000, bandwidthMHz: record.bandwidth, dataRateMbps: record.dataRate },
+    distanceM: record.distance,
+  } : {}
+})
 
 /**
  * 把链路状态原因转换为中文说明。
@@ -167,9 +182,20 @@ function reasonLabel(reason: string): string {
       </el-radio-button>
     </el-radio-group>
 
+    <div v-if="oldPathQuality" class="link-quality-dialog__body" data-testid="link-detail-old-path">
+      <strong>旧路径 · 已切出</strong>
+      <p v-if="oldPathQuality.lastReport">
+        最后一次链路质量：{{ RUNTIME_STATUS_LABELS[oldPathQuality.lastReport.status] }}
+        · 帧 {{ oldPathQuality.lastReport.frameId }} · {{ reportTime(oldPathQuality.lastReport.simulationTime) }}
+        <span v-if="oldPathQuality.lastReport.ber != null"> · 误码率(BER)：{{ formatBer(oldPathQuality.lastReport.ber) }}</span>
+      </p>
+      <p v-else>最后一次链路质量：暂无测量记录</p>
+      <p v-if="oldPathQuality.switchStatus">切出记录中的状态：{{ RUNTIME_STATUS_LABELS[oldPathQuality.switchStatus] }}</p>
+    </div>
+
     <div v-if="engineSegments.length" class="link-quality-dialog__body link-quality-dialog__runtime" data-testid="link-detail-engine-segments">
       <p>链路体制：{{ communicationType }}。来源帧 {{ engineFrame?.frameId ?? '暂无数据' }} · 源仿真时刻 {{ engineFrame ? reportTime(engineFrame.simulationTime) : '暂无数据' }}。以下是各段质量，不代表整条链路。</p>
-      <article v-for="(segment, index) in engineSegments" :key="`${segment.linkId}:${index}`" class="engine-segment">
+      <article v-for="(segment, index) in engineSegments" :key="`${engineFrame?.runId}:${engineFrame?.engineEpoch}:${segment.linkId}:${index}`" class="engine-segment">
         <strong>{{ endpointLabel(segment.sourcePlatformId, segment.sourceName, segment.sourcePort) }} → {{ endpointLabel(segment.targetPlatformId, segment.targetName, segment.targetPort) }}</strong>
         <section
           v-if="segmentEvidence(segment).shouldShow"
@@ -187,14 +213,9 @@ function reasonLabel(reason: string): string {
           <ul v-if="segmentEvidence(segment).jammers.length" class="link-jamming-evidence__jammers">
             <li v-for="jammer in segmentEvidence(segment).jammers" :key="jammer.key">
               <strong>{{ jammer.jammerName }}</strong>
-              <span v-if="jammer.modeLabel" class="link-jamming-evidence__badge">{{ jammer.modeLabel }}</span>
               <span v-if="jammer.freqMatchNote" class="link-jamming-evidence__badge link-jamming-evidence__badge--freq">{{ jammer.freqMatchNote }}</span>
-              <span class="link-jamming-evidence__specs">
-                <template v-if="jammer.distanceKm !== null">距接收端 {{ jammer.distanceKm.toFixed(2) }} km</template>
-                <template v-if="jammer.eirpDbw !== null"> · 干扰 EIRP {{ Number(jammer.eirpDbw.toFixed(1)) }} dBW</template>
-                <template v-if="jammer.lossDb !== null"> · 干扰路径损耗 {{ Number(jammer.lossDb.toFixed(2)) }} dB</template>
-                <template v-if="jammer.frequencyGHz !== null"> · 干扰频段 {{ Number(jammer.frequencyGHz.toFixed(3)) }} GHz</template>
-              </span>
+              <span v-if="jammer.eirpDbw !== null" class="link-jamming-evidence__specs">干扰 EIRP {{ Number(jammer.eirpDbw.toFixed(1)) }} dBW</span>
+              <span v-if="jammer.lossDb !== null" class="link-jamming-evidence__specs">干扰路径损耗 {{ Number(jammer.lossDb.toFixed(2)) }} dB</span>
             </li>
           </ul>
         </section>
@@ -202,23 +223,18 @@ function reasonLabel(reason: string): string {
           <div><dt>引擎状态</dt><dd>{{ engineStatusLabel(segment) }}</dd></div>
           <div><dt>干信比(GXB)</dt><dd>{{ optionalMetric(segment.quality.gxbDb, 2, ' dB') }}</dd></div>
           <div><dt>误码率(BER)</dt><dd>{{ segment.quality.ber === null ? '暂无数据' : formatBer(segment.quality.ber) }}</dd></div>
-          <div><dt>发射辐射功率</dt><dd>{{ optionalMetric(segment.inputTrace.eirpDbw, 2, ' dBW') }}</dd></div>
           <div><dt>抗干扰余量</dt><dd>{{ optionalMetric(segment.quality.marginDb, 2, ' dB') }}</dd></div>
           <div><dt>干扰损耗</dt><dd>{{ optionalMetric(segment.losses.jammingDb, 2, ' dB') }}</dd></div>
           <div><dt>总复合损耗（引擎原值）</dt><dd>{{ optionalMetric(segment.losses.totalDb, 2, ' dB') }}</dd></div>
           <div><dt>雨衰损耗</dt><dd>{{ optionalMetric(segment.losses.rainDb, 2, ' dB') }}</dd></div>
           <div><dt>云衰损耗</dt><dd>{{ optionalMetric(segment.losses.cloudDb, 2, ' dB') }}</dd></div>
-          <div><dt>频率</dt><dd>{{ optionalMetric(segment.inputTrace.frequencyGHz, 3, ' GHz') }}</dd></div>
-          <div><dt>数据率</dt><dd>{{ optionalMetric(segment.inputTrace.dataRateMbps, 3, ' Mbit/s') }}</dd></div>
           <div><dt>{{ engineSegmentDelay(segment).label }}</dt><dd>{{ engineSegmentDelay(segment).value }}</dd></div>
-          <div><dt>传输距离</dt><dd>{{ optionalMetric(segment.distanceM === null ? null : segment.distanceM / 1000, 2, ' km') }}</dd></div>
+          <div v-if="segment.quality.delayMs != null && segment.quality.delay != null"><dt>时延（原值，单位待确认）</dt><dd>{{ segment.quality.delay }}</dd></div>
         </dl>
+        <LinkFrameParameters :input="segment.inputTrace" :distance-m="segment.distanceM" :devices="engineFrame?.jammers" :platform-label="platformLabel" />
         <details>
-          <summary>分项损耗与通信参数</summary>
-          <section v-for="group in engineSegmentQualityDetails(segment)" :key="group.title">
-            <h4>{{ group.title }}</h4>
-            <dl class="link-quality-dialog__grid"><div v-for="(item, index) in group.rows" :key="index"><dt>{{ item[0] }}</dt><dd>{{ item[1] }}</dd></div></dl>
-          </section>
+          <summary>分项损耗</summary>
+          <dl class="link-quality-dialog__grid"><div v-for="[label, reading] in engineSegmentLossRows(segment.losses)" :key="label"><dt>{{ label }}</dt><dd>{{ reading }}</dd></div></dl>
         </details>
         <details class="link-frame-check" data-testid="link-frame-check">
           <summary>同帧核对</summary>
@@ -248,7 +264,8 @@ function reasonLabel(reason: string): string {
                 <div><dt>仿真时刻</dt><dd>{{ engineFrame ? `${engineFrame.simulationTime} 秒` : '未提供' }}</dd></div>
                 <div><dt>模型版本</dt><dd>{{ engineFrame?.modelVersion ?? '未提供' }}</dd></div>
                 <div><dt>调制方式</dt><dd>{{ engineFrame?.modulation ?? '未提供' }}</dd></div>
-                <div v-for="[label, value] in engineSegmentInputRows(segment)" :key="label"><dt>{{ label }}</dt><dd>{{ value }}</dd></div>
+                <div v-for="[label, reading] in frameCommunicationRows(segment.inputTrace, segment.distanceM)" :key="label"><dt>{{ label }}</dt><dd>{{ frameParameterText(reading) }}</dd></div>
+                <div><dt>G/T（dB/K）</dt><dd>{{ frameParameterText(segment.inputTrace.gtDbk) }}</dd></div>
               </dl>
             </section>
           </div>
@@ -264,10 +281,7 @@ function reasonLabel(reason: string): string {
         <div><dt>信噪比 SNR</dt><dd>{{ optionalMetric(runtimeMeasurement.quality.snrDb, 2, ' dB') }}</dd></div>
         <div><dt>误码率(BER)</dt><dd>{{ runtimeMeasurement.quality.ber === null ? '暂无数据' : formatBer(runtimeMeasurement.quality.ber) }}</dd></div>
         <div><dt>干信比(GXB)</dt><dd>{{ optionalMetric(runtimeMeasurement.quality.gxbDb, 2, ' dB') }}</dd></div>
-        <div><dt>发射辐射功率</dt><dd>{{ optionalMetric(runtimeMeasurement.quality.inputTrace.eirpDbw, 2, ' dBW') }}</dd></div>
         <div><dt>路径损耗</dt><dd>{{ optionalMetric(runtimeMeasurement.losses.totalLossDb, 2, ' dB') }}</dd></div>
-        <div><dt>传输距离</dt><dd>{{ optionalMetric(runtimeMeasurement.distanceMeters === null ? null : runtimeMeasurement.distanceMeters / 1000, 2, ' km') }}</dd></div>
-        <div><dt>计算输入速率</dt><dd>{{ optionalMetric(runtimeMeasurement.quality.inputTrace.dataRateMbps, 2, ' Mbit/s') }}</dd></div>
         <div><dt>模型版本</dt><dd>{{ runtimeMeasurement.quality.modelVersion ?? '暂无数据' }}</dd></div>
         <div><dt>调制方式</dt><dd>{{ runtimeMeasurement.quality.modulation ?? '暂无数据' }}</dd></div>
         <div v-for="field in runtimeLossFields" :key="field.key"><dt>{{ field.label }}</dt><dd>{{ optionalMetric(runtimeMeasurement.losses[field.key], 2, ' dB') }}</dd></div>
@@ -285,7 +299,7 @@ function reasonLabel(reason: string): string {
         <div><dt>通信体制</dt><dd>{{ fileLink.typeLabel }}</dd></div>
         <div><dt>设备启停证据</dt><dd>{{ fileLink.deviceStatus }}</dd></div>
         <div><dt>最近登记时刻</dt><dd>{{ Math.floor(fileLink.registeredAt / 60) }}分{{ Number((fileLink.registeredAt % 60).toFixed(3)) }}秒</dd></div>
-        <div v-for="label in ['干信比(GXB)', '信噪比 SNR', '误码率(BER)', '发射辐射功率', '路径损耗', '时延', '可用率', '质量判定依据', '质量测量时刻']" :key="label"><dt>{{ label }}</dt><dd>暂无数据</dd></div>
+        <div v-for="label in ['干信比(GXB)', '信噪比 SNR', '误码率(BER)', '路径损耗', '时延', '可用率', '质量判定依据', '质量测量时刻']" :key="label"><dt>{{ label }}</dt><dd>暂无数据</dd></div>
       </dl>
     </div>
     <div v-else-if="!link && configuredLink" class="link-quality-dialog__body" data-testid="link-detail-configured">
@@ -294,14 +308,12 @@ function reasonLabel(reason: string): string {
         <div><dt>链路体制</dt><dd>{{ LINK_TYPE_LABELS[configuredLink.type] }}</dd></div>
         <div><dt>中继节点</dt><dd>{{ configuredLink.relayPlatformId ? platformLabel(configuredLink.relayPlatformId) : '不经中继' }}</dd></div>
         <div><dt>配置开关</dt><dd>{{ configuredLink.enabled === false ? '停用' : '启用' }}</dd></div>
-        <div><dt>频率</dt><dd>{{ configuredLink.frequency }} MHz</dd></div>
-        <div><dt>带宽</dt><dd>{{ configuredLink.bandwidth }} MHz</dd></div>
-        <div><dt>发射功率</dt><dd>{{ configuredLink.txPower }} W</dd></div>
-        <div><dt>发射辐射功率</dt><dd>{{ optionalMetric(configuredLink.eirpDbw, 2, ' dBW') }}</dd></div>
+        <div><dt>配置发射功率</dt><dd>{{ configuredLink.txPower }} W</dd></div>
         <div><dt>调制方式</dt><dd>{{ configuredLink.modulation }}</dd></div>
         <div><dt>误码率阈值</dt><dd>{{ formatBer(configuredLink.berThreshold) }}</dd></div>
-        <div><dt>数据速率</dt><dd>{{ (configuredLink.direction === 'REVERSE' ? configuredLink.reverseDataRate : configuredLink.forwardDataRate) ?? configuredLink.dataRate }} Mbit/s</dd></div>
-        <div v-for="label in ['干信比(GXB)', '信噪比 SNR', '误码率(BER)', '路径损耗', '时延', '可用率', '界面状态', '规范状态', '质量测量时刻']" :key="label"><dt>{{ label }}</dt><dd>暂无数据</dd></div>
+        <template v-if="!oldPathQuality">
+          <div v-for="label in ['干信比(GXB)', '信噪比 SNR', '误码率(BER)', '路径损耗', '时延', '可用率', '界面状态', '规范状态', '质量测量时刻']" :key="label"><dt>{{ label }}</dt><dd>暂无数据</dd></div>
+        </template>
       </dl>
     </div>
     <el-empty v-else-if="!link" description="未找到所选链路，未显示历史数据" :image-size="64" data-testid="link-detail-missing" />
@@ -343,21 +355,18 @@ function reasonLabel(reason: string): string {
         <div><dt>稳定帧数</dt><dd>{{ link.consecutiveFrames ?? '暂无数据' }}</dd></div>
         <div class="link-quality-dialog__wide"><dt>判定依据</dt><dd>{{ reasonLabel(link.reason) }}</dd></div>
         <template v-if="link.detailed">
-          <div><dt>传输距离</dt><dd>{{ (link.detailed.distance / 1000).toFixed(1) }} km</dd></div>
-          <div><dt>频率</dt><dd>{{ link.detailed.frequency }} MHz</dd></div>
-          <div><dt>带宽</dt><dd>{{ link.detailed.bandwidth }} MHz</dd></div>
           <div><dt>误码率阈值</dt><dd>{{ formatBer(link.detailed.berThreshold) }}</dd></div>
           <div><dt>路径损耗</dt><dd>{{ link.detailed.pathLoss }} dB</dd></div>
-          <div><dt>数据速率</dt><dd>{{ link.detailed.dataRate }} Mbit/s</dd></div>
           <div><dt>调制方式</dt><dd>{{ link.detailed.modulation }}</dd></div>
         </template>
-        <template v-else><div v-for="label in ['传输距离', '频率', '带宽', '路径损耗', '调制方式']" :key="label"><dt>{{ label }}</dt><dd>暂无数据</dd></div></template>
+        <template v-else><div v-for="label in ['路径损耗', '调制方式']" :key="label"><dt>{{ label }}</dt><dd>暂无数据</dd></div></template>
       </dl>
       <ul v-if="link.detailed?.issues?.length" aria-label="链路参数错误" data-testid="link-parameter-issues">
         <li v-for="(issue, index) in link.detailed.issues" :key="index">{{ issue.code }} · {{ issue.fieldPath }}：{{ issue.message }}</li>
       </ul>
     </div>
 
+    <LinkFrameParameters v-if="selectedLinkId && !engineSegments.length" v-bind="otherFrameParameters" :platform-label="platformLabel" />
     <details v-if="selectedLinkId && !engineSegments.length" class="link-frame-check" data-testid="link-frame-check">
       <summary>同帧核对</summary>
       <p class="link-frame-check__notice">暂无可核对的引擎帧，无法对照收发节点状态和计算输入。</p>
@@ -434,26 +443,26 @@ function reasonLabel(reason: string): string {
   font-style: normal;
 }
 
-.link-quality-dialog__grid {
+:deep(.link-quality-dialog__grid) {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.45rem;
   margin: 0.7rem 0 0;
 }
 
-.link-quality-dialog__grid div {
+:deep(.link-quality-dialog__grid > div) {
   min-width: 0;
   padding: 0.5rem 0.6rem;
   border-radius: 5px;
   background: rgba(11, 29, 45, 0.74);
 }
 
-.link-quality-dialog__grid dt {
+:deep(.link-quality-dialog__grid dt) {
   color: var(--console-text-muted);
   font-size: var(--console-font-size-min);
 }
 
-.link-quality-dialog__grid dd {
+:deep(.link-quality-dialog__grid dd) {
   margin: 0.18rem 0 0;
   color: var(--console-text);
   font-family: Consolas, "Microsoft YaHei", monospace;

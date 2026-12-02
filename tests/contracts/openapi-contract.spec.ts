@@ -156,7 +156,7 @@ describe('OpenAPI contract audit', () => {
     expect(readDemand({ ...demand, informationType: '  ' })).toBe(false)
     const old = { priority: ['SAT', 'MICROWAVE', 'DATALINK', 'LASER'],
       enabledTypes: { SAT: true, MICROWAVE: true, DATALINK: true, LASER: true },
-      enabledSatellites: { TIANTONG: false, SHENTONG: false }, switchCooldownS: 5 }
+      enabledSatellites: { TIANTONG: false }, switchCooldownS: 5 }
     expect(readSettings(old)).toBe(true)
     expect(writeSettings(old)).toBe(false)
     const current = { enabledSatellites: old.enabledSatellites, switchCooldownS: 5, enabledTypes: { ...old.enabledTypes, FIBER: true } }
@@ -164,6 +164,9 @@ describe('OpenAPI contract audit', () => {
     expect(writeSettings({ ...current, priority: [...old.priority, 'FIBER'] })).toBe(true)
     expect(readSettings(current)).toBe(true)
     expect(writeSettings(current)).toBe(true)
+    const retiredSatelliteSwitch = { ...current, enabledSatellites: { ...current.enabledSatellites, SHENTONG: false } }
+    expect(readSettings(retiredSatelliteSwitch)).toBe(false)
+    expect(writeSettings(retiredSatelliteSwitch)).toBe(false)
     expect(readSettings({ ...old, priority: ['SAT', 'MICROWAVE', 'FIBER', 'LASER'] })).toBe(false)
     expect(readSettings({ ...old, priority: ['SAT', 'SAT', 'DATALINK', 'LASER'] })).toBe(false)
     expect(readSettings({ ...old, enabledTypes: { ...old.enabledTypes, UNKNOWN: true } })).toBe(false)

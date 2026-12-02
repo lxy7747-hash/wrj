@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import type { EngineLinkSegment, EnginePathNode, LinkType, Link, EngineFrameSnapshot } from '../../contracts/domain-models'
 import { useRuntimeQualityStore, type EngineAlarmContext } from '../../stores/runtime-quality'
 import { useSimulationStore } from '../../stores/simulation'
-import { engineSegmentDisplayStatus } from '../../features/situation/engine-link-statuses'
+import { engineSegmentDisplayStatus, engineSegmentStatusLabel, formatEngineSegmentError } from '../../features/situation/engine-link-statuses'
 import { engineSegmentLossRows } from '../../features/reports/engine-segment-details'
 import { reportLinkLabel } from '../../features/reports/report-link-label'
 import { formatSimulationTime, LINK_TYPE_LABELS, PLATFORM_TYPE_LABELS, qualityNodeOptionLabel } from '../../features/situation/situation-model'
@@ -15,6 +15,7 @@ import { formatCommunicationPortLabel, formatMessageTypeLabel } from '../../feat
 import { describeSwitchReasonThreshold, summarizeSegmentJammingEvidence, type LinkCalcThresholds } from '../../features/situation/engine-narrative'
 import { formatJammerPowerValue } from '../../features/scenarios/jammer-settings'
 import { jammerPowerUnit, setJammerPowerUnit } from '../../features/scenarios/jammer-power-unit'
+import JammerFrameDetails from './JammerFrameDetails.vue'
 
 const props = defineProps<{
   section: 'quality' | 'decisions' | 'jammers' | 'events'
@@ -135,7 +136,6 @@ const ENGINE_PLATFORM_TYPE_LABELS: Record<string, string> = {
   COMMAND_VEHICLE_PLATFORM: '无人集群指挥车节点',
   REAR_COMM_PLATFORM: '公共服务平台后方节点',
   TIAN_TONG_SAT: '通信卫星（天通）',
-  SHEN_TONG_SAT: '通信卫星（神通）',
   SAT: '通信卫星',
   SATELLITE: '通信卫星',
   GROUND_JAMMER_STATION: '地面干扰设备',
@@ -374,6 +374,111 @@ function alarmTooltip(item: MergedAlarm): string {
   if (item.alarm.pathId) parts.push(`路径 ID：${item.alarm.pathId}`)
   return parts.join(' · ')
 }
+
+interface IndexedEventRoute {
+  direction: 'FORWARD' | 'REVERSE'
+  nodes: EnginePathNode[]
+  oldNodes?: EnginePathNode[]
+  sourcePlatformId: string | null
+  targetPlatformId: string | null
+}
+
+const routeByPathId = computed(() => {
+  const map = new Map<string, IndexedEventRoute>()
+  for (const route of quality.value.engineFrame?.initRouting ?? []) {
+    if (route.pathId) {
+      map.set(route.pathId, {
+        direction: route.direction,
+        nodes: route.nodes,
+        sourcePlatformId: route.sourcePlatformId,
+        targetPlatformId: route.targetPlatformId,
+      })
+    }
+  }
+  const switches = [
+    ...quality.value.engineSwitches.map(entry => entry.route),
+    ...(quality.value.engineFrame?.routing.switches ?? []),
+  ]
+  for (const route of switches) {
+    if (route.pathId) {
+      map.set(route.pathId, {
+        direction: route.direction,
+        nodes: route.nodes,
+        oldNodes: route.oldNodes.length ? route.oldNodes : undefined,
+        sourcePlatformId: route.sourcePlatformId,
+        targetPlatformId: route.targetPlatformId,
+      })
+    }
+    if (route.oldPathId && !map.has(route.oldPathId)) {
+      map.set(route.oldPathId, {
+        direction: route.direction,
+        nodes: route.oldNodes,
+        sourcePlatformId: route.sourcePlatformId,
+        targetPlatformId: route.targetPlatformId,
+      })
+    }
+  }
+  return map
+})
+
+function formatRouteChain(
+  nodes: readonly EnginePathNode[],
+  sourcePlatformId: string | null,
+  targetPlatformId: string | null,
+): string {
+  const ids = nodes.length > 0
+    ? nodes.map(node => node.platformId ?? node.platformName).filter((id): id is string => Boolean(id))
+    : [sourcePlatformId, targetPlatformId].filter((id): id is string => Boolean(id))
+  const labelsList: string[] = []
+  for (const id of ids) {
+    const resolved = name(id)
+    if (resolved && resolved !== '暂无数据' && labelsList.at(-1) !== resolved) {
+      labelsList.push(resolved)
+    }
+  }
+  return labelsList.join(' → ')
+}
+
+function eventPathDisplay(
+  event: EngineFrameSnapshot['events'][number],
+): { text: string; oldText?: string; rawId?: string } | null {
+  const targetId = event.newPathId || event.pathId || event.oldPathId
+  if (!targetId) return null
+  const routes = routeByPathId.value
+  const matched = routes.get(targetId)
+    ?? (event.pathId ? routes.get(event.pathId) : undefined)
+    ?? (event.oldPathId ? routes.get(event.oldPathId) : undefined)
+  if (matched) {
+    const direction = matched.direction === 'FORWARD' ? '前向' : '返向'
+    const chain = formatRouteChain(matched.nodes, matched.sourcePlatformId, matched.targetPlatformId)
+    const oldRoute = event.oldPathId && event.oldPathId !== targetId ? routes.get(event.oldPathId) : undefined
+    const oldChain = matched.oldNodes?.length
+      ? formatRouteChain(matched.oldNodes, matched.sourcePlatformId, matched.targetPlatformId)
+      : oldRoute
+        ? formatRouteChain(oldRoute.nodes, oldRoute.sourcePlatformId, oldRoute.targetPlatformId)
+        : ''
+    if (chain) {
+      return {
+        text: `${direction} · ${chain}`,
+        ...(oldChain && oldChain !== chain ? { oldText: oldChain } : {}),
+        rawId: targetId,
+      }
+    }
+  }
+  if (/^[0-9a-f-]{16,}$/iu.test(targetId)) {
+    return { text: `未知路径（编号 ${shortIdentifier(targetId)}）`, rawId: targetId }
+  }
+  return { text: targetId, rawId: targetId }
+}
+
+function eventParticipantsText(event: EngineFrameSnapshot['events'][number]): string {
+  const uavList = (event.uavIds.length ? event.uavIds : event.uavNames).map(name).filter(item => item !== '暂无数据')
+  const jammerList = (event.jammerIds.length ? event.jammerIds : event.jammerNames).map(name).filter(item => item !== '暂无数据')
+  const parts: string[] = []
+  if (uavList.length) parts.push(`任务机：${uavList.join('、')}`)
+  if (jammerList.length) parts.push(`干扰站：${jammerList.join('、')}`)
+  return parts.join(' · ')
+}
 </script>
 
 <template>
@@ -415,9 +520,9 @@ function alarmTooltip(item: MergedAlarm): string {
         <article v-for="link in filteredLinks" :key="segmentKey(link)" class="quality-card" role="listitem" :data-link-id="link.linkId">
           <header class="quality-card-heading" :title="`引擎上报：${label(link.status)}`">
             <strong>{{ name(link.sourcePlatformId) }} → {{ name(link.targetPlatformId) }}</strong>
-            <el-tag :type="statusTagTypes[displayedStatus(link)]">{{ link.error ? '异常（状态未知）' : label(displayedStatus(link)) }}</el-tag>
+            <el-tag :type="statusTagTypes[displayedStatus(link)]">{{ engineSegmentStatusLabel(link, props.berThresholds) }}</el-tag>
           </header>
-          <p v-if="link.error" class="quality-card-error" role="alert">{{ link.error }}</p>
+          <p v-if="link.error" class="quality-card-error" role="alert">{{ formatEngineSegmentError(link.error) }}</p>
           <dl class="quality-card-metrics">
             <div><dt>干信比(GXB)（dB）</dt><dd>{{ value(link.quality.gxbDb) }}</dd></div>
             <div><dt>误码率(BER)</dt><dd>{{ value(link.quality.ber) }}</dd></div>
@@ -639,7 +744,7 @@ function alarmTooltip(item: MergedAlarm): string {
       </section>
     </template>
     <template v-else-if="section === 'jammers'">
-      <p v-if="!quality.engineFrame.jammers.length" class="jammer-card__empty">暂无数据</p>
+      <p v-if="!quality.engineFrame.jammers.length" class="jammer-card__empty">未侦测到目标</p>
       <template v-else>
         <div v-if="!props.hidePowerUnitToggle" class="jammer-list-toolbar">
           <span class="jammer-list-toolbar__label">功率单位</span>
@@ -656,10 +761,11 @@ function alarmTooltip(item: MergedAlarm): string {
           </el-radio-group>
         </div>
         <div class="jammer-card-list" role="list" aria-label="干扰与侦测设备">
-        <article v-for="(jammer, index) in quality.engineFrame.jammers" :key="jammer.platformId ?? jammer.name ?? index" class="jammer-card" role="listitem">
+        <article v-for="(jammer, index) in quality.engineFrame.jammers" :key="`${quality.engineFrame.runId}:${quality.engineFrame.engineEpoch}:${jammer.platformId ?? ''}:${jammer.name ?? index}`" class="jammer-card" role="listitem">
           <header class="jammer-card__head">
-            <strong>{{ name(jammer.platformId) }}</strong>
+            <strong>{{ name(jammer.platformId ?? jammer.name) }}</strong>
             <div class="jammer-card__tags">
+              <JammerFrameDetails :name="name(jammer.platformId ?? jammer.name)" :device="jammer">设备详情</JammerFrameDetails>
               <el-tag size="small" :type="jammer.deviceStatus === 'ON' ? 'danger' : 'info'" effect="plain">{{ label(jammer.deviceStatus) }}</el-tag>
               <el-tag size="small" :type="isJammerDetected(jammer) ? 'warning' : 'info'" effect="plain" data-testid="jammer-detect-status">{{ detectStatusLabel(jammer) }}</el-tag>
             </div>
@@ -773,9 +879,17 @@ function alarmTooltip(item: MergedAlarm): string {
     </template>
     <template v-else>
       <p v-if="!quality.engineEvents.length">暂无数据</p>
-      <article v-for="(item, index) in quality.engineEvents" :key="index">
+      <article v-for="(item, index) in quality.engineEvents" :key="index" class="engine-event-item">
         <strong>{{ formatSimulationTime(item.simulationTime) }} · {{ label(item.event.type) }}</strong>
-        <p>路径：{{ value(item.event.pathId) }}</p><p>任务机：{{ item.event.uavIds.map(name).join('、') || '暂无数据' }} · 干扰站：{{ item.event.jammerIds.map(name).join('、') || '暂无数据' }}</p>
+        <template v-if="eventPathDisplay(item.event)">
+          <p class="engine-event-item__path" :title="eventPathDisplay(item.event)?.rawId ? `路径 ID：${eventPathDisplay(item.event)?.rawId}` : undefined">
+            路径：{{ eventPathDisplay(item.event)!.text }}
+          </p>
+          <p v-if="eventPathDisplay(item.event)!.oldText" class="engine-event-item__old-path">
+            原路径：{{ eventPathDisplay(item.event)!.oldText }}
+          </p>
+        </template>
+        <p v-if="eventParticipantsText(item.event)" class="engine-event-item__actors">{{ eventParticipantsText(item.event) }}</p>
       </article>
     </template>
   </section>
@@ -786,6 +900,9 @@ function alarmTooltip(item: MergedAlarm): string {
 .engine-evidence__source { color: #4bd9f2; font-variant-numeric: tabular-nums; }
 .engine-evidence article { padding: 10px 0; border-bottom: 1px solid #244455; }
 .engine-evidence p { margin: 6px 0; }
+.engine-event-item__path { color: #d8eefc; }
+.engine-event-item__old-path { color: var(--el-text-color-secondary, #8aa6b8); font-size: 11.5px; }
+.engine-event-item__actors { color: var(--el-text-color-secondary, #9cb8ca); }
 .quality-card-view { margin: 4px 0 8px; }
 .engine-evidence__note { color: var(--el-text-color-secondary); }
 .engine-evidence__switch-before { color: #f5b942; }
@@ -800,9 +917,9 @@ function alarmTooltip(item: MergedAlarm): string {
 .jammer-unit-switch :deep(.el-radio-button__inner) { padding: 2px 8px; font-size: 11px; line-height: 1.3; }
 .jammer-card-list { display: grid; gap: 10px; padding-bottom: 8px; }
 .engine-evidence .jammer-card { padding: 10px; border: 1px solid #244455; border-radius: 6px; background: rgba(5, 20, 32, .38); }
-.jammer-card__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
-.jammer-card__head strong { min-width: 0; color: var(--console-text, #e7f0f8); font-size: 13px; line-height: 1.4; }
-.jammer-card__tags { display: flex; flex-shrink: 0; align-items: center; gap: 4px; }
+.jammer-card__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.jammer-card__head strong { min-width: 0; overflow-wrap: anywhere; color: var(--console-text, #e7f0f8); font-size: 13px; line-height: 1.4; }
+.jammer-card__tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .jammer-card__metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; margin: 0; }
 .jammer-card__metrics > div { min-width: 0; }
 .jammer-card__metric-wide { grid-column: 1 / -1; }

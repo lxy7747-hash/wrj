@@ -7,6 +7,15 @@ import { createTemplateScenario } from '../fixtures/template-scenario'
 import { annotateScriptSectionLines } from '../../src/features/scenarios/script-inline-comments'
 
 describe('脚本预览前端中文注释（仅视觉展示）', () => {
+  it('时序注释用完整 UTC 日期和中文单位，脚本保留原始命令', () => {
+    const lines = ['start_date nov 30 2026', 'start_time 23:59:59', 'end_time 2 sec', 'mover TEST', 'update_interval 1 sec', 'end_mover',
+      'add processor link_calc TEST', 'update_interval 5 sec', 'end_processor']
+    const comments = annotateScriptSectionLines('setup.txt', lines)
+    expect(comments[0]?.comment).toContain('2026-11-30 23:59:59 UTC')
+    expect(comments[2]?.comment).toContain('2026-12-01 00:00:01 UTC（总时长 2 秒）')
+    expect(comments[4]?.comment).toContain('平台运动更新步长：1 秒')
+    expect(comments[7]?.comment).toContain('链路计算周期：5 秒')
+  })
   it('按六大验收类别准确注释平台、运动、通信、传感器、干扰与时序，并区分上下文', () => {
     const draft = createTemplateScenario()
     const firstUav = draft.config.platforms.find(p => p.type === 'FORWARD_RELAY_NODE' || p.type === 'AIRBORNE_MISSION_CLUSTER')!

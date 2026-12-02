@@ -55,7 +55,15 @@ const devices = computed(() => {
     @update:model-value="!$event && emit('close')"
   >
     <div v-if="template && config" class="template-detail-content" data-testid="template-detail">
-      <h4 class="template-detail-name">{{ template.name }}</h4>
+      <div class="template-detail-hero">
+        <h4 class="template-detail-name">{{ template.name }}</h4>
+        <div class="template-detail-pills">
+          <span class="template-detail-pill template-detail-pill--version">v{{ template.version }}</span>
+          <span class="template-detail-pill">节点 {{ config.platforms.length }}</span>
+          <span class="template-detail-pill">链路 {{ config.links.length }}</span>
+          <span class="template-detail-pill">引用 {{ template.referenceCount }}</span>
+        </div>
+      </div>
       <el-tabs v-model="activeTab" class="template-detail-tabs">
         <el-tab-pane name="overview" label="概况">
           <el-descriptions :column="2" border class="template-overview" data-testid="template-detail-overview">
@@ -169,7 +177,50 @@ const devices = computed(() => {
   overscroll-behavior: contain;
 }
 
-.template-detail-name { margin: 0 0 8px; font-size: 16px; overflow-wrap: anywhere; }
+.template-detail-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.85rem;
+  margin-bottom: 0.65rem;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid color-mix(in srgb, var(--console-border, var(--el-border-color)) 85%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--console-surface-muted, rgba(13, 27, 42, 0.55)) 75%, transparent);
+  flex-shrink: 0;
+}
+
+.template-detail-name {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.template-detail-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.template-detail-pill {
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--console-border, var(--el-border-color)) 85%, transparent);
+  background: rgba(100, 116, 139, 0.14);
+  color: var(--console-text-muted, var(--el-text-color-secondary));
+  font-size: 12px;
+  font-family: Consolas, "SFMono-Regular", monospace;
+}
+
+.template-detail-pill--version {
+  border-color: rgba(56, 189, 248, 0.34);
+  background: rgba(14, 116, 144, 0.2);
+  color: #7dd3fc;
+}
+
 .template-overview :deep(.el-descriptions__content) { overflow-wrap: anywhere; }
 .template-description { white-space: pre-wrap; }
 .template-phase-title { margin: 16px 0 8px; font-size: 14px; }

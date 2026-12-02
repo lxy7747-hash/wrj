@@ -55,7 +55,7 @@ const NODES: SituationMapNode[] = [
   { platformId: 'CMD-01', name: '地面指挥车', type: 'GROUND_CLUSTER_COMMAND_NODE', longitude: 120.0, latitude: 25.0, altitude: 50, speed: 0 },
   { platformId: 'RELAY-01', name: '前出中继', type: 'FORWARD_RELAY_NODE', longitude: 120.5, latitude: 25.0, altitude: 8000, speed: 60 },
   { platformId: 'UAV-01', name: '任务无人机01', type: 'AIRBORNE_MISSION_CLUSTER', longitude: 121.0, latitude: 25.0, altitude: 5000, speed: 70 },
-  { platformId: 'SAT-01', name: '神通卫星', type: 'COMM_SATELLITE', satelliteType: 'SHENTONG', longitude: 120.0, latitude: 0.0, altitude: 35_786_000, speed: 0 },
+  { platformId: 'SAT-01', name: '天通卫星', type: 'COMM_SATELLITE', satelliteType: 'TIANTONG', longitude: 120.0, latitude: 0.0, altitude: 35_786_000, speed: 0 },
   { platformId: 'REAR-01', name: '后方指挥节点', type: 'REAR_COMMAND_NODE', longitude: 119.5, latitude: 25.0, altitude: 20, speed: 0 },
 ]
 

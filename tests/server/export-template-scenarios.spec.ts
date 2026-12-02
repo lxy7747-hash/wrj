@@ -17,8 +17,8 @@ afterEach(() => { vi.restoreAllMocks(); nodeProcess.exitCode = exitCode })
 
 it('50 节点快照按场景动态生成 mission_uav 实例并导出，不再受模板 3 架无人机限制', async () => {
   await import('../../scripts/' + 'export-template-20261106-scenarios.js')
-  expect(nodeProcess.exitCode).not.toBe(1)
   expect(console.error).not.toHaveBeenCalled()
+  expect(nodeProcess.exitCode).not.toBe(1)
   expect(mkdir).toHaveBeenCalledTimes(1)
   expect(writeFile).toHaveBeenCalledTimes(3)
 })

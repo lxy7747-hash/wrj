@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import latest from '../fixtures/engine-frame/websocket-latest.json'
 import alarmSample from '../fixtures/engine-frame/websocket-new/fream_chenge3.json'
 import { adaptEngineFrameSnapshot } from '../../src/features/data-exchange/engine-frame-snapshot'
-import { latestMapSwitches } from '../../src/features/situation/engine-route-highlights'
+import { latestMapSwitches, resolveRetainedOutageStatuses } from '../../src/features/situation/engine-route-highlights'
 const { EngineFrameSqliteStorage } = await import('../../server/local/' + 'engine-frame-sqlite.js')
 const { createEngineFrameArchive } = await import('../../server/local/' + 'engine-frame-archive.js')
 const { mkdtemp, rm, readFile, writeFile, readdir } = await import('node:fs/' + 'promises')
@@ -135,6 +135,44 @@ it('直接定位、后续普通帧和倒放均按事件帧证据标注，只保�
   expect(await map(1)).toEqual({})
   expect(await map(2)).toEqual({ L1: 'BEFORE', L2: 'AFTER' })
   expect(await map(3, 1)).toEqual({})
+})
+
+it('回放保留各条旧链路的中断，区分同帧切换，回退时不带入未来事件', async () => {
+  const { archive, database } = await setup()
+  const session = await archive.begin(scope)
+  const targets = ['A', 'B', 'C', 'D']
+  const nodes = (target: string, port: string) => [
+    { platformId: 'S', platformName: 'S', inPort: null, outPort: port },
+    { platformId: target, platformName: target, inPort: port, outPort: null },
+  ]
+  for (const time of [0, 1, 2, 3, 4]) {
+    const value = frame(time)
+    const segment = value.links[0]!
+    value.links = targets.map(target => {
+      const port = time >= (target === 'A' ? 1 : 2) ? 'new' : 'old'
+      const id = target + '-' + port
+      return { ...segment, linkId: id, linkIds: [id], sourcePlatformId: 'S', targetPlatformId: target, sourcePort: port, targetPort: port }
+    })
+    const switchingTargets = time === 1 ? ['A'] : time === 2 ? ['B', 'C', 'D'] : []
+    value.routing.switches = switchingTargets.map(target => ({
+      pathId: target + '-new', oldPathId: target + '-old', direction: 'FORWARD',
+      sourceName: 'S', sourcePlatformId: 'S', targetName: target, targetPlatformId: target,
+      transTypes: [], oldNodes: nodes(target, 'old'), nodes: nodes(target, 'new'),
+      reasons: target === 'D' ? [] : [{ linkId: null, reasons: ['ber_switch'] }],
+    }))
+    await session.append(value)
+  }
+  await session.close()
+  const outages = async (time: number) => {
+    const history = await database.replay(scope, time)
+    return Object.fromEntries(resolveRetainedOutageStatuses(history.engineFrame, history.engineSwitches))
+  }
+  const all = { 'A-old': 'DOWN', 'B-old': 'DOWN', 'C-old': 'DOWN' }
+  expect(await outages(3)).toEqual(all)
+  expect(await outages(4)).toEqual(all)
+  expect(await outages(1)).toEqual({ 'A-old': 'DOWN' })
+  expect(await outages(0)).toEqual({})
+  expect(await outages(2)).toEqual(all)
 })
 
 it.each(['append', 'complete'] as const)('数据库 %s 失败保留文件与待写帧，停止重试后只存一份', async method => {

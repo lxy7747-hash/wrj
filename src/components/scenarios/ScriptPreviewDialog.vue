@@ -631,7 +631,7 @@ async function jumpToSource(
                   <ul v-else class="script-review-list">
                     <li v-for="(row, index) in group.rows" :key="index" class="script-review-row">
                       <div class="script-review-description">
-                        <strong>{{ row.fieldPath === 'references.entry' ? '入口引用' : formatValidationFieldLabel(row.fieldPath, draft.config) }}</strong>
+                        <strong>{{ row.label ?? (row.fieldPath === 'references.entry' ? '入口引用' : formatValidationFieldLabel(row.fieldPath, draft.config)) }}</strong>
                         <p>{{ row.detail }}</p>
                       </div>
                       <span class="script-review-state" :class="`is-${row.status}`">{{ statusLabels[row.status] }}</span>
@@ -640,7 +640,7 @@ async function jumpToSource(
                         type="button"
                         class="script-review-link"
                         data-testid="script-acceptance-source"
-                        @click="jumpToSource(row.location, row.group)"
+                        @click="jumpToSource(row.location, row.sourceCategory ?? row.group)"
                       >
                         {{ row.location.fileName === 'mapping.json' ? '清单 ' : '' }}{{ row.location.fileName }}:{{ lineLabel(row.location.fileLine, row.location) }}
                       </button>

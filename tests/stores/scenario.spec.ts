@@ -80,52 +80,46 @@ describe('JSON 文本语法定位', () => {
 })
 
 describe('链路新增参数边界', () => {
-  it('旧双选或均未选使用天通默认值，参与原因优先显示链路停用', () => {
+  it('单卫星场景仅保留天通卫星开关，参与原因优先显示链路停用', () => {
     const config = structuredClone(fixtureSource.scenario) as ScenarioConfig
     const tiantong = config.platforms.find(p => p.satelliteType === 'TIANTONG')!
-    const shentong = { ...structuredClone(tiantong), id: 'SAT-ST', satelliteType: 'SHENTONG' as const }
-    config.platforms.push(shentong)
     config.linkSettings = readLinkSettings(config)
-    for (const enabled of [true, false]) {
-      config.linkSettings.enabledSatellites = { TIANTONG: enabled, SHENTONG: enabled }
-      expect(readLinkSettings(config).enabledSatellites).toEqual({ TIANTONG: true, SHENTONG: false })
-      expect(config.linkSettings.enabledSatellites).toEqual({ TIANTONG: enabled, SHENTONG: enabled })
-    }
     const link = { ...config.links.find(l => l.type === 'SAT')!, sourcePlatformId: tiantong.id, targetPlatformId: 'UAV-01', enabled: true }
     const settings = readLinkSettings(config)
+    expect(settings.enabledSatellites).toEqual({ TIANTONG: true })
     expect(getLinkExclusionReason(link, settings, config.platforms)).toBeNull()
-    expect(getLinkExclusionReason({ ...link, sourcePlatformId: shentong.id }, settings, config.platforms)).toBe('神通卫星')
-    settings.enabledSatellites = { TIANTONG: false, SHENTONG: true }
+    settings.enabledSatellites = { TIANTONG: false }
     expect(getLinkExclusionReason(link, settings, config.platforms)).toBe('天通卫星')
     expect(isConfiguredLinkEnabled(link, settings, config.platforms)).toBe(false)
     expect(getLinkExclusionReason({ ...link, enabled: false }, settings, config.platforms)).toBe('链路停用')
     expect(getLinkExclusionReason({ ...link, type: 'MICROWAVE', sourcePlatformId: 'CMD-01', relayPlatformId: null }, settings, config.platforms)).toBeNull()
   })
 
-  it('中继卫星默认选择天通，显式开关原样保留，无实体时不启用', () => {
+  it('中继卫星默认选择天通，显式开关原样保留且剥离历史神通字段，无实体时不启用', () => {
     const config = structuredClone(fixtureSource.scenario) as ScenarioConfig
-    config.platforms.push({ ...structuredClone(config.platforms.find(p => p.satelliteType === 'TIANTONG')!), id: 'SAT-ST', satelliteType: 'SHENTONG' })
-    expect(readLinkSettings(config).enabledSatellites).toEqual({ TIANTONG: true, SHENTONG: false })
-    expect(readLinkSettings({ platforms: [] }).enabledSatellites).toEqual({ TIANTONG: false, SHENTONG: false })
+    expect(readLinkSettings(config).enabledSatellites).toEqual({ TIANTONG: true })
+    expect(readLinkSettings({ platforms: [] }).enabledSatellites).toEqual({ TIANTONG: false })
     config.linkSettings = readLinkSettings(config)
-    config.linkSettings.enabledSatellites = { TIANTONG: false, SHENTONG: true }
+    config.linkSettings.enabledSatellites = { TIANTONG: false }
     const settings = readLinkSettings(config)
-    expect(settings.enabledSatellites).toEqual({ TIANTONG: false, SHENTONG: true })
-    settings.enabledSatellites.SHENTONG = false
-    expect(config.linkSettings.enabledSatellites.SHENTONG).toBe(true)
+    expect(settings.enabledSatellites).toEqual({ TIANTONG: false })
+    settings.enabledSatellites.TIANTONG = true
+    expect(config.linkSettings.enabledSatellites.TIANTONG).toBe(false)
   })
 
   it('兼容旧场景，拒绝非法数值、编码和卫星开关', () => {
     const config = structuredClone(fixtureSource.scenario) as ScenarioConfig
     expect(inspectScenarioConfig(config).result.valid).toBe(true)
     config.linkSettings = readLinkSettings(config)
-    config.linkSettings.enabledSatellites.SHENTONG = true
+    config.platforms = config.platforms.filter(p => p.type !== 'COMMUNICATION_SATELLITE')
+    config.links = config.links.filter(l => l.type !== 'SAT')
+    config.linkSettings.enabledSatellites.TIANTONG = true
     config.linkSettings.enabledTypes = { SAT: 'true' as never, MICROWAVE: true, DATALINK: true, LASER: true, FIBER: true }
     config.linkSettings.switchCooldownS = -1
     Object.assign(config.links[0]!, { enabled: 'true', antennaGainCorrectionDb: NaN, antiJammingGainDb: -1, spatialIsolationDb: Infinity })
     const paths = inspectScenarioConfig(config).result.errors.map(e => e.fieldPath)
     expect(paths).toEqual(expect.arrayContaining([
-      'linkSettings.enabledSatellites.SHENTONG', 'linkSettings.enabledTypes.SAT', 'linkSettings.switchCooldownS',
+      'linkSettings.enabledSatellites.TIANTONG', 'linkSettings.enabledTypes.SAT', 'linkSettings.switchCooldownS',
       'links[0].enabled', 'links[0].antennaGainCorrectionDb', 'links[0].antiJammingGainDb', 'links[0].spatialIsolationDb',
     ]))
     const retiredCoding = structuredClone(fixtureSource.scenario) as ScenarioConfig
@@ -815,8 +809,11 @@ describe('P2-6 场景模板 Store', () => {
     expect(await store.updateTemplate(extended.templateId, '更新')).toBe(true)
     expect(JSON.parse(fetchSpy.mock.calls.at(-1)![1].body).uiExtensions).toEqual(saved.uiExtensions)
     const exported = await store.exportTemplate(extended.templateId)
-    expect(JSON.parse(exported!).uiExtensions).toEqual(saved.uiExtensions)
-    expect(await store.importTemplate(exported!)).toBe(true)
+    const oldFile = JSON.parse(exported!)
+    expect(oldFile.uiExtensions).toEqual(saved.uiExtensions)
+    oldFile.config.deviceParameters = { ports: { SHEN_TONG_SAT: {} }, commPorts: { SHEN_TONG_SAT: {} } }
+    expect(await store.importTemplate(JSON.stringify(oldFile))).toBe(true)
+    expect(JSON.parse(fetchSpy.mock.calls.at(-1)![1].body).config.deviceParameters).toEqual({ ports: {}, commPorts: {} })
     expect(JSON.parse(fetchSpy.mock.calls.at(-1)![1].body).uiExtensions).toEqual(saved.uiExtensions)
     fetchSpy.mockResolvedValueOnce(jsonResponse(success({ ...extended, uiExtensions: { jammers: [], sensors: [] } })))
     expect(await store.loadTemplate(extended.templateId)).toBeUndefined()

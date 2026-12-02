@@ -5,9 +5,9 @@ import {
 } from '../../src/features/scenarios/link-calc-defaults'
 
 describe('《与前端字段确认说明》默认值', () => {
-  it('link_calc 阈值与编码缺省为 1e-5 / 1e-6 / 1e-7、30 km、无编码，显式值优先', () => {
+  it('link_calc 阈值与编码缺省为 1e-5 / 1e-6 / 1e-7、30 km、无编码、1 秒周期，显式值优先', () => {
     expect(readLinkCalcSettings(undefined)).toEqual({ emergencyThreshold: 1e-5, warningThreshold: 1e-6, valueThresholdBer: 1e-7,
-      jammingRangeKm: 30, channelEncodingScheme: 0, updateIntervalS: 2 })
+      jammingRangeKm: 30, channelEncodingScheme: 0, updateIntervalS: 1 })
     expect(readLinkCalcSettings({ channelEncodingScheme: -1 }).channelEncodingScheme).toBe(-1)
   })
 
@@ -37,7 +37,6 @@ describe('《与前端字段确认说明》默认值', () => {
     const satellite = { id: 'SAT-01', type: 'COMMUNICATION_SATELLITE', satelliteType: 'TIANTONG' } as Platform
     const link = { type: 'SAT' as const, sourcePlatformId: 'CMD-01', targetPlatformId: 'SAT-01', relayPlatformId: null }
     expect(fixedLinkDataRate(link, [satellite])).toBe(0.016)
-    expect(fixedLinkDataRate(link, [{ ...satellite, satelliteType: 'SHENTONG' }])).toBe(16)
     expect(fixedLinkDataRate({ ...link, type: 'MICROWAVE' }, [])).toBe(80)
     expect(fixedLinkDataRate({ ...link, type: 'DATALINK' }, [])).toBeNull()
   })

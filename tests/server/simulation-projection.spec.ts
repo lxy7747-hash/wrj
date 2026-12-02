@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { dbmToWatts, JAMMER_POWER_DBM } from '../../src/features/scenarios/jammer-settings'
 import type { DeterministicFixtureSet, DetectionEvent, JammingDecision, JammerPlanSaved, JammerRuntimeParameters, JammerState, ScenarioDraft, SimulationCommand, SimulationRun, SwitchEvent, SyncResult, TelemetryFrame } from '../../src/contracts/domain-models'
 
 type ProjectionResult<T> = { ok: true; data: T } | { ok: false; code: string; status: number; fieldPath?: string }
@@ -282,12 +283,13 @@ describe('P3-1 仿真服务端投影', () => {
     })
   })
 
-  it('遍历 -10～+30 dBm 九档并按合同 W 往返，拒绝越档与非法输入', () => {
+  it('合法档位按合同 W 往返，拒绝越档与非法输入', () => {
     const { simulations } = projections()
-    const tiers = [-10, -5, 0, 5, 10, 15, 20, 25, 30]
+    const { min, max, step } = JAMMER_POWER_DBM
+    const tiers = [-10, -5, 0, 5, 10, 15, 20, 25, 30, max]
     const expectedWatts: Record<number, number> = {
       '-10': 0.0001, '-5': 10 ** (-3.5), '0': 0.001, '5': 10 ** (-2.5), '10': 10 ** (-2),
-      '15': 10 ** (-1.5), '20': 0.1, '25': 10 ** (-0.5), '30': 1,
+      '15': 10 ** (-1.5), '20': 0.1, '25': 10 ** (-0.5), '30': 1, [max]: dbmToWatts(max),
     }
     for (const dbm of tiers) {
       const watts = 10 ** ((dbm - 30) / 10)
@@ -298,8 +300,7 @@ describe('P3-1 仿真服务端投影', () => {
       expect(result.ok).toBe(true)
       if (result.ok) expect(result.data.power).toBeCloseTo(watts, 10)
     }
-    // +40 dBm(10 W)、-15 dBm 与非档位瓦数必须拒绝。
-    for (const power of [10, 10 ** ((40 - 30) / 10), 10 ** ((-15 - 30) / 10), 2, 0.0005]) {
+    for (const power of [dbmToWatts(max + step), dbmToWatts(min - step), 2, 0.0005]) {
       expect(simulations.controlJammer('TASK-001', 'JAM-WB-01-TX', {
         enabled: true, frequency: 2200, bandwidth: 40, power, direction: 360, duration: 1200,
       })).toMatchObject({ ok: false, code: 'OUT_OF_RANGE', fieldPath: 'power' })

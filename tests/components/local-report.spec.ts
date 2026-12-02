@@ -30,6 +30,22 @@ async function expandedTimeline(wrapper: VueWrapper) {
 }
 
 describe('本地文件报告页面与信任边界', () => {
+  it('进入汇总直接展示冻结对比，历史时长缺失时显示未记录', async () => {
+    const reference = { resultId: 'RESULT-00000000-0000-0000-0000-000000000001', scenarioId: 'SCN-001', scenarioName: '测试', revision: 1, startedAt: '2026-09-20T00:00:00Z', completedAt: '2026-09-20T00:01:00Z' }
+    const wrapper: VueWrapper = mount(LocalReportTabs, {
+      props: { evidence: LOCAL_REPORT.localEvidence, previousComparison: { reference, rows: [['仿真总时长', '未记录', '1901 秒']] } },
+      global: { plugins: [ElementPlus] },
+    })
+    try {
+      await flushPromises()
+      const table = wrapper.get('[data-testid="previous-run-comparison"]')
+      expect(table.text()).toContain(reference.resultId)
+      expect(table.findAll('tbody td').map(cell => cell.text())).toEqual(['仿真总时长', '未记录', '1901 秒'])
+      expect(wrapper.emitted('load-comparisons')).toBeUndefined()
+      await wrapper.setProps({ previousComparison: null })
+      expect(wrapper.find('[data-testid="previous-run-comparison"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
   it('主报告不展示运行明细，也不把内部缺失原因写成引擎故障', async () => {
     const report = structuredClone(LATEST_FRAME_REPORT)
     const evidence = report.localEvidence!

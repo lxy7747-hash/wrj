@@ -11,7 +11,7 @@ vi.mock('../../src/components/situation/OfflineSituationMap.vue', () => ({
     props: [
       'sourceKey', 'frame', 'engineFrame', 'engineSourceLabel', 'positionReplay',
       'initialNodes', 'configuredLinks', 'focusLinks', 'configuredLinkStatuses',
-      'configuredLinkSwitches', 'configuredJammers', 'configuredEnvironment',
+      'configuredLinkSwitches', 'latestSwitch', 'recentSwitches', 'configuredJammers', 'configuredEnvironment',
       'liveMessageFlows', 'liveFlowPlaying', 'liveFlowKey',
       'fileLinks', 'fileMessageLinks', 'fileDeviceEvents', 'fileTime',
       'filePlaying', 'fileSpeed', 'fileSeekRevision', 'links',
@@ -61,20 +61,20 @@ async function mountPage(component: typeof ReplaysPage, path: string, selectedSc
 }
 
 describe('P6 历史回放页面', () => {
-  it('从主导航进入回放只读取所选场景的运行，直接进入文件回放时仍按日志读取', async () => {
+  it('历史回放只列已完成的运行，选择另一条记录后按结果编号加载', async () => {
     const scene = createTemplateScenario()
     const record = { ...ENGINE_RESULT.record, scenarioId: scene.config.scenario.id, executionSource: undefined }
-    const other = { ...record, resultId: 'RESULT-22222222-2222-4222-8222-222222222222', scenarioId: 'SCN-OTHER' }
+    const other = { ...record, resultId: 'RESULT-22222222-2222-4222-8222-222222222222', runId: 'RUN-OTHER', scenarioId: 'SCN-OTHER', scenarioName: '另一场景', revision: 2 }
     const replayMap = snapshotReplayMap(scene.config)
     const fetcher = vi.fn(async (url: string, init: RequestInit) => {
       const path = new URL(url).pathname
       if (path.endsWith('/mission-results')) return success([other, record])
-      if (path.endsWith('/engine-replay')) return success(engineReplayAt(0, record.runId, record.scenarioId))
-      if (path.endsWith(record.resultId)) {
+      const selected = path.includes(other.resultId) ? other : record
+      if (path.endsWith('/engine-replay')) return success(engineReplayAt(0, selected.runId, selected.scenarioId))
+      if (path.endsWith(selected.resultId)) {
         expect(init.headers).toMatchObject({ 'X-Mission-Result-View': 'replay' })
-        return success({ record, replay: LOCAL_REPLAY, replayMap })
+        return success({ record: selected, replay: LOCAL_REPLAY, replayMap: { ...replayMap, scenario: { ...replayMap.scenario, id: selected.scenarioId } } })
       }
-      if (path.endsWith('/replays/local-file')) return success(LOCAL_REPLAY)
       throw new Error(path)
     })
     vi.stubGlobal('fetch', fetcher)
@@ -86,10 +86,28 @@ describe('P6 历史回放页面', () => {
         '/api/v1/mission-results', `/api/v1/mission-results/${record.resultId}`, `/api/v1/mission-results/${record.resultId}/engine-replay`,
       ])
       expect(wrapper.getComponent({ name: 'OfflineSituationMap' }).props('fileMessageLinks')).toEqual([])
-      await router.push('/replays?source=file')
+      const select = wrapper.get('[aria-label="选择仿真运行结果"]')
+      const options = () => Array.from(document.getElementById(select.attributes('aria-controls')!)!.querySelectorAll<HTMLElement>('[role="option"]'))
+      await select.trigger('click')
       await flushPromises()
-      expect(fetcher.mock.calls.at(-1)![0]).toContain('/replays/local-file')
-      expect(wrapper.getComponent({ name: 'OfflineSituationMap' }).props('configuredLinks')).toBeUndefined()
+      expect(options().map(option => option.textContent?.trim())).toEqual(['另一场景 · 修订 2 · 2026-11-10 08:01:00', '历史场景 · 修订 1 · 2026-11-10 08:01:00'])
+      expect(wrapper.text()).not.toContain('从本机日志回放')
+      options()[0]!.click()
+      await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ resultId: other.resultId }))
+      await vi.waitFor(() => expect(useReplayStore().resultRecord?.resultId).toBe(other.resultId))
+      expect(fetcher.mock.calls.some(([url]) => url.includes('/replays/local-file'))).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
+  it('无已完成运行时旧日志入口也显示结果空态，不读取本机文件', async () => {
+    const fetcher = vi.fn(async () => success([]))
+    vi.stubGlobal('fetch', fetcher)
+    const { wrapper } = await mountPage(ReplaysPage, '/replays?source=file', createTemplateScenario())
+    try {
+      expect(wrapper.text()).toContain('暂无已完成的运行结果')
+      expect(wrapper.find('[aria-label="回放控制"]').exists()).toBe(false)
+      expect(fetcher).toHaveBeenCalledTimes(1)
+      expect(fetcher).toHaveBeenCalledWith(expect.stringContaining('/api/v1/mission-results'), expect.anything())
     } finally { wrapper.unmount() }
   })
 
@@ -298,6 +316,46 @@ describe('P6 历史回放页面', () => {
     } finally { wrapper.unmount() }
   })
 
+  it('点击事件时序卡片跳转后不把之前的切链浮框一直保留到新事件帧', async () => {
+    const sampleSwitch = adaptEngineFrameSnapshot(detected).data!.routing.switches[0]!
+    const markers = [
+      { id: 'sw-5', time: 5, frameId: 5, kind: 'SWITCH' as const, label: '链路切换', detail: '切至 卫星' },
+      { id: 'det-10', time: 10, frameId: 10, kind: 'DETECTION' as const, label: '目标侦测', detail: '地面干扰站 → 作业无人机 02' },
+    ]
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (!url.includes('/engine-replay?')) return success(url.endsWith('/mission-results') ? [ENGINE_RESULT.record] : ENGINE_RESULT)
+      const time = Number(new URL(url).searchParams.get('time'))
+      const history = engineReplayAt(time)
+      history.timelineMarkers = markers
+      if (time >= 5) {
+        history.engineSwitches = [{ frameId: 5, simulationTime: 5, route: structuredClone(sampleSwitch) }]
+      }
+      if (history.engineFrame && time === 5) {
+        history.engineFrame.routing.switches = [structuredClone(sampleSwitch)]
+      }
+      return success(history)
+    }))
+
+    const { wrapper } = await mountPage(ReplaysPage, `/replays?resultId=${ENGINE_RESULT_ID}`)
+    try {
+      const map = wrapper.getComponent({ name: 'OfflineSituationMap' })
+      const cards = wrapper.findAll('[data-testid="replay-engine-markers"] button')
+      expect(cards).toHaveLength(2)
+
+      // 点击 t=5 链路切换卡片：当前帧仍包含自身切换，但不带入跳转前的历史切链浮框
+      await cards[0]!.trigger('click')
+      await flushPromises()
+      expect(map.props('recentSwitches')).toEqual([])
+      expect(map.props('latestSwitch')).toBeUndefined()
+
+      // 再点击 t=10 目标侦测卡片：t=5 的旧切链记录不会继续传递给地图浮框
+      await cards[1]!.trigger('click')
+      await flushPromises()
+      expect(map.props('recentSwitches')).toEqual([])
+      expect(map.props('latestSwitch')).toBeUndefined()
+    } finally { wrapper.unmount() }
+  })
+
   it('历史干扰与探测随游标显示，回退到空帧时不残留后续设备状态', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       if (!url.includes('/engine-replay?')) return success(url.endsWith('/mission-results') ? [ENGINE_RESULT.record] : ENGINE_RESULT)
@@ -309,14 +367,17 @@ describe('P6 历史回放页面', () => {
     try {
       const store = useReplayStore()
       await store.seek(10); await flushPromises()
-      const tab = wrapper.findAll('[role="tab"]').find(tab => tab.text() === '干扰与探测')!
-      expect(tab).toBeDefined(); await tab.trigger('click')
+      const tabs = wrapper.get('.replay-history__tabs').findAll('[role="tab"]')
+      expect(tabs.map(tab => tab.text())).toEqual(['链路状态', '干扰侦测', '质量指标', '选路判定'])
+      expect(tabs[0]!.attributes('aria-selected')).toBe('true')
+      expect(wrapper.get('#pane-status [data-testid="engine-events"]').isVisible()).toBe(true)
+      await wrapper.get('[role="tab"][aria-controls="pane-jammers"]').trigger('click')
       const panel = wrapper.get('[data-testid="engine-jammers"]')
       expect(panel.isVisible()).toBe(true)
       for (const value of ['历史引擎数据 · 帧 10', '200 W', '18.52 km', '已侦测']) expect(panel.text()).toContain(value)
       await store.seek(5); await flushPromises()
       expect(panel.text()).toContain('帧 5')
-      expect(panel.text()).toContain('暂无数据')
+      expect(panel.get('.jammer-card__empty').text()).toBe('未侦测到目标')
       expect(panel.findAll('article')).toHaveLength(0)
       await store.seek(0); await flushPromises()
       expect(wrapper.find('[data-testid="engine-jammers"]').exists()).toBe(false)
@@ -331,7 +392,11 @@ describe('P6 历史回放页面', () => {
       const store = useReplayStore()
       expect(wrapper.get('[data-testid="replay-engine-history"]').text()).toContain('当前时刻尚未收到引擎帧')
       await store.seek(10); await flushPromises()
+      await wrapper.get('[role="tab"][aria-controls="pane-quality"]').trigger('click')
+      expect(wrapper.get('[data-testid="engine-quality"]').isVisible()).toBe(true)
       expect(wrapper.get('[data-testid="quality-source"]').text()).toBe('数据时刻：00:00:10 · 历史回放')
+      await wrapper.get('[role="tab"][aria-controls="pane-decisions"]').trigger('click')
+      expect(wrapper.get('[data-testid="engine-decisions"]').isVisible()).toBe(true)
       expect(wrapper.get('[data-testid="engine-decisions"]').text()).toContain('历史链路告警')
       expect(wrapper.getComponent({ name: 'OfflineSituationMap' }).props('fileTime')).toBe(10)
       await store.seek(5); await flushPromises()

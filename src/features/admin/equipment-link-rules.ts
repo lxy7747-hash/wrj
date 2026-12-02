@@ -25,7 +25,6 @@ export function equipmentDataRateOptions(type: string): Array<{ value: number; l
   if (linkType === 'MICROWAVE') return [{ value: MICROWAVE_DATA_RATE_MBPS, label: formatDataRate(MICROWAVE_DATA_RATE_MBPS) }]
   if (linkType === 'SAT') return [
     { value: SATELLITE_DATA_RATE_MBPS.TIANTONG, label: `${formatDataRate(SATELLITE_DATA_RATE_MBPS.TIANTONG)}（天通）` },
-    { value: SATELLITE_DATA_RATE_MBPS.SHENTONG, label: `${formatDataRate(SATELLITE_DATA_RATE_MBPS.SHENTONG)}（神通）` },
   ]
   if (linkType !== 'DATALINK') return null
   const rates = new Map<number, string[]>()

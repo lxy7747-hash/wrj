@@ -53,8 +53,8 @@ import { isMissionMessageSnapshot } from '../../features/situation/mission-messa
 import { unwrapSuccessData } from '../../stores/api-envelope'
 import { isQualityDataset } from '../../features/data-exchange/quality-records'
 import { saveDownload } from '../../features/shared/download'
-import { latestMapSwitches } from '../../features/situation/engine-route-highlights'
-import { resolveEngineFrameConfiguredLinks, selectMapFocusLinks, selectVisibleMapLinks } from '../../features/situation/engine-link-statuses'
+import { latestMapSwitches, resolveRetainedOutageStatuses } from '../../features/situation/engine-route-highlights'
+import { appendUncoveredEngineMapLinks, resolveEngineFrameConfiguredLinks, selectMapFocusLinks, selectVisibleMapLinks, type EngineConfiguredLinkStatus, type SituationMapLink } from '../../features/situation/engine-link-statuses'
 import { createEngineLinkHoverLookup } from '../../features/situation/engine-link-hover'
 import { fileReceptionLinks, fileReceptionScenarioId, playbackFileSource } from '../../features/situation/file-reception'
 import { canSendEngineControl } from '../../features/situation/engine-control'
@@ -390,13 +390,16 @@ const mapNodes = computed(() => selectedScene.value
   }))
   : hasMapData.value && sourceState.value === 'FILE' ? fileNodes.value : [])
 const mapFocusLinks = computed(() => selectedScene.value ? selectMapFocusLinks(selectedScene.value.config) : [])
-const mapConfiguredLinks = computed(() => {
+const visibleMapLinkView = computed(() => {
   const scene = selectedScene.value
-  if (!scene) return undefined
-  if (showInitialSceneMap.value) return []
-  return selectVisibleMapLinks(scene.config, mapFocusLinks.value, runtimeMapStatuses.value, engineSegmentStatusMap.value,
-    createEngineLinkHoverLookup(runtimeQualityStore.engineFrame, runtimeQualityStore.engineSwitches.map(item => item.route)))
+  if (!scene) return null
+  if (showInitialSceneMap.value) return { links: [] as SituationMapLink[], statuses: runtimeMapStatuses.value }
+  const hoverFor = createEngineLinkHoverLookup(runtimeQualityStore.engineFrame, runtimeQualityStore.engineSwitches.map(item => item.route))
+  const visibleConfigured = selectVisibleMapLinks(scene.config, mapFocusLinks.value, runtimeMapStatuses.value, engineSegmentStatusMap.value, hoverFor)
+  return appendUncoveredEngineMapLinks(scene.config, visibleConfigured, runtimeMapStatuses.value, runtimeQualityStore.engineFrame, hoverFor)
 })
+const mapConfiguredLinks = computed(() => visibleMapLinkView.value?.links)
+const mapConfiguredLinkStatuses = computed(() => visibleMapLinkView.value?.statuses ?? runtimeMapStatuses.value)
 const missionPositionTime = computed(() => displayedMissionPositions.value.length
   ? Math.max(...displayedMissionPositions.value.map(node => node.time)) : null)
 /**
@@ -827,8 +830,8 @@ const displayedLinks = computed(() => {
     const settings = readLinkSettings(scene.config)
     const platformIds = new Set(scene.config.platforms.map(platform => platform.id))
     const platforms = new Map(scene.config.platforms.map(platform => [platform.id, platform]))
-    // 只展示两端节点都存在的链路，避免表格和地图出现缺少设备端点的链路。
-    return scene.config.links
+    // 只展示两端节点都存在的链路，避免表格和地图出现缺少设备端点的链路；同时追加引擎动态路由段使表格与地图一致。
+    const configuredRows = scene.config.links
       .filter(link => platformIds.has(link.sourcePlatformId) && platformIds.has(link.targetPlatformId))
       .map(link => ({
         linkId: link.id,
@@ -839,8 +842,25 @@ const displayedLinks = computed(() => {
         live: null,
         configured: link,
         disabled: !isConfiguredLinkEnabled(link, settings, scene.config.platforms),
+        dynamic: false,
         file: null,
       }))
+    const configuredIds = new Set(configuredRows.map(row => row.linkId))
+    const dynamicRows = (mapConfiguredLinks.value ?? [])
+      .filter(link => !configuredIds.has(link.id) && platformIds.has(link.sourcePlatformId) && platformIds.has(link.targetPlatformId))
+      .map(link => ({
+        linkId: link.id,
+        type: link.type,
+        sourceName: platforms.get(link.sourcePlatformId)!.name,
+        relayName: null,
+        destinationName: platforms.get(link.targetPlatformId)!.name,
+        live: null,
+        configured: link,
+        disabled: false,
+        dynamic: true,
+        file: null,
+      }))
+    return [...configuredRows, ...dynamicRows]
   }
   if (sourceState.value === 'FILE') {
     return fileLinks.value.map(link => {
@@ -854,6 +874,7 @@ const displayedLinks = computed(() => {
         destinationName: target?.name ?? link.targetPlatformId,
         live: null,
         configured: null,
+        dynamic: false,
         file: {
           ...link,
           status: fileLinkDeviceStatus(link, fileDeviceStates.value),
@@ -869,6 +890,7 @@ const displayedLinks = computed(() => {
     destinationName: link.destinationName,
     live: link,
     configured: null,
+    dynamic: false,
     file: null,
   }))
 })
@@ -876,7 +898,7 @@ const selectedLink = computed(() => situationLinks.value.find((link) => link.lin
 // 引擎按设备段给出状态；按明确单段、中继两跳聚合或中继绕过直连段分别投影，不冒充本机单段射频数值。
 const runtimeStatusMap = computed(() => new Map(runtimeQualityStore.linkStatuses.filter(value => !('source' in value)).map(value => [value.linkId, value])))
 const engineSegmentStatusMap = computed(() =>
-  resolveEngineFrameConfiguredLinks(runtimeQualityStore.engineFrame, selectedScene.value?.config.links ?? [], selectedScene.value?.config.linkSettings?.linkCalc),
+  selectedScene.value ? runtimeQualityStore.engineConfiguredStatuses : new Map<string, EngineConfiguredLinkStatus>(),
 )
 const runtimeQualityViews = computed(() => selectRuntimeQualityViews(runtimeQualityStore.snapshot, runtimeQualityStore.bindings, displayedLinks.value, pausedMission.value?.time ?? simulationTime.value, runtimeStatusMap.value))
 const tableEngineStatuses = computed(() => combinedPlayback.value
@@ -897,6 +919,12 @@ const displayedStatusLinks = computed(() => displayedLinks.value.map(link => {
   } else if (engine) {
     status = engine.status
     title = `引擎分段 ${engine.frameId}，按分段状态及场景 BER 门限显示`
+  } else if (link.dynamic) {
+    const dynamicStatus = mapConfiguredLinkStatuses.value.get(link.linkId)
+    if (dynamicStatus) {
+      status = dynamicStatus
+      title = '引擎动态路由段，按当前帧状态及场景 BER 门限显示'
+    }
   } else if (reportedEngineLinkIds.value.has(link.linkId) || (runtimeQualityStore.snapshot && runtimeQualityViews.value.has(link.linkId))) {
     status = 'UNKNOWN'
     title = '已收到关联数据，尚无法判定整条链路的状态'
@@ -907,15 +935,29 @@ const displayedStatusLinks = computed(() => displayedLinks.value.map(link => {
   if (link.file) title += `。设备启停证据：${link.file.status}`
   return { ...link, status, title }
 }))
-const runtimeMapStatuses = computed(() => new Map<string, UiLinkStatus>([...runtimeStatusMap.value.entries(), ...engineSegmentStatusMap.value.entries()]
-  .flatMap(([id, value]) => value.status === 'UNKNOWN' ? [] : [[id, value.status] as const])))
+const retainedOutageMapStatuses = computed(() => resolveRetainedOutageStatuses(runtimeQualityStore.engineFrame, runtimeQualityStore.engineSwitches))
+const runtimeMapStatuses = computed(() => {
+  const map = new Map<string, UiLinkStatus>([...runtimeStatusMap.value.entries(), ...engineSegmentStatusMap.value.entries()]
+    .flatMap(([id, value]) => value.status === 'UNKNOWN' ? [] : [[id, value.status] as const]))
+  for (const [id, status] of retainedOutageMapStatuses.value) {
+    if (!map.has(id)) map.set(id, status)
+  }
+  return map
+})
 /** 只高亮最近一次切换；历史证据保留供查看，不累计到地图上。 */
 const engineSwitchMap = computed(() => latestMapSwitches(runtimeQualityStore.engineFrame, runtimeQualityStore.engineSwitches.at(-1)))
+const selectedOldPathQuality = computed(() => {
+  const id = selectedLinkId.value
+  if (engineSwitchMap.value.get(id) !== 'BEFORE') return undefined
+  return { lastReport: runtimeQualityStore.lastReportedQuality.get(id), switchStatus: retainedOutageMapStatuses.value.get(id) }
+})
 const qualityLinks = computed(() => displayedLinks.value.map(link => ({
   ...(link.live ?? link), runtimeQuality: runtimeQualityViews.value.get(link.linkId) ?? null,
 })))
 const selectedRuntimeQuality = computed(() => runtimeQualityViews.value.get(selectedLinkId.value) ?? null)
-const selectedEngineSegments = computed(() => runtimeQualityStore.engineFrame?.links.filter(segment => segment.linkIds.includes(selectedLinkId.value)) ?? [])
+const selectedEngineSegments = computed(() => runtimeQualityStore.engineFrame?.links.filter(segment =>
+  segment.linkIds.includes(selectedLinkId.value) || segment.linkId === selectedLinkId.value,
+) ?? [])
 const linkFramePositions = computed(() => {
   const runId = runtimeQualityStore.engineFrame?.runId
   if (sourceState.value !== 'SCENE' || showInitialSceneMap.value || !runId
@@ -942,7 +984,8 @@ const qualityDownloadFiles = computed(() => {
 })
 const selectedConfiguredLink = computed(() => {
   const link = selectedScene.value?.config.links.find(link => link.id === selectedLinkId.value)
-  return link ? { ...link, enabled: readLinkEnabled(link, selectedScene.value!.config.linkSettings) } : null
+  if (link) return { ...link, enabled: readLinkEnabled(link, selectedScene.value!.config.linkSettings) }
+  return mapConfiguredLinks.value?.find(item => item.id === selectedLinkId.value) ?? null
 })
 const selectedFileLink = computed(() => {
   const row = displayedLinks.value.find(link => link.linkId === selectedLinkId.value && link.file)
@@ -1745,7 +1788,7 @@ function eventDescription(event: DetectionEvent | SwitchEvent): string {
           :configured-links="mapConfiguredLinks"
           :focus-links="mapFocusLinks"
           :configured-scenario="selectedScene?.config"
-          :configured-link-statuses="runtimeMapStatuses"
+          :configured-link-statuses="mapConfiguredLinkStatuses"
           :configured-link-switches="engineSwitchMap"
           :latest-switch="runtimeQualityStore.engineSwitches.at(-1)"
           :recent-switches="runtimeQualityStore.engineSwitches"
@@ -1818,7 +1861,7 @@ function eventDescription(event: DetectionEvent | SwitchEvent): string {
                   @dblclick="handleLinkRowDblClick(link)"
                   @keydown.enter="handleLinkRowDblClick(link)"
                 >
-                  <td><strong>{{ link.relayName ? `${link.sourceName}→${link.relayName}→${link.destinationName}` : `${link.sourceName}→${link.destinationName}` }}</strong><small v-if="engineSwitchMap.get(link.linkId)">最近一次切换：{{ engineSwitchMap.get(link.linkId) === 'BEFORE' ? '前' : engineSwitchMap.get(link.linkId) === 'AFTER' ? '后' : '前后' }}路径</small></td>
+                  <td><strong>{{ link.relayName ? `${link.sourceName}→${link.relayName}→${link.destinationName}` : `${link.sourceName}→${link.destinationName}` }}</strong><small v-if="link.dynamic">引擎动态路由</small><small v-if="engineSwitchMap.get(link.linkId)">最近一次切换：{{ engineSwitchMap.get(link.linkId) === 'BEFORE' ? '前' : engineSwitchMap.get(link.linkId) === 'AFTER' ? '后' : '前后' }}路径</small></td>
                   <td>{{ link.file ? (link.type === 'DATALINK' ? '数传' : (FILE_COMMUNICATION_LABELS[link.type as keyof typeof FILE_COMMUNICATION_LABELS] ?? link.type).replace('通信', '')) : (link.type === 'DATALINK' ? '数传' : LINK_TYPE_LABELS[link.type].replace('链路', '')) }}</td>
                   <td v-if="MAP_CONFIG.showLinkQualityColumns">{{ link.live ? link.live.snrDb.toFixed(2) : link.file ? '--' : '暂无数据' }}</td>
                   <td v-if="MAP_CONFIG.showLinkQualityColumns">{{ link.live ? formatBer(link.live.ber) : link.file ? '--' : '暂无数据' }}</td>
@@ -1954,7 +1997,7 @@ function eventDescription(event: DetectionEvent | SwitchEvent): string {
       <span>{{ missionPositionMessage || '正在读取本次位置数据。' }}</span>
     </footer>
 
-    <LinkQualityDialog v-model="linkDialogVisible" :link="selectedLink" :configured-link="selectedConfiguredLink" :directions="linkDetailDirections" :file-link="selectedFileLink" :runtime-quality="selectedRuntimeQuality" :engine-segments="selectedEngineSegments" :engine-frame="runtimeQualityStore.engineFrame" :engine-source-label="engineSourceLabel" :node-positions="linkFramePositions" :platforms="selectedScene?.config.platforms ?? []" @select-direction="selectLinkDetailDirection" />
+    <LinkQualityDialog v-model="linkDialogVisible" :old-path-quality="selectedOldPathQuality" :link="selectedLink" :configured-link="selectedConfiguredLink" :directions="linkDetailDirections" :file-link="selectedFileLink" :runtime-quality="selectedRuntimeQuality" :engine-segments="selectedEngineSegments" :engine-frame="runtimeQualityStore.engineFrame" :engine-source-label="engineSourceLabel" :node-positions="linkFramePositions" :platforms="selectedScene?.config.platforms ?? []" @select-direction="selectLinkDetailDirection" />
   </section>
 </template>
 

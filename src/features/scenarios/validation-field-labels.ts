@@ -89,6 +89,7 @@ const LEAF_FIELD_LABELS: Record<string, string> = {
   cloudAltitudeMinM: '云底高度',
   cloudAltitudeMaxM: '云顶高度',
   cloudWaterDensityGM3: '云液态水密度',
+  atmosphereEnabled: '大气衰减开关',
   atmosphereModel: '大气衰减模型',
   simplifiedAttenuationDbPerKm: '简化大气衰减率',
   polarizationMismatchDb: '极化失配损耗',
@@ -109,7 +110,6 @@ const TEMPLATE_PLATFORM_LABELS: Record<string, string> = {
   COMMAND_VEHICLE_PLATFORM: '集群指挥车',
   REAR_COMM_PLATFORM: '后方通信车',
   TIAN_TONG_SAT: '天通卫星',
-  SHEN_TONG_SAT: '神通卫星',
 }
 
 const TEMPLATE_PORT_LABELS: Record<string, string> = {

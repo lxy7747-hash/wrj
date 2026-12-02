@@ -1,9 +1,15 @@
-import type { EngineFrameSnapshot, EngineLinkSegment, Link, ScenarioConfig, UiLinkStatus } from '../../contracts/domain-models'
+import type { EngineFrameSnapshot, EngineLinkSegment, Link, LinkType, Platform, ScenarioConfig, UiLinkStatus } from '../../contracts/domain-models'
 import { linkStatusWithBer, type BerThresholds } from '../scenarios/link-calc-defaults'
 import { isConfiguredLinkEnabled, readLinkSettings } from '../scenarios/link-settings'
 import type { createEngineLinkHoverLookup, EngineLinkHover } from './engine-link-hover'
+import { formatEngineSegmentError, isBeyondLineOfSightError } from '../reports/engine-segment-details'
+export { formatEngineSegmentError, isBeyondLineOfSightError }
 
-export type SituationMapLink = Link & { distanceM?: number; hover?: EngineLinkHover }
+export type SituationMapLink = Link & {
+  distanceM?: number
+  hover?: EngineLinkHover
+  displayLabel?: string
+}
 
 export function selectMapFocusLinks(config: Pick<ScenarioConfig, 'platforms' | 'links'>): Link[] {
   const ids = new Set(config.platforms.map(platform => platform.id))
@@ -47,8 +53,17 @@ type UsableSegment = EngineLinkSegment & { status: UiLinkStatus }
 type LinkEndpoints = Pick<Link, 'id' | 'sourcePlatformId' | 'targetPlatformId' | 'relayPlatformId'>
 
 export function engineSegmentDisplayStatus(segment: EngineLinkSegment, thresholds?: BerThresholds): EngineLinkSegment['status'] {
+  if (isBeyondLineOfSightError(segment.error)) return 'DOWN'
   if (segment.error || segment.status === 'UNKNOWN') return 'UNKNOWN'
   return linkStatusWithBer(segment.status, segment.quality.ber, thresholds)
+}
+
+/** 生成链路段状态标签：明确超视距断开显示“中断（超视距）”，其余异常错误保留“异常（状态未知）”。 */
+export function engineSegmentStatusLabel(segment: EngineLinkSegment, thresholds?: BerThresholds): string {
+  if (isBeyondLineOfSightError(segment.error)) return '中断（超视距）'
+  if (segment.error) return '异常（状态未知）'
+  const status = engineSegmentDisplayStatus(segment, thresholds)
+  return status === 'UP' ? '正常' : status === 'DEGRADED' ? '劣化' : status === 'DOWN' ? '中断' : '未知'
 }
 
 function isUsableSegment(segment: EngineLinkSegment): segment is UsableSegment {
@@ -172,4 +187,179 @@ export function resolveEngineFrameConfiguredLinks(
   }
 
   return result
+}
+
+const PLATFORM_DIRECTION_RANK: Partial<Record<Platform['type'], number>> = {
+  REAR_COMMAND_NODE: 0,
+  GROUND_CLUSTER_COMMAND_NODE: 1,
+  COMMUNICATION_SATELLITE: 2,
+  FORWARD_RELAY_NODE: 3,
+  AIRBORNE_MISSION_CLUSTER: 4,
+}
+
+const DYNAMIC_STATUS_PRIORITY: Record<UiLinkStatus, number> = { UP: 3, DEGRADED: 2, DOWN: 1 }
+
+export function inferEngineSegmentMedium(
+  sourcePort: string | null | undefined,
+  targetPort: string | null | undefined,
+): { type: LinkType; band?: 'C' | 'L' } | null {
+  for (const raw of [sourcePort, targetPort]) {
+    const port = raw?.trim().toLowerCase()
+    if (!port) continue
+    if (port === 'sat_link' || port === 'sat_link_a' || port === 'sat_link_b' || port.startsWith('sat_')) return { type: 'SAT' }
+    if (port === 'microwave_link' || port.startsWith('microwave')) return { type: 'MICROWAVE' }
+    if (port === 'c_band_uplink' || port === 'c_band_downlink' || port.startsWith('c_band')) return { type: 'DATALINK', band: 'C' }
+    if (port === 'l_band_uplink' || port === 'l_band_downlink' || port.startsWith('l_band')) return { type: 'DATALINK', band: 'L' }
+    if (port === 'fiber_link' || port.startsWith('fiber')) return { type: 'FIBER' }
+    if (port === 'lazer_link' || port === 'laser_link' || port.startsWith('lazer') || port.startsWith('laser')) return { type: 'LASER' }
+  }
+  return null
+}
+
+function inferEngineSegmentDirection(
+  segment: Pick<EngineLinkSegment, 'sourcePlatformId' | 'targetPlatformId' | 'sourcePort' | 'targetPort'>,
+  platformsById: ReadonlyMap<string, Pick<Platform, 'id' | 'type'>>,
+): Link['direction'] {
+  const ports = [segment.sourcePort?.trim().toLowerCase(), segment.targetPort?.trim().toLowerCase()]
+  if (ports.some(port => port?.includes('uplink') || port === 'sat_link_a')) return 'FORWARD'
+  if (ports.some(port => port?.includes('downlink') || port === 'sat_link_b')) return 'REVERSE'
+  const sourceRank = segment.sourcePlatformId ? PLATFORM_DIRECTION_RANK[platformsById.get(segment.sourcePlatformId)?.type as Platform['type']] : undefined
+  const targetRank = segment.targetPlatformId ? PLATFORM_DIRECTION_RANK[platformsById.get(segment.targetPlatformId)?.type as Platform['type']] : undefined
+  if (sourceRank !== undefined && targetRank !== undefined && sourceRank !== targetRank) {
+    return sourceRank < targetRank ? 'FORWARD' : 'REVERSE'
+  }
+  return 'FORWARD'
+}
+
+function directedHopKey(sourceId: string, targetId: string, type: LinkType, band?: 'C' | 'L'): string {
+  return JSON.stringify([sourceId, targetId, type, type === 'DATALINK' ? (band ?? 'C') : null])
+}
+
+/**
+ * 补齐引擎实时/回放帧中已活跃但未被任何可见配置链路覆盖的动态跳段（例如引擎动态经天通卫星连接中继机但场景未预配该链路），
+ * 避免 2D 态势地图上出现中继节点悬空断链。
+ */
+export function appendUncoveredEngineMapLinks(
+  config: Pick<ScenarioConfig, 'platforms' | 'linkSettings'> & Partial<Pick<ScenarioConfig, 'links'>>,
+  visibleConfiguredLinks: readonly SituationMapLink[],
+  configuredStatuses: ReadonlyMap<string, UiLinkStatus>,
+  engineFrame: EngineFrameSnapshot | null | undefined,
+  hoverFor: ReturnType<typeof createEngineLinkHoverLookup>,
+): { links: SituationMapLink[]; statuses: Map<string, UiLinkStatus> } {
+  const links = [...visibleConfiguredLinks]
+  const statuses = new Map(configuredStatuses)
+  if (!engineFrame?.links.length) return { links, statuses }
+
+  const settings = readLinkSettings(config)
+  const disabledConfiguredIds = new Set(
+    (config.links ?? [])
+      .filter(link => !isConfiguredLinkEnabled(link, settings, config.platforms))
+      .map(link => link.id),
+  )
+  const platformsById = new Map(config.platforms.map(platform => [platform.id, platform]))
+  const coveredHops = new Set<string>()
+  const visibleConfiguredIds = new Set(links.map(link => link.id))
+  const usedIds = new Set(visibleConfiguredIds)
+
+  for (const link of links) {
+    const band = link.type === 'DATALINK' ? (link.band ?? 'C') : undefined
+    const relayId = link.relayPlatformId
+    if (relayId && platformsById.has(relayId) && relayId !== link.sourcePlatformId && relayId !== link.targetPlatformId) {
+      coveredHops.add(directedHopKey(link.sourcePlatformId, relayId, link.type, band))
+      coveredHops.add(directedHopKey(relayId, link.targetPlatformId, link.type, band))
+    } else {
+      coveredHops.add(directedHopKey(link.sourcePlatformId, link.targetPlatformId, link.type, band))
+    }
+  }
+
+  const thresholds = config.linkSettings?.linkCalc
+  const candidatesByHop = new Map<string, {
+    segment: EngineLinkSegment
+    status: UiLinkStatus
+    type: LinkType
+    band?: 'C' | 'L'
+  }>()
+
+  for (const segment of engineFrame.links) {
+    const sourceId = segment.sourcePlatformId
+    const targetId = segment.targetPlatformId
+    if (!sourceId || !targetId || sourceId === targetId) continue
+    if (!platformsById.has(sourceId) || !platformsById.has(targetId)) continue
+    if (segment.linkIds.some(id => visibleConfiguredIds.has(id))) continue
+    if (segment.linkIds.length > 0 && segment.linkIds.every(id => disabledConfiguredIds.has(id))) continue
+    const status = engineSegmentDisplayStatus(segment, thresholds)
+    if (status !== 'UP' && status !== 'DEGRADED' && status !== 'DOWN') continue
+    const medium = inferEngineSegmentMedium(segment.sourcePort, segment.targetPort)
+    if (!medium) continue
+    const key = directedHopKey(sourceId, targetId, medium.type, medium.band)
+    if (coveredHops.has(key)) continue
+    const existing = candidatesByHop.get(key)
+    if (!existing || DYNAMIC_STATUS_PRIORITY[status] > DYNAMIC_STATUS_PRIORITY[existing.status]) {
+      candidatesByHop.set(key, { segment, status, type: medium.type, band: medium.band })
+    }
+  }
+
+  const emittedDirectionByHop = new Map<string, Link['direction']>()
+  for (const [key, entry] of candidatesByHop) {
+    const { segment, status, type, band } = entry
+    const sourceId = segment.sourcePlatformId!
+    const targetId = segment.targetPlatformId!
+    const oppositeKey = directedHopKey(targetId, sourceId, type, band)
+    let direction = inferEngineSegmentDirection(segment, platformsById)
+    const oppositeDirection = emittedDirectionByHop.get(oppositeKey)
+    if (oppositeDirection && oppositeDirection === direction) {
+      direction = oppositeDirection === 'FORWARD' ? 'REVERSE' : 'FORWARD'
+    }
+    emittedDirectionByHop.set(key, direction)
+
+    const rawId = segment.linkId?.trim()
+    const id = rawId && !usedIds.has(rawId)
+      ? rawId
+      : `engine-dynamic:${sourceId}:${segment.sourcePort ?? type}:${targetId}:${segment.targetPort ?? type}`
+    usedIds.add(id)
+
+    const distanceM = typeof segment.distanceM === 'number' && Number.isFinite(segment.distanceM) && segment.distanceM >= 0
+      ? segment.distanceM
+      : undefined
+    const hoverLookupId = rawId || id
+    const frequencyMHz = typeof segment.inputTrace.frequencyGHz === 'number' && Number.isFinite(segment.inputTrace.frequencyGHz)
+      ? segment.inputTrace.frequencyGHz * 1000
+      : 0
+    const bandwidthMHz = typeof segment.inputTrace.bandwidthMHz === 'number' && Number.isFinite(segment.inputTrace.bandwidthMHz)
+      ? segment.inputTrace.bandwidthMHz
+      : 0
+    const dataRateMbps = typeof segment.inputTrace.dataRateMbps === 'number' && Number.isFinite(segment.inputTrace.dataRateMbps)
+      ? segment.inputTrace.dataRateMbps
+      : 0
+    const peakGainDb = typeof segment.inputTrace.peakGainDb === 'number' && Number.isFinite(segment.inputTrace.peakGainDb)
+      ? segment.inputTrace.peakGainDb
+      : 0
+    const modulation = engineFrame.modulation === 'BPSK' || engineFrame.modulation === 'QPSK'
+      ? engineFrame.modulation
+      : 'QPSK'
+
+    links.push({
+      id,
+      type,
+      ...(type === 'DATALINK' && band ? { band } : {}),
+      direction,
+      sourcePlatformId: sourceId,
+      targetPlatformId: targetId,
+      relayPlatformId: null,
+      frequency: frequencyMHz,
+      bandwidth: bandwidthMHz,
+      txPower: 0,
+      antennaGain: { tx: peakGainDb, rx: peakGainDb },
+      modulation,
+      berThreshold: thresholds?.emergencyThreshold ?? 1e-5,
+      dataRate: dataRateMbps,
+      enabled: true,
+      displayLabel: '动态链路',
+      distanceM,
+      hover: hoverFor(hoverLookupId, [sourceId, targetId]),
+    })
+    statuses.set(id, status)
+  }
+
+  return { links, statuses }
 }

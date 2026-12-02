@@ -4,8 +4,8 @@ import type {
   UiLinkStatus,
 } from '../../contracts/domain-models'
 import { createEngineLinkHoverLookup } from '../situation/engine-link-hover'
-import { resolveEngineFrameConfiguredLinks, selectMapFocusLinks, selectVisibleMapLinks, type SituationMapLink, type EngineConfiguredLinkStatus } from '../situation/engine-link-statuses'
-import { latestMapSwitches, type ConfiguredLinkSwitchState } from '../situation/engine-route-highlights'
+import { appendUncoveredEngineMapLinks, resolveEngineFrameConfiguredLinks, selectMapFocusLinks, selectVisibleMapLinks, type SituationMapLink, type EngineConfiguredLinkStatus } from '../situation/engine-link-statuses'
+import { latestMapSwitches, resolveRetainedOutageStatuses, type ConfiguredLinkSwitchState } from '../situation/engine-route-highlights'
 import { selectFileMessageLinks, type FileMessageLink } from '../situation/file-message-links'
 import { platformMapSide, type SituationMapNode } from '../situation/initial-nodes'
 import type { LiveMessageFlowLane } from '../situation/live-message-flows'
@@ -96,11 +96,20 @@ export function selectReplayConfiguredLinks(
   const statuses = new Map<string, UiLinkStatus>(
     [...segmentStatuses.entries()].map(([id, value]) => [id, value.status]),
   )
-  const configuredLinks = selectVisibleMapLinks(sceneConfig, focusLinks, statuses, segmentStatuses,
-    createEngineLinkHoverLookup(frame, engineHistory.engineSwitches.map(item => item.route)))
+  for (const [id, status] of resolveRetainedOutageStatuses(frame, engineHistory.engineSwitches)) {
+    if (!statuses.has(id)) statuses.set(id, status)
+  }
+  const hoverFor = createEngineLinkHoverLookup(frame, engineHistory.engineSwitches.map(item => item.route))
+  const visible = appendUncoveredEngineMapLinks(
+    sceneConfig,
+    selectVisibleMapLinks(sceneConfig, focusLinks, statuses, segmentStatuses, hoverFor),
+    statuses,
+    frame,
+    hoverFor,
+  )
   const switches = latestMapSwitches(frame, engineHistory.engineSwitches.at(-1))
 
-  return { configuredLinks, focusLinks, statuses, switches, segmentStatuses }
+  return { configuredLinks: visible.links, focusLinks, statuses: visible.statuses, switches, segmentStatuses }
 }
 
 /**
@@ -162,7 +171,7 @@ function buildEngineAliasNames(
       case 'REAR_COMMAND_NODE': aliases.set('rear_comm_vehicle', platform.name); break
       case 'GROUND_CLUSTER_COMMAND_NODE': aliases.set('command_vehicle', platform.name); break
       case 'COMMUNICATION_SATELLITE':
-        aliases.set(platform.satelliteType === 'TIANTONG' ? 'tiantong_sat' : 'shentong_sat', platform.name)
+        aliases.set('tiantong_sat', platform.name)
         break
     }
   }
@@ -173,7 +182,6 @@ function formatFallbackEngineIdentifier(token: string): string {
   if (token === 'rear_comm_vehicle') return '公共服务平台后方节点'
   if (token === 'command_vehicle') return '无人集群指挥车节点'
   if (token === 'tiantong_sat') return '天通卫星'
-  if (token === 'shentong_sat') return '神通卫星'
   const uav = /^mission_uav_(\d+)$/i.exec(token)
   if (uav) return `无人节点 ${Number(uav[1])}`
   const groundJammer = /^jammer_station_(\d+)$/i.exec(token)
@@ -209,7 +217,7 @@ export function localizeReplayTimelineMarkers(
       .replace(/C\s*波段(?:上行|下行)|L\s*波段(?:上行|下行)/gu, '数传')
       .replace(/卫通\s*[AB]（(?:前向|返向)）|卫通/gu, '卫星')
       .replace(/激光通信/gu, '激光')
-      .replace(/\b(?:mission_uav_\d+|jammer_station_\d+|jammer_(?:airborne|airbround)_\d+|rear_comm_vehicle|command_vehicle|tiantong_sat|shentong_sat)\b/giu, token => (
+      .replace(/\b(?:mission_uav_\d+|jammer_station_\d+|jammer_(?:airborne|airbround)_\d+|rear_comm_vehicle|command_vehicle|tiantong_sat)\b/giu, token => (
         aliases.get(token.toLowerCase()) ?? aliases.get(token) ?? formatFallbackEngineIdentifier(token.toLowerCase())
       ))
     // 合并因多波段简化后产生的重复体制名（如「数传/数传」）

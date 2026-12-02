@@ -32,6 +32,65 @@ export function latestMapSwitches(frame: EngineFrameSnapshot | null, latest?: En
   return states
 }
 
+/**
+ * 引擎因受扰/误码超限（ber_switch / alarm_switch，排除纯超视距交接 bey_switch）切出旧链路后，
+ * 后续帧 frame.links 只上报新激活路径，旧链路会从当前帧中消失。
+ * 按（方向 + 源/目标平台）保留最近一次因质量/干扰切出的旧链路异常状态（DOWN / DEGRADED），
+ * 使断开的链路在地图上继续标红呈现，直到该链路重新切回或在当前帧恢复上报。
+ */
+export function resolveRetainedOutageStatuses(
+  frame: EngineFrameSnapshot | null | undefined,
+  switches: readonly EngineSwitchEntry[],
+): Map<string, 'DOWN' | 'DEGRADED'> {
+  const result = new Map<string, 'DOWN' | 'DEGRADED'>()
+  if (!frame || !switches.length) return result
+
+  const byFlow = new Map<string, { linkIds: string[]; status: 'DOWN' | 'DEGRADED' }>()
+
+  for (const entry of switches) {
+    if (entry.frameId > frame.frameId || entry.simulationTime > frame.simulationTime) continue
+    const resolved = entry.resolution ?? (entry.frameId === frame.frameId
+      ? resolveEngineSwitchHighlights(frame, entry.route.oldNodes, entry.route.nodes)
+      : undefined)
+    if (!resolved) continue
+
+    const flowKey = `${entry.route.direction}:${entry.route.sourcePlatformId ?? entry.route.sourceName ?? ''}:${entry.route.targetPlatformId ?? entry.route.targetName ?? ''}`
+    const afterSet = new Set(resolved.after.linkIds)
+    if (afterSet.size > 0) {
+      for (const [key, value] of byFlow) {
+        const remaining = value.linkIds.filter(id => !afterSet.has(id))
+        if (remaining.length === 0) byFlow.delete(key)
+        else if (remaining.length !== value.linkIds.length) byFlow.set(key, { ...value, linkIds: remaining })
+      }
+    }
+
+    const reasons = entry.route.reasons.flatMap(item => item.reasons)
+    const isRangeHandoff = reasons.some(code => code === 'bey_switch' || code === 'beyond_weitch')
+    const outageStatus: 'DOWN' | 'DEGRADED' | null = isRangeHandoff
+      ? null
+      : reasons.includes('ber_switch')
+        ? 'DOWN'
+        : reasons.includes('alarm_switch')
+          ? 'DEGRADED'
+          : null
+
+    const brokenBefore = resolved.before.linkIds.filter(id => !afterSet.has(id))
+    if (outageStatus && brokenBefore.length > 0) {
+      byFlow.set(flowKey, { linkIds: brokenBefore, status: outageStatus })
+    } else {
+      byFlow.delete(flowKey)
+    }
+  }
+
+  for (const { linkIds, status } of byFlow.values()) {
+    for (const id of linkIds) {
+      const existing = result.get(id)
+      if (!existing || status === 'DOWN') result.set(id, status)
+    }
+  }
+  return result
+}
+
 /** 当前源只含一帧时仍按用户给出的闭区间筛选；反向区间明确为空。 */
 export function includesEngineSimulationTime(simulationTime: number, start?: number, end?: number): boolean {
   if (!Number.isFinite(simulationTime)) return false

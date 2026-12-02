@@ -373,6 +373,32 @@ function fixInterruptedNxts2Typo(text: string): string {
     match.replace(/&&\s*nxts\s*!=/u, '&& nxts2 !='))
 }
 
+/** 移除 1112 模板 comm_platform_INS.txt 中不再使用的 shentong_sat 卫星实例段（仅保留单颗天通卫星）。 */
+function removeShentongPlatformInstance(text: string, fileName: Template1112FileName): string {
+  const records = splitLineRecords(text)
+  const start = records.findIndex(record => /^\s*platform\s+shentong_sat\s+SHEN_TONG_SAT\s*$/u.test(record.content))
+  if (start < 0) return text
+  const end = records.findIndex((record, index) => index > start && /^\s*end_platform\s*$/u.test(record.content))
+  if (end < 0) throw new TemplateRegionError(fileName, '神通卫星实例段', '定位失败：缺少 end_platform。')
+  let from = start
+  while (from > 0 && /^\s*\/\//u.test(records[from - 1]!.content)) from -= 1
+  while (from > 0 && /^\s*$/u.test(records[from - 1]!.content)) from -= 1
+  return joinLineRecords([...records.slice(0, from), ...records.slice(end + 1)])
+}
+
+/** 移除 1112 模板 comm_platform_SAT.txt 中不再使用的 SHEN_TONG_SAT 平台类型定义（仅保留天通卫星类型）。 */
+function removeShentongPlatformType(text: string, fileName: Template1112FileName): string {
+  const records = splitLineRecords(text)
+  const start = records.findIndex(record => /^\s*platform_type\s+SHEN_TONG_SAT\s+WSF_PLATFORM\s*$/u.test(record.content))
+  if (start < 0) return text
+  const end = records.findIndex((record, index) => index > start && /^\s*end_platform_type\s*$/u.test(record.content))
+  if (end < 0) throw new TemplateRegionError(fileName, '神通卫星平台类型段', '定位失败：缺少 end_platform_type。')
+  let from = start
+  while (from > 0 && /^\s*\/\//u.test(records[from - 1]!.content)) from -= 1
+  while (from > 0 && /^\s*$/u.test(records[from - 1]!.content)) from -= 1
+  return joinLineRecords([...records.slice(0, from), ...records.slice(end + 1)])
+}
+
 /** 生成 10 个执行 TXT：固定模板 + 受控替换。 */
 export function renderTemplate1112(input: TemplateRenderInput): TemplateRenderReport {
   const files = {} as Record<Template1112FileName, string>
@@ -383,8 +409,10 @@ export function renderTemplate1112(input: TemplateRenderInput): TemplateRenderRe
     files[fileName] = normalized.text
     laserRenames.push(...normalized.renames)
   }
+  files['comm_platform_INS.txt'] = removeShentongPlatformInstance(files['comm_platform_INS.txt'], 'comm_platform_INS.txt')
   files['comm_platform_INS.txt'] = replaceMissionUavSection(files['comm_platform_INS.txt'], 'comm_platform_INS.txt', input.missionUavLines)
   files['comm_platform_INS.txt'] = replaceJammerSection(files['comm_platform_INS.txt'], 'comm_platform_INS.txt', input.jammerLines)
+  files['comm_platform_SAT.txt'] = removeShentongPlatformType(files['comm_platform_SAT.txt'], 'comm_platform_SAT.txt')
   files['comm_platform_REAR.txt'] = replaceArrayValues(files['comm_platform_REAR.txt'], 'comm_platform_REAR.txt', 'fw_sit_dst', input.rearSituationDestinations)
   files['comm_platform_REAR.txt'] = replaceArrayValues(files['comm_platform_REAR.txt'], 'comm_platform_REAR.txt', 'fw_tgt_dst', input.rearTargetDestinations)
   files['comm_platform_REAR.txt'] = replaceLinkCalcBlock(files['comm_platform_REAR.txt'], 'comm_platform_REAR.txt', input.linkCalcLines, input.linkCalcHeader)
@@ -400,8 +428,10 @@ export function renderTemplate1112(input: TemplateRenderInput): TemplateRenderRe
   return {
     files,
     regions: [
+      { fileName: 'comm_platform_INS.txt', region: '移除神通卫星实例段（仅保留天通卫星）' },
       { fileName: 'comm_platform_INS.txt', region: 'mission_uav 实例段（数量/阵营/位置/航线/盘旋/返航/角色）' },
       { fileName: 'comm_platform_INS.txt', region: '5.x 干扰源实例段（数量/阵营/位置/航线/盘旋/侦测范围）' },
+      { fileName: 'comm_platform_SAT.txt', region: '移除神通卫星平台类型段（仅保留天通卫星）' },
       { fileName: 'comm_platform_REAR.txt', region: 'fw_sit_dst 数组' },
       { fileName: 'comm_platform_REAR.txt', region: 'fw_tgt_dst 数组' },
       { fileName: 'comm_platform_REAR.txt', region: 'link_calc 处理器参数块' },

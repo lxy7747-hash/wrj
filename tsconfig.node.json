@@ -42,6 +42,7 @@
     "src/features/replays/replay-map-config.ts",
     "src/features/replays/engine-replay.ts",
     "src/features/reports/local-report.ts",
+    "src/features/reports/run-parameter-diff.ts",
     "src/features/reports/local-report-charts.ts",
     "src/features/reports/detection-events.ts",
     "src/features/results/mission-result.ts",

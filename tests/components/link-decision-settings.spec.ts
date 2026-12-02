@@ -10,7 +10,7 @@ enableAutoUnmount(afterEach)
 const dialogStub = { props: ['modelValue'], template: '<section v-if="modelValue"><slot /><slot name="footer" /></section>' }
 const config: Pick<ScenarioConfig, 'platforms'> = { platforms: [] }
 const legacy: ScenarioLinkSettings = {
-  enabledSatellites: { TIANTONG: false, SHENTONG: false },
+  enabledSatellites: { TIANTONG: false },
   switchCooldownS: 0, switchStableChecks: 1,
 }
 
@@ -73,24 +73,21 @@ describe('质量选路配置', () => {
     expect(locked.emitted('update:modelValue')).toBeUndefined()
   })
 
-  it('设备失效标定门限默认关闭并使用默认值，开启后可编辑并在关闭时恢复默认', async () => {
-    const wrapper = panel(legacy)
+  it('三项 BER 门限默认开启并可直接编辑，关闭一项只恢复该项默认值', async () => {
+    const wrapper = panel()
     await toggleSection(wrapper, 'link-strategy-advanced')
     const labels = wrapper.findAll('.link-settings__failure-label').map(item => item.text())
     expect(labels).toEqual(['紧急阈值', '告警阈值', '质量阈值'])
-    expect(wrapper.find('[data-testid="link-calc-emergencyThreshold"]').exists()).toBe(false)
+    const toggle = (key: string) => wrapper.findAllComponents(ElSwitch).find(item => item.attributes('data-testid') === `link-calc-enable-${key}`)!
+    for (const [key, expected] of Object.entries({ emergencyThreshold: '0.00001', warningThreshold: '0.000001', valueThresholdBer: '0.0000001' })) {
+      expect(toggle(key).props('modelValue')).toBe(true)
+      expect(wrapper.get<HTMLInputElement>(`[data-testid="link-calc-${key}"]`).element.value).toBe(expected)
+    }
     const range = (field: string) => wrapper.get(`#link-calc-range-${field}`).text()
     expect(range('emergencyThreshold')).toBe('可填 0.000001～1（含两端）')
     expect(range('warningThreshold')).toBe('可填 0.0000001～0.00001（含两端）')
     expect(range('valueThresholdBer')).toBe('可填大于 0 且不大于 0.000001 的数值')
-    for (const value of ['0.00001', '0.000001', '0.0000001']) expect(wrapper.text()).toContain(`默认 ${value}`)
     expect(wrapper.get('[data-testid="link-strategy-advanced"] > summary').text()).toContain('默认参数')
-
-    const toggle = () => wrapper.findAllComponents(ElSwitch).find(item => item.attributes('data-testid') === 'link-calc-enable-emergencyThreshold')!
-    expect(toggle().props('modelValue')).toBe(false)
-    toggle().vm.$emit('update:modelValue', true)
-    await flushPromises()
-    expect(wrapper.get('[data-testid="link-strategy-advanced"] > summary').text()).toContain('已启用 1 项标定')
 
     const emergency = wrapper.get<HTMLInputElement>('[data-testid="link-calc-emergencyThreshold"]')
     expect(emergency.element.value).toBe('0.00001')
@@ -106,14 +103,18 @@ describe('质量选路配置', () => {
     const updated = wrapper.emitted('update:modelValue')!.at(-1)![0] as ScenarioLinkSettings
     expect(updated.linkCalc?.emergencyThreshold).toBe(2e-5)
     await wrapper.setProps({ modelValue: updated } as never)
+    expect(wrapper.get('[data-testid="link-strategy-advanced"] > summary').text()).toContain('已自定义 1 项门限')
     expect(range('warningThreshold')).toBe('可填 0.0000001～0.00002（含两端）')
 
-    toggle().vm.$emit('update:modelValue', false)
+    toggle('emergencyThreshold').vm.$emit('update:modelValue', false)
     await flushPromises()
     const restored = wrapper.emitted('update:modelValue')!.at(-1)![0] as ScenarioLinkSettings
     expect(restored.linkCalc?.emergencyThreshold).toBe(1e-5)
     await wrapper.setProps({ modelValue: restored } as never)
     expect(wrapper.find('[data-testid="link-calc-emergencyThreshold"]').exists()).toBe(false)
+    expect(toggle('warningThreshold').props('modelValue')).toBe(true)
+    expect(toggle('valueThresholdBer').props('modelValue')).toBe(true)
+    expect(wrapper.get('[data-testid="link-calc-default-emergencyThreshold"]').text()).toContain('默认 0.00001')
     expect(range('warningThreshold')).toBe('可填 0.0000001～0.00001（含两端）')
 
     const message = '告警阈值不能高于紧急阈值。'
@@ -128,21 +129,29 @@ describe('质量选路配置', () => {
     await wrapper.setProps({ fieldMessage: () => '' } as never)
     expect(warningHint.classes()).not.toContain('link-settings__hint--error')
     expect(range('warningThreshold')).toBe('可填 0.0000001～0.00001（含两端）')
+    await wrapper.setProps({ dialogVisible: false } as never)
+    await wrapper.setProps({ dialogVisible: true } as never)
+    await toggleSection(wrapper, 'link-strategy-advanced')
+    expect(toggle('emergencyThreshold').props('modelValue')).toBe(true)
   })
 
   it('设备失效标定门限展示实时误码率区间标尺、默认值徽标与常用档位快捷选择', async () => {
-    const wrapper = panel(legacy)
+    const wrapper = panel({ ...legacy, linkCalc: { ...LINK_CALC_DEFAULTS, valueThresholdBer: 5e-8 } })
     await toggleSection(wrapper, 'link-strategy-advanced')
     const scale = wrapper.get('[data-testid="link-calc-ber-scale"]')
     expect(scale.text()).toContain('BER < 1e-6')
-    expect(scale.text()).toContain('质量基准 ≤ 1e-7')
+    expect(scale.text()).toContain('质量基准 ≤ 5e-8')
+    expect(wrapper.get<HTMLInputElement>('[data-testid="link-calc-valueThresholdBer"]').element.value).toBe('0.00000005')
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
     expect(scale.text()).toContain('1e-6 ≤ BER < 1e-5')
     expect(scale.text()).toContain('BER ≥ 1e-5')
-    expect(wrapper.get('[data-testid="link-calc-default-valueThresholdBer"]').text()).toContain('1e-7')
     expect(wrapper.get('#link-calc-hint-valueThresholdBer').text()).toContain('链路变黄/变红由告警与紧急阈值判定')
 
-    // 开启告警阈值，验证超出紧急阈值（1e-5）的 1e-4 档位自动禁用，合法档位 1e-5 可一键选中并联动区间条
+    // 手动关闭显示默认值徽标，重新开启后可选择合法档位。
     const warnToggle = wrapper.findAllComponents(ElSwitch).find(item => item.attributes('data-testid') === 'link-calc-enable-warningThreshold')!
+    warnToggle.vm.$emit('update:modelValue', false)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="link-calc-default-warningThreshold"]').text()).toContain('1e-6')
     warnToggle.vm.$emit('update:modelValue', true)
     await flushPromises()
     expect(wrapper.find('[data-testid="link-calc-default-warningThreshold"]').exists()).toBe(false)

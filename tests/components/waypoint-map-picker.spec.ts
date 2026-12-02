@@ -6,10 +6,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 const leafletMocks = vi.hoisted(() => {
   const state: {
     clickHandler?: (event: { latlng: { lng: number; lat: number } }) => void
+    moveHandler?: (event: { latlng: { lng: number; lat: number } }) => void
   } = {}
   const map = {
     on: vi.fn((event: string, handler: typeof state.clickHandler) => {
       if (event === 'click') state.clickHandler = handler
+      if (event === 'mousemove') state.moveHandler = handler
       return map
     }),
     off: vi.fn(),
@@ -31,7 +33,8 @@ const leafletMocks = vi.hoisted(() => {
   }
   const circleMarker = vi.fn(() => marker)
   const layer = { addTo: vi.fn(() => layer), clearLayers: vi.fn() }
-  const polyline = vi.fn(() => ({ addTo: vi.fn() }))
+  const radiusCircle = { addTo: vi.fn().mockReturnThis(), setLatLng: vi.fn(), setRadius: vi.fn() }
+  const polyline = vi.fn(() => ({ addTo: vi.fn().mockReturnThis(), setLatLngs: vi.fn(), remove: vi.fn() }))
   const rectangle = vi.fn(() => ({ addTo: vi.fn() }))
   const divIcon = vi.fn((options: { html: string | HTMLElement }) => options)
   const routeMarker = vi.fn(([lat, lng]: [number, number], _options?: object) => {
@@ -45,7 +48,7 @@ const leafletMocks = vi.hoisted(() => {
     }
     return result
   })
-  return { state, map, vectorLayer, createVectorLayer, zoomControl, createZoomControl, marker, circleMarker, layer, polyline, rectangle, divIcon, routeMarker }
+  return { state, map, vectorLayer, createVectorLayer, zoomControl, createZoomControl, marker, circleMarker, radiusCircle, layer, polyline, rectangle, divIcon, routeMarker }
 })
 
 vi.mock('leaflet.vectorgrid', () => ({}))
@@ -56,6 +59,7 @@ vi.mock('leaflet', () => ({
     canvas: { tile: vi.fn() },
     control: { zoom: leafletMocks.createZoomControl },
     circleMarker: leafletMocks.circleMarker,
+    circle: vi.fn(() => leafletMocks.radiusCircle),
     layerGroup: vi.fn(() => leafletMocks.layer),
     polyline: leafletMocks.polyline,
     rectangle: leafletMocks.rectangle,
@@ -83,7 +87,76 @@ describe('航点地图选点', () => {
   afterEach(() => {
     vi.clearAllMocks()
     leafletMocks.state.clickHandler = undefined
+    leafletMocks.state.moveHandler = undefined
     document.body.innerHTML = ''
+  })
+
+  it('先定圆心、移动预览、再点圆周锁定半径；确认使用第二次点击的距离', async () => {
+    const wrapper = mount(WaypointMapPicker, {
+      attachTo: document.body, props: { modelValue: true, longitude: 1, latitude: 1, initialRadiusKm: 5 },
+      global: { plugins: [ElementPlus] },
+    })
+    await flushPromises()
+    wrapper.getComponent({ name: 'ElDialog' }).vm.$emit('opened')
+    const confirm = document.querySelector<HTMLButtonElement>('[data-testid="confirm-waypoint-point"]')!
+    const click = (lng: number, lat: number) => leafletMocks.state.clickHandler!({ latlng: { lng, lat } })
+    const move = (lng: number, lat: number) => leafletMocks.state.moveHandler!({ latlng: { lng, lat } })
+    expect(confirm.disabled).toBe(true)
+    expect(document.body.textContent).toContain('半径 5.00 km')
+    click(0, 0)
+    move(0, 0.1)
+    await nextTick()
+    expect(confirm.disabled).toBe(true)
+    expect(document.body.textContent).toContain('半径 11.12 km')
+    expect(leafletMocks.radiusCircle.setRadius.mock.lastCall![0]).toBeCloseTo(11119.5, 0)
+    expect(leafletMocks.polyline).toHaveBeenCalledWith([[0, 0], [0.1, 0]], expect.any(Object))
+    click(0, 0.2)
+    move(0, 0.3)
+    await nextTick()
+    expect(document.body.textContent).toContain('半径 22.24 km')
+    expect(confirm.disabled).toBe(false)
+    expect(wrapper.emitted('confirm')).toBeUndefined()
+    confirm.click()
+    expect(wrapper.emitted('confirm')).toEqual([[{ longitude: 0, latitude: 0 }, 22.24]])
+    wrapper.unmount()
+    expect(leafletMocks.map.off).toHaveBeenCalledWith('mousemove', expect.any(Function))
+  })
+
+  it('过小或过大的半径不能确认，可直接点选合法圆周；取消重画后重新打开仍显示原值', async () => {
+    const wrapper = mount(WaypointMapPicker, {
+      attachTo: document.body, props: { modelValue: true, longitude: 2, latitude: 1, initialRadiusKm: 8 },
+      global: { plugins: [ElementPlus] },
+    })
+    await flushPromises()
+    const dialog = wrapper.getComponent({ name: 'ElDialog' })
+    dialog.vm.$emit('opened')
+    const click = (lat: number) => leafletMocks.state.clickHandler!({ latlng: { lng: 0, lat } })
+    const confirm = document.querySelector<HTMLButtonElement>('[data-testid="confirm-waypoint-point"]')!
+    click(0)
+    for (const invalid of [0, 5]) {
+      click(invalid)
+      await nextTick()
+      expect(document.body.textContent).toContain('盘旋半径须在 0.5～500 km 之间')
+      expect(confirm.disabled).toBe(true)
+    }
+    click(0.1)
+    await nextTick()
+    expect(confirm.disabled).toBe(false)
+    expect(document.querySelector('[data-testid="waypoint-range-error"]')).toBeNull()
+    click(1)
+    await nextTick()
+    expect(confirm.disabled).toBe(true)
+    document.querySelectorAll('button').forEach(button => { if (button.textContent?.trim() === '取消') button.click() })
+    expect(wrapper.emitted('confirm')).toBeUndefined()
+    expect(wrapper.emitted('update:modelValue')).toEqual([[false]])
+    const picker = wrapper as unknown as VueWrapper<{ $props: { modelValue: boolean } }>
+    await picker.setProps({ modelValue: false })
+    dialog.vm.$emit('closed')
+    await picker.setProps({ modelValue: true })
+    await flushPromises()
+    dialog.vm.$emit('opened')
+    expect(document.body.textContent).toContain('经度 2.000000° · 纬度 1.000000° · 半径 8.00 km')
+    wrapper.unmount()
   })
 
   it.each([[116, 25], [116.9999999, 24], [122.0000001, 24], [119, 20.9999999], [119, 26.0000001], [NaN, 24]])('越界点击 %s/%s 后仍可确认上次选点，也可重新选取边界', async (lng, lat) => {

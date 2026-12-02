@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { APP_CONFIG } from '../../src/config/app.config'
 import type { Report } from '../../src/contracts/domain-models'
 import { INITIAL_LOG, POSITION_CSV } from '../fixtures/local-replay'
 
@@ -78,7 +79,13 @@ test('真实快照登记后源文件变化，归档回放和评估仍同源，�
   await expect(page.getByRole('slider', { name: '回放进度' })).toHaveAttribute('aria-valuemax', '3')
   await page.goto('/admin?section=simulation-data')
   await page.getByLabel('归档检索').fill('快照甲')
-  await page.getByTestId('archive-table').getByRole('button', { name: '评估报表', exact: true }).click()
+  const reportButton = page.getByTestId('archive-table').getByRole('button', { name: '评估报表', exact: true })
+  if (APP_CONFIG.showReports) {
+    await reportButton.click()
+  } else {
+    await expect(reportButton).toHaveCount(0)
+    await page.goto(`/reports?archiveId=${record.archiveId}`)
+  }
   await expect(page.getByTestId('report-archive-source')).toContainText(record.archiveId)
   await page.reload()
   await expect(page.getByTestId('report-archive-source')).toContainText(record.archiveId)

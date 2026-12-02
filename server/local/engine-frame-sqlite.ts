@@ -4,7 +4,7 @@ import { isAbsolute } from 'node:path'
 import type { EngineFrameEvent, EngineFrameSnapshot, EngineRouteAlarm, EngineRouteSwitch } from '../../src/contracts/domain-models.js'
 import { isEngineFrameSnapshot } from '../../src/features/data-exchange/engine-frame-snapshot.js'
 import { formatCommunicationPortLabel } from '../../src/features/situation/file-message-links.js'
-import { buildFrameRouteEvidence, resolveSwitchFromPriorFrames, ROUTE_EVIDENCE_FRAME_LIMIT, type EngineSwitchEntry, type EngineSwitchHighlights } from '../../src/features/situation/engine-route-highlights.js'
+import { buildFrameRouteEvidence, resolveSwitchFromPriorFrames, ROUTE_EVIDENCE_FRAME_LIMIT, type EngineSwitchHighlights } from '../../src/features/situation/engine-route-highlights.js'
 import { isEngineReplaySnapshot, type EngineReplaySnapshot, type EngineReplayTimelineMarker } from '../../src/features/replays/engine-replay.js'
 import type { EngineFrameArchiveScope } from './engine-frame-archive.js'
 import type { EngineLinkBinding } from './engine-frame-csv.js'
@@ -36,7 +36,6 @@ function formatEngineActorName(raw: string): string {
   if (trimmed === 'rear_comm_vehicle') return '公共服务平台后方节点'
   if (trimmed === 'command_vehicle') return '无人集群指挥车节点'
   if (trimmed === 'tiantong_sat') return '天通卫星'
-  if (trimmed === 'shentong_sat') return '神通卫星'
   const uav = /^mission_uav_(\d+)$/i.exec(trimmed)
   if (uav) return `无人节点 ${Number(uav[1])}`
   const groundJammer = /^jammer_station_(\d+)$/i.exec(trimmed)
@@ -152,7 +151,7 @@ export class EngineFrameSqliteStorage {
   private readonly db: DatabaseSync
   // Node 22.14 的迭代器不保留 Statement；持有引用，避免扫描大归档时被 GC 提前释放。
   private readonly framePayloads: ReturnType<DatabaseSync['prepare']>
-  private lastMapSwitch?: { runId: string; epoch: number; frameId: number; resolution: EngineSwitchHighlights }
+  private switchResolutions = new Map<string, EngineSwitchHighlights>()
   private tail: Promise<unknown> = Promise.resolve()
   constructor(path: string) {
     if (!isAbsolute(path)) throw new Error('引擎历史数据库路径必须为绝对路径。')
@@ -294,21 +293,17 @@ export class EngineFrameSqliteStorage {
     }
   }
 
-  /** 已完成归档的同一轮次、同一帧只有一个末次切换，连续播放时复用它。 */
-  private latestSwitchResolution(current: EngineFrameSnapshot, latest: EngineSwitchEntry): EngineSwitchHighlights {
-    const { runId, engineEpoch: epoch } = current
-    const cached = this.lastMapSwitch
-    if (cached && cached.runId === runId && cached.epoch === epoch && cached.frameId === latest.frameId) return cached.resolution
+  private switchResolution(current: EngineFrameSnapshot, frameId: number, itemIndex: number): EngineSwitchHighlights {
     let eventFrame = current
-    if (latest.frameId !== current.frameId) {
+    if (frameId !== current.frameId) {
       const row = this.db.prepare('SELECT payload,digest FROM engine_frames WHERE run_id=? AND engine_epoch=? AND frame_id=?')
-        .get(runId, epoch, latest.frameId)
+        .get(current.runId, current.engineEpoch, frameId)
       if (!row) throw new Error('引擎切换事件缺少对应的历史帧。')
       eventFrame = readVerifiedFrame(row)
     }
-    const resolution = resolveSwitchFromPriorFrames(eventFrame, latest.route.oldNodes, latest.route.nodes, this.priorRouteEvidence(eventFrame))
-    this.lastMapSwitch = { runId, epoch, frameId: latest.frameId, resolution }
-    return resolution
+    const route = eventFrame.routing.switches[itemIndex]
+    if (!route) throw new Error('历史帧中缺少对应的切换记录。')
+    return resolveSwitchFromPriorFrames(eventFrame, route.oldNodes, route.nodes, this.priorRouteEvidence(eventFrame))
   }
 
   replay(scope: EngineFrameArchiveScope, time: number, requestedEpoch?: number): Promise<EngineReplaySnapshot> {
@@ -322,13 +317,24 @@ export class EngineFrameSqliteStorage {
       const engineFrame = row ? readVerifiedFrame(row) : null
       const next = this.db.prepare('SELECT MIN(simulation_time) AS time FROM engine_frames WHERE run_id=? AND engine_epoch=? AND simulation_time>?').get(scope.runId, engineEpoch, time)!
       let historyTruncated = false
+      // 连续播放复用重叠的切换记录，只缓存本次返回的最多 200 条。
+      const nextSwitchResolutions = new Map<string, EngineSwitchHighlights>()
       const items = (kind: string) => {
-        const rows = this.db.prepare(`SELECT f.frame_id AS frameId,f.simulation_time AS simulationTime,i.payload
+        const rows = this.db.prepare(`SELECT f.frame_id AS frameId,f.simulation_time AS simulationTime,i.item_index AS itemIndex,i.payload
           FROM engine_frames f JOIN engine_items i ON i.frame_sequence=f.sequence
           WHERE f.run_id=? AND f.engine_epoch=? AND f.simulation_time<=? AND i.kind=?
           ORDER BY f.simulation_time DESC,f.frame_id DESC,i.item_index DESC LIMIT 201`).all(scope.runId, engineEpoch, time, kind)
         if (rows.length > 200) historyTruncated = true
-        return rows.slice(0, 200).reverse().map(item => ({ frameId: Number(item.frameId), simulationTime: Number(item.simulationTime), [kind]: JSON.parse(String(item.payload)) }))
+        return rows.slice(0, 200).reverse().map(item => {
+          const frameId = Number(item.frameId)
+          const entry = { frameId, simulationTime: Number(item.simulationTime), [kind]: JSON.parse(String(item.payload)) }
+          if (kind !== 'route' || !engineFrame) return entry
+          const index = Number(item.itemIndex)
+          const key = JSON.stringify([scope.runId, engineEpoch, frameId, index])
+          const resolution = this.switchResolutions.get(key) ?? this.switchResolution(engineFrame, frameId, index)
+          nextSwitchResolutions.set(key, resolution)
+          return { ...entry, resolution: structuredClone(resolution) }
+        })
       }
       const timelineRows = this.db.prepare(`SELECT f.frame_id AS frameId,f.simulation_time AS simulationTime,i.kind,i.item_index AS itemIndex,i.payload
         FROM engine_frames f JOIN engine_items i ON i.frame_sequence=f.sequence
@@ -342,8 +348,7 @@ export class EngineFrameSqliteStorage {
         timelineMarkers,
         links: Object.entries(bindings).map(([id, binding]) => ({ id, type: binding.type, sourcePlatformId: binding.sourcePlatformId, targetPlatformId: binding.targetPlatformId })) }
       if (!isEngineReplaySnapshot(value)) throw new Error('引擎历史数据不符合回放契约。')
-      const latest = value.engineSwitches.at(-1)
-      if (engineFrame && latest) latest.resolution = structuredClone(this.latestSwitchResolution(engineFrame, latest))
+      this.switchResolutions = nextSwitchResolutions
       return value
     })
   }
@@ -359,7 +364,7 @@ export class EngineFrameSqliteStorage {
         this.db.exec('ROLLBACK')
         throw error
       }
-      if (this.lastMapSwitch?.runId === runId) this.lastMapSwitch = undefined
+      this.switchResolutions.clear()
     })
   }
   close(): void { this.db.close() }

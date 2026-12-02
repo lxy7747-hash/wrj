@@ -70,10 +70,6 @@ describe('场景参数弹框的真实编辑路径', () => {
     await wrapper.get('[data-testid="link-strategy-advanced"] > summary').trigger('click')
     await vi.waitFor(() => {
       expect(wrapper.find('[data-testid="hot-link-forward"]').exists()).toBe(true)
-      expect(wrapper.find('[data-testid="link-calc-enable-warningThreshold"]').exists()).toBe(true)
-    })
-    wrapper.findAllComponents({ name: 'ElSwitch' }).find(item => item.attributes('data-testid') === 'link-calc-enable-warningThreshold')!.vm.$emit('update:modelValue', true)
-    await vi.waitFor(() => {
       expect(wrapper.find('[data-testid="link-calc-warningThreshold"]').exists()).toBe(true)
     })
     select(wrapper, 'link-calc-channelEncodingScheme').vm.$emit('update:modelValue', 6.5)
@@ -460,6 +456,15 @@ describe('场景参数弹框的真实编辑路径', () => {
     expect(wrapper.find('[data-testid="jammer-planned-start"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('新模板无对应参数，不写入脚本；干扰按干扰范围 / 释放范围启停。')
     expect(inputNumber(wrapper, 'jammer-release-range').props('modelValue')).toBeCloseTo((jammer.jammingRange + 9260) / 1000, 3)
+    const rangeInput = inputNumber(wrapper, 'jammer-range')
+    for (const [km, hint] of [[20, '约 10.8 海里。'], [29.632, '约 16 海里。']] as const) {
+      rangeInput.vm.$emit('update:modelValue', km)
+      await wrapper.vm.$nextTick()
+      expect(rangeInput.element.closest('.el-form-item')?.textContent).toContain(hint)
+    }
+    rangeInput.vm.$emit('update:modelValue', undefined)
+    await wrapper.vm.$nextTick()
+    expect(rangeInput.element.closest('.el-form-item')?.textContent).not.toContain('海里')
     inputNumber(wrapper, 'jammer-range').vm.$emit('update:modelValue', 12.5)
     inputNumber(wrapper, 'jammer-jamming-range').vm.$emit('update:modelValue', 16)
     inputNumber(wrapper, 'jammer-release-range').vm.$emit('update:modelValue', 18)
@@ -842,13 +847,61 @@ it('侦测与链路计算默认补副本，保存输入值并保持原设备不�
   // 干扰辐射功率与天线增益已移到主表单常显。
   expect(wrapper.find('[data-testid="jammer-eirpDbw"]').exists()).toBe(true)
   expect(wrapper.find('[data-testid="jammer-antennaGainDbi"]').exists()).toBe(true)
-  for (const [key, value] of Object.entries({ radarFrequency: 2400, radarBandwidth: 1, radarPower: 1000, noiseFigureDb: 3, eirpDbw: 0, antennaGainDbi: 20, txLossDb: 0, sweepDutyCycle: 0.1 })) {
+  for (const [key, value] of Object.entries({ radarFrequency: 2400, radarBandwidth: 1, radarPower: 1000, noiseFigureDb: 3, eirpDbw: 10, antennaGainDbi: 0, txLossDb: 0, sweepDutyCycle: 0.1 })) {
     expect(inputs.find(input => input.attributes('data-testid') === `jammer-${key}`)!.props('modelValue')).toBe(value)
   }
   inputs.find(input => input.attributes('data-testid') === 'jammer-radarPower')!.vm.$emit('update:modelValue', 175)
   await wrapper.get('[data-testid="apply-jammer"]').trigger('click')
-  expect(wrapper.emitted('apply')![0]![0]).toMatchObject({ ...original, radarPower: 175, gtDbk: -12, eirpDbw: 0, antennaGainDbi: 20 })
+  expect(wrapper.emitted('apply')![0]![0]).toMatchObject({ ...original, radarPower: 175, gtDbk: -12, eirpDbw: 10, antennaGainDbi: 0 })
   expect(original).toEqual(draft.config.jammers[0])
+  wrapper.unmount()
+})
+
+it('新增干扰设备弹框刚打开时不立即显示校验错误，仅在编辑该字段或点击确认后再校验', async () => {
+  const draft = createTemplateScenario()
+  const newJammer = { ...structuredClone(draft.config.jammers[0]!), id: 'JAM-NEW-01', platformId: '' }
+  const validate = (jammer: typeof newJammer) => {
+    const list: Array<{ severity: 'ERROR'; code: string; fieldPath: string; message: string }> = []
+    if (!jammer.platformId) list.push({ severity: 'ERROR', code: 'PLATFORM_REQUIRED', fieldPath: 'platformId', message: '请选择所属干扰节点。' })
+    if (jammer.detectionRange > 100_000) list.push({ severity: 'ERROR', code: 'RANGE_INVALID', fieldPath: 'detectionRange', message: '探测范围不能超过 100 km。' })
+    return list
+  }
+  const wrapper = mount(JammerEditorDialog, {
+    props: {
+      modelValue: true,
+      jammer: newJammer,
+      uiExtension: { jammerId: newJammer.id, direction: 0, enabled: true },
+      editing: false,
+      error: '',
+      pending: false,
+      locked: false,
+      platforms: draft.config.platforms,
+      links: draft.config.links,
+      jammerTypeOptions: [],
+      minimumStep: 1,
+      validate,
+    },
+    global: { plugins: [ElementPlus], stubs: { ElDialog: dialogStub } },
+  })
+  await flushPromises()
+  const formItemError = (label: string) => wrapper
+    .findAllComponents({ name: 'ElFormItem' })
+    .find(item => item.props('label') === label)!
+    .props('error')
+  // 刚打开时未选择所属干扰节点，不应立即出现红字校验提示。
+  expect(formItemError('所属干扰节点')).toBe('')
+  expect(formItemError('探测范围（km）')).toBe('')
+
+  // 编辑探测范围超界时只校验探测范围，不提前报未选节点错误。
+  inputNumber(wrapper, 'jammer-range').vm.$emit('update:modelValue', 120)
+  await flushPromises()
+  expect(formItemError('探测范围（km）')).toBe('探测范围不能超过 100 km。')
+  expect(formItemError('所属干扰节点')).toBe('')
+
+  // 点击确认后激活全量校验，显示所属干扰节点必填错误。
+  await wrapper.get('[data-testid="apply-jammer"]').trigger('click')
+  await flushPromises()
+  expect(formItemError('所属干扰节点')).toBe('请选择所属干扰节点。')
   wrapper.unmount()
 })
 

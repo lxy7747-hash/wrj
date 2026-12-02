@@ -1312,7 +1312,7 @@ it.skipIf(!env.MISSION_SMOKE_EXECUTABLE)('真实引擎：11-06 中继和神通�
     const draft = createTemplateScenario(), config = draft.config
     config.scenario.duration = 80; config.scenario.realtime = false
     for (const platform of config.platforms) delete platform.returnPlan
-    config.linkSettings!.enabledSatellites = { TIANTONG: false, SHENTONG: true }
+    config.linkSettings!.enabledSatellites = { TIANTONG: true }
     const find = (id: string) => config.platforms.find(p => p.id === id)!
     find('mission_uav_01').initialPosition = { longitude: 120.9, latitude: 25.0, altitude: 8000 }
     find('mission_uav_01').waypoints = []; delete find('mission_uav_01').loiterWaypoints
@@ -1322,7 +1322,7 @@ it.skipIf(!env.MISSION_SMOKE_EXECUTABLE)('真实引擎：11-06 中继和神通�
     delete moving.loiterWaypoints; delete moving.returnPlan
     config.links.find(link => link.id === 'c_forward_uav2')!.relayPlatformId = 'mission_uav_01'
     const returnLink = config.links.find(link => link.id === 'c_return_uav2')!
-    Object.assign(returnLink, { type: 'SAT', targetPlatformId: 'rear_comm_vehicle', relayPlatformId: 'shentong_sat', frequency: 14200 })
+    Object.assign(returnLink, { type: 'SAT', targetPlatformId: 'rear_comm_vehicle', relayPlatformId: 'tiantong_sat', frequency: 14200 })
     delete returnLink.band
     config.linkSettings!.hotLinks!.reverse[0] = ['c_return_uav2']
     for (const platform of config.platforms) platform.linkIds = config.links.filter(link => [link.sourcePlatformId, link.targetPlatformId, link.relayPlatformId].includes(platform.id)).map(link => link.id)
@@ -1335,7 +1335,7 @@ it.skipIf(!env.MISSION_SMOKE_EXECUTABLE)('真实引擎：11-06 中继和神通�
     expect(outcome, log.slice(-6000)).toMatchObject({ code: 0 })
     expect(log).not.toContain('FATAL')
     const records = eventRecords(await readFile(join(directory, 'output', 'scenario_events.csv'), 'utf8'))
-    for (const platform of ['mission_uav_01', 'shentong_sat']) {
+    for (const platform of ['mission_uav_01', 'tiantong_sat']) {
       expect(records.some(row => row[1] === 'MESSAGE_RECEIVED' && row[2] === platform), `${platform} 接收`).toBe(true)
       expect(records.some(row => row[1] === 'MESSAGE_TRANSMITTED' && row[2] === platform), `${platform} 转发`).toBe(true)
     }

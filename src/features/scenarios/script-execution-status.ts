@@ -1,4 +1,7 @@
-/** 从本次脚本预览的 mapping.json 注释段读取生成器的字段级事实，不在前端重复推断生成结果。 */
+import { readScriptTiming } from './script-timing'
+import { PLATFORM_TYPE_LABELS } from './script-inline-comments'
+
+/** 从本次脚本预览的 mapping.json 注释段读取生成器的字段级事实。 */
 export type ScriptExecutionStatusEntry = { fieldPath: string; detail: string }
 export type ScriptExecutionStatus = { emitted: ScriptExecutionStatusEntry[]; retainedSnapshot: ScriptExecutionStatusEntry[]; dependencyUnconfirmed: ScriptExecutionStatusEntry[] }
 
@@ -7,6 +10,8 @@ type AcceptanceGroup = 'platform' | 'motion' | 'communication' | 'sensor' | 'jam
 type AcceptanceLocation = { fileName: string; fileLine: number; previewLine: number; endPreviewLine?: number }
 type PreviewFile = { fileName: string; header: number; end: number }
 export type ScriptAcceptanceEntry = ScriptExecutionStatusEntry & {
+  label?: string
+  sourceCategory?: AcceptanceGroup
   status: Status
   group: AcceptanceGroup
   location: AcceptanceLocation | null
@@ -186,7 +191,7 @@ export function readScriptAcceptanceReview(preview: string): ScriptAcceptanceEnt
   if (!mapping) return null
   const textFiles = previewTextFiles(mapping.lines)
   const lines = mapping.json === JSON.stringify(mapping.parsed, null, 2) ? mapping.json.split('\n') : []
-  const review = statusLabels.flatMap(([status]) => {
+  const review: ScriptAcceptanceEntry[] = statusLabels.flatMap(([status]) => {
     const items = mapping.status[status]
     const fieldLines = statusFieldLines(lines, status, items)
     return items.flatMap(({ fieldPath, detail }, index) => {
@@ -201,6 +206,33 @@ export function readScriptAcceptanceReview(preview: string): ScriptAcceptanceEnt
     })
   })
   const entry = 'entry' in mapping.parsed ? mapping.parsed.entry : undefined
+  const intervalRows: ScriptAcceptanceEntry[] = []
+  for (const file of textFiles) {
+    const timing = readScriptTiming(mapping.lines.slice(file.header + 1, file.end))
+    for (const [index, item] of timing) {
+      const previewLine = file.header + index + 2
+      if (item.category === 'timeline') {
+        if (file.fileName !== entry || item.label === '仿真总时长') continue
+        const row = review.find(row => row.status === 'emitted' && row.location?.previewLine === previewLine
+          && (row.fieldPath === 'scenario.startTime' || row.fieldPath === 'scenario.duration'))
+        if (row) {
+          row.label = item.label
+          row.detail = item.value
+        }
+      } else {
+        const owner = item.platform && (PLATFORM_TYPE_LABELS[item.platform] ?? item.platform)
+        intervalRows.push({
+          fieldPath: 'update_interval', label: item.label, detail: owner ? owner + ' · ' + item.value : item.value,
+          status: 'emitted', group: 'timeline', sourceCategory: item.category,
+          location: { fileName: file.fileName, fileLine: index + 1, previewLine },
+        })
+      }
+    }
+  }
+  const firstSnapshot = review.findIndex(row => row.status !== 'emitted')
+  review.splice(firstSnapshot < 0 ? review.length : firstSnapshot, 0, ...intervalRows)
+  const configuredStep = review.find(row => row.fieldPath === 'scenario.timeStep' && row.status === 'retainedSnapshot')
+  if (configuredStep) configuredStep.label = '场景配置时间步长'
   const introductoryFiles = textFiles.filter(file => file.fileName === 'scenario.txt')
   if (typeof entry === 'string' && entry && introductoryFiles.length === 1) {
     const location = uniqueTextLine(mapping.lines, introductoryFiles, `include_once ${entry}`)

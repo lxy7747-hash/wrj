@@ -5,6 +5,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fixtures from '../../frontend-technical-design-v1/contracts/deterministic-fixtures.json'
 import type { FixtureMetadata } from '../../src/contracts/domain-models'
+import { APP_CONFIG } from '../../src/config/app.config'
 import Blueprint from '../../src/pages/blueprint/blueprint.vue'
 import Traceability from '../../src/pages/traceability/traceability.vue'
 import Interactions from '../../src/pages/interactions/interactions.vue'
@@ -71,6 +72,7 @@ describe('P8 目录页面与重置入口', () => {
     expect(wrapper.get('#cap-stxr a').attributes('href')).toBe('/situation')
     expect(wrapper.get('#cap-cjksh a').attributes('href')).toBe('/scenarios')
     expect(wrapper.get('#cap-bhc a').attributes('href')).toBe('/interactions')
+    expect(wrapper.find('#cap-bbksh a').exists()).toBe(APP_CONFIG.showReports)
     await wrapper.get('button').trigger('click')
     expect(load).toHaveBeenCalledOnce()
     await router.push('/blueprint#cap-jcsj'); await flushPromises()

@@ -269,6 +269,9 @@ watch(mapStoryItems, items => {
   const stillExpandable = items.some(item => item.kind === expandedStoryKind.value && hasStoryDetails(item))
   if (!stillExpandable) expandedStoryKind.value = null
 })
+watch([() => props.sourceKey, () => props.engineFrame?.runId, () => props.engineFrame?.engineEpoch, () => props.fileSeekRevision], () => {
+  expandedStoryKind.value = null
+})
 function formatStoryTime(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds))
   const minutes = Math.floor(total / 60)
@@ -299,7 +302,6 @@ const nodeTypeLegend = computed(() => {
     const category = nodeCategory(node)
     const image = nodeIconUrl(node)
     const label = image === MAP_CONFIG.nodeTypeImages.TIANTONG ? '天通卫星'
-      : image === MAP_CONFIG.nodeTypeImages.SHENTONG ? '神通卫星'
       : category ? PLATFORM_TYPE_LABELS[category as keyof typeof PLATFORM_TYPE_LABELS] ?? '其他节点' : '其他节点'
     const glyph = nodeGlyph(node)
     const key = image ?? glyph
@@ -370,6 +372,14 @@ function openMessageLink(link: FileMessageLink): void {
 /** 以毫秒为主、秒为辅展示投递时延；秒值保留原始精度，不做四舍五入后改写。 */
 function formatDelay(seconds: number): string {
   return `${(seconds * 1000).toFixed(3)} 毫秒（${seconds} 秒）`
+}
+
+function formatNodePosition(position: Pick<SituationMapNode, 'longitude' | 'latitude'>): string {
+  const lon = Number(position.longitude.toFixed(6))
+  const lat = Number(position.latitude.toFixed(6))
+  const longitude = lon === 0 ? '0°' : `${Math.abs(lon)}°${lon < 0 ? 'W' : 'E'}`
+  const latitude = lat === 0 ? '0°（赤道）' : `${Math.abs(lat)}°${lat < 0 ? 'S' : 'N'}`
+  return `${longitude} / ${latitude}`
 }
 
 /** 将米换算为公里并消除浮点尾差（如 14.999999999999998 -> 15）。 */
@@ -1077,8 +1087,8 @@ onBeforeUnmount(() => {
       >
         <dl class="selected-node-dialog__grid">
           <div><dt>类型</dt><dd>{{ selectedNodeType }}</dd></div>
-          <div><dt>{{ selectedNode.positionSource === 'ENGINE' ? '引擎位置' : frame ? '遥测位置' : '节点位置' }}</dt><dd>{{ Math.abs(selectedNode.longitude) }}°{{ selectedNode.longitude < 0 ? 'W' : 'E' }} / {{ Math.abs(selectedNode.latitude) }}°{{ selectedNode.latitude < 0 ? 'S' : 'N' }}</dd></div>
-          <div v-if="usesTemporarySatellitePosition"><dt>地图临时示意位置</dt><dd>{{ Math.abs(selectedNodePosition.longitude) }}°{{ selectedNodePosition.longitude < 0 ? 'W' : 'E' }} / {{ Math.abs(selectedNodePosition.latitude) }}°{{ selectedNodePosition.latitude < 0 ? 'S' : 'N' }}</dd></div>
+          <div><dt>{{ selectedNode.positionSource === 'ENGINE' ? '引擎位置' : frame ? '遥测位置' : '节点位置' }}</dt><dd>{{ formatNodePosition(selectedNode) }}</dd></div>
+          <div v-if="usesTemporarySatellitePosition"><dt>地图临时示意位置</dt><dd>{{ formatNodePosition(selectedNodePosition) }}</dd></div>
           <div><dt>高度</dt><dd>{{ selectedNode.altitude }} m</dd></div>
           <div><dt>速度</dt><dd>{{ configuredLinks && !('time' in selectedNode) ? '暂无运行数据' : `${selectedNode.speed} m/s` }}</dd></div>
           <template v-if="selectedNodePositionMetadata">

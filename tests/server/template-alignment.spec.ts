@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { allTemplateCommPorts } from '../../src/features/scenarios/template-defaults'
-import { createTemplateScenario } from '../fixtures/template-scenario'
+import { createTemplateScenario, singleSatelliteReference } from '../fixtures/template-scenario'
 
 function withAllTemplateCommPorts() {
   const draft = createTemplateScenario()
@@ -137,9 +137,12 @@ describe('1112 固定模板基线', () => {
     const generated = buildMissionPackage(withAllTemplateCommPorts())
     for (const name of TEMPLATE_FILES) {
       const template: string = await readFile(join(TEMPLATE_DIRECTORY, name), 'utf8')
-      let expected = name === 'comm_platform_MISSION_UAV.txt'
-        ? template.replace(/(\breceiver\r?\n[ \t]*frequency 11\.8 )MHz(?=\r?\n)/u, '$1GHz')
-        : template
+      let expected = template
+      if (name === 'comm_platform_MISSION_UAV.txt') {
+        expected = template.replace(/(\breceiver\r?\n[ \t]*frequency 11\.8 )MHz(?=\r?\n)/u, '$1GHz')
+      } else if (name === 'comm_platform_INS.txt' || name === 'comm_platform_SAT.txt') {
+        expected = singleSatelliteReference(template)
+      }
       if (name === 'comm_platform_REAR.txt' || name === 'comm_platform_MISSION_UAV.txt') {
         expected = expected.replace(/if\s*\(\s*nxts2\s*!=\s*""\s*&&\s*nxts\s*!=\s*"interrupted"\s*\)/gu, match =>
           match.replace(/&&\s*nxts\s*!=/u, '&& nxts2 !='))
@@ -263,13 +266,24 @@ describe('1112 固定模板基线', () => {
     expect(block.join('\n')).not.toContain('end_platform_type')
   })
 
-  it('本机运行包与交付脚本都保留启用的 traffic_distance', () => {
+  it('本机运行包和交付脚本都输出 traffic_distance，仅本机补写兼容字段', () => {
     const draft = createTemplateScenario()
     const file = 'comm_platform_REAR.txt'
     const delivery = linkCalcBlock(buildMissionPackage(draft).files[file]!)
     const local = linkCalcBlock(buildMissionPackage(draft, undefined, { linkCalc: 'PRESERVE' }).files[file]!)
-    expect(delivery.some(line => line.trimStart().startsWith('traffic_distance '))).toBe(true)
-    expect(local).toEqual(delivery)
+    const distance = directiveValue(delivery, 'traffic_distance') as Array<{
+      link_type: string
+      distance?: number
+      distance_set?: Array<{ dist_seg: string; distance: number }>
+    }>
+    const microwave = distance.find(item => item.link_type === 'microwave_link')!
+    const expectedLocal = distance.map(item => item.link_type === 'cl_link'
+      ? { ...item, distance_set: [...item.distance_set!, { dist_seg: 'microwave_link', distance: microwave.distance }] }
+      : item)
+    const otherDirectives = (lines: string[]) => lines.filter(line => !line.trimStart().startsWith('traffic_distance '))
+
+    expect(directiveValue(local, 'traffic_distance')).toEqual(expectedLocal)
+    expect(otherDirectives(local)).toEqual(otherDirectives(delivery))
   })
 
   it('场景自定义链路最大传输距离按 1112 模板结构写入交付脚本 traffic_distance', () => {

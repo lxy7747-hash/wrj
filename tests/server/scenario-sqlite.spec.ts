@@ -90,6 +90,23 @@ afterEach(async () => {
 })
 
 describe('SQLite 场景开发持久化', () => {
+  it('大气开关关闭、重新开启后可保存回读，保留所选模型及衰减率', async () => {
+    const { api } = await start(await databasePath())
+    const value = draft()
+    const environment = value.config.scenario.environment
+    Object.assign(environment, { atmosphereModel: 'simplified', simplifiedAttenuationDbPerKm: 0.03 })
+    let revision = 0
+    for (const enabled of [false, true]) {
+      environment.atmosphereEnabled = enabled
+      const saved = await api.put(endpoint).set(headers).send(update(value, revision)).expect(200)
+      revision = saved.body.data.revision
+      const loaded = await api.get(endpoint).set(headers).expect(200)
+      expect(loaded.body.data.config.scenario.environment).toMatchObject({
+        atmosphereEnabled: enabled, atmosphereModel: 'simplified', simplifiedAttenuationDbPerKm: 0.03,
+      })
+    }
+  })
+
   it('两个中继可保存并重载，第三个被拒绝且不改已有配置和修订', async () => {
     const { api, storage } = await start(await databasePath())
     const value = draft()
@@ -220,7 +237,7 @@ describe('SQLite 场景开发持久化', () => {
     old.config.informationDemand[0]!.informationType = '视频'
     old.config.linkSettings = {
       enabledTypes: { SAT: true, MICROWAVE: true, DATALINK: true, LASER: true },
-      enabledSatellites: { TIANTONG: false, SHENTONG: false }, switchCooldownS: 5,
+      enabledSatellites: { TIANTONG: false }, switchCooldownS: 5,
     }
     const initial = new ScenarioSqliteStorage(path)
     expect(initial.save(old)).toBe(true)

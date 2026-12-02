@@ -82,6 +82,7 @@ import type { LocalArchiveStorage } from './local/archive-sqlite.js'
 import { isLocalArchiveId } from '../src/features/admin/local-archive.js'
 import { isMissionResultId, snapshotMissionResultParameters, type MissionResultParameters, type MissionResultParameterComparison, type MissionResultRecord, type MissionResultSnapshot } from '../src/features/results/mission-result.js'
 import type { MissionResults } from './local/mission-results.js'
+import { previousRunComparison } from './previous-run-comparison.js'
 import type { RunQualityStore } from './local/run-quality.js'
 import type { RunEvidenceStore } from './local/run-evidence.js'
 import type { EngineSnapshotClient } from './local/engine-snapshot-client.js'
@@ -119,7 +120,7 @@ export interface MockServerOptions {
   loadLocalReplay?: () => Promise<LocalReplaySnapshot>
   /** 存在此入口即为真实报告模式；无文件或失败不能回退 Mock。 */
   loadLocalReport?: () => Promise<Report | null>
-  exportLocalReport?: (report: Report, format: 'HTML' | 'PDF' | 'CSV', actor: string, source?: MissionResultRecord, comparisons?: MissionResultParameterComparison[], filter?: LocalReportFilter) => Promise<LocalReportExportResult>
+  exportLocalReport?: (report: Report, format: 'HTML' | 'PDF' | 'CSV', actor: string, source?: MissionResultRecord, comparisons?: MissionResultParameterComparison[], filter?: LocalReportFilter, previous?: MissionResultSnapshot['previousComparison']) => Promise<LocalReportExportResult>
   /** D3 报告证据导出：复用既有 HTML/PDF 渲染器，导出全部筛选时段。 */
   exportReportEvidence?: (input: {
     reportId: string; format: 'HTML' | 'PDF'; sourceLabel: string; sourceSha256: string; filterLabel: string; generatedTime: string
@@ -2944,6 +2945,7 @@ export function createMockServer(options: MockServerOptions = {}): MockServer {
           record: view.record,
           report,
           ...(view.parameters === undefined ? {} : { parameters: view.parameters }),
+          previousComparison: await previousRunComparison(options.missionResults, view),
           ...(view.initialFilter === undefined ? {} : { initialFilter: view.initialFilter }),
         }, pageMeta('REQ-MISSION-RESULT-GET')))
         return
@@ -2978,6 +2980,7 @@ export function createMockServer(options: MockServerOptions = {}): MockServer {
           report,
           ...(snapshot.parameters === undefined ? {} : { parameters: snapshot.parameters }),
           ...(initialFilter === undefined ? {} : { initialFilter }),
+          previousComparison: await previousRunComparison(options.missionResults!, snapshot),
         }, pageMeta('REQ-MISSION-RESULT-GET')))
         return
       }
@@ -3480,7 +3483,8 @@ export function createMockServer(options: MockServerOptions = {}): MockServer {
           res.status(409).json(failure('VERSION_CONFLICT', 409, { message: '质量来源已变化，请重新加载报告后导出。' }))
           return
         }
-        const result = await options.exportLocalReport(report, req.body.format, actorForRequest(req, role), snapshot?.record, comparisons, req.body.filter)
+        const previous = snapshot && options.missionResults ? await previousRunComparison(options.missionResults, snapshot) : undefined
+        const result = await options.exportLocalReport(report, req.body.format, actorForRequest(req, role), snapshot?.record, comparisons, req.body.filter, previous)
         if (!isLocalReportExport(result) || result.reportId !== reportId || result.format !== req.body.format) throw new Error('invalid export')
         auth.recordSuccess(actorForRequest(req, role), role, 'REPORT_EXPORT', reportId)
         if (download === '1') {

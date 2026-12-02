@@ -193,7 +193,7 @@ const FILE_CONNECTIONS: FileCommunicationConnection[] = [
     target: { platformName: 'A', communicationName: 'c-a', address: '0.1.0.4' } },
 ]
 const SATELLITE_FILE_NODES = INITIAL_NODES.nodes.map((node, index) => ({
-  ...node, type: index === 0 ? 'SHEN_TONG_SAT' : 'MISSION_UAV_PLATFORM',
+  ...node, type: index === 0 ? 'TIAN_TONG_SAT' : 'MISSION_UAV_PLATFORM',
 }))
 
 /** 创建组件测试使用的仿真运行投影。 */
@@ -314,7 +314,7 @@ describe('态势主界面', () => {
   })
 
   afterEach(() => {
-    ;(MAP_CONFIG as { useSatelliteDataPosition: boolean }).useSatelliteDataPosition = true
+    ;(MAP_CONFIG as { useSatelliteDataPosition: boolean }).useSatelliteDataPosition = false
     ;(MAP_CONFIG as { showLinkQualityColumns: boolean }).showLinkQualityColumns = false
     mountedWrapper?.unmount()
     mountedWrapper = null
@@ -449,7 +449,7 @@ describe('态势主界面', () => {
     await stateRow.trigger('dblclick')
     await flushPromises()
     expect(document.querySelector('[data-testid="link-detail-runtime"]')?.textContent).toContain('1.2e-4')
-    expect(document.querySelector('[data-testid="link-detail-runtime"]')?.textContent).toContain('发射辐射功率暂无数据')
+    expect(document.querySelector('.link-frame-parameters [aria-label="通信参数"]')?.textContent).toContain('等效全向辐射功率（dBW）暂无数据')
     expect(document.querySelector('[data-testid="link-detail-runtime"]')?.textContent).toContain('107.00 dB')
     expect(stateRow.findAll('td').at(-1)!.text()).toBe('待判定')
     expect(wrapper.get('tr[data-link-id="L-DL-03"] td:last-child').text()).toBe('关闭')
@@ -617,6 +617,28 @@ describe('态势主界面', () => {
     ])
     expect(visibleLinks()[0]?.distanceM).toBe(1250)
     expect(wrapper.get('tr[data-link-id="L-FWD-2"]').text()).toContain('中断')
+
+    // 帧 3：引擎动态切出场景未预配的天通卫星 -> 中继机段，右侧全链路状态表同步展示并支持定位与双击看详情。
+    payload.frameId += 1
+    const satPlatform = scene.config.platforms.find((platform: { type: string; id: string }) => platform.type === 'COMMUNICATION_SATELLITE')!
+    const dynamicSegment = {
+      ...seg('DYN-SAT-RELAY', [], satPlatform.id, 'RELAY', 'UP'),
+      sourcePort: 'sat_link',
+      targetPort: 'sat_link',
+      quality: { ...template.quality, ber: 0 },
+    }
+    payload.links = [...payload.links, dynamicSegment]
+    expect(quality.acceptEngineFrame(quality.epoch, payload)).toBe(true)
+    await flushPromises()
+    const dynamicRow = wrapper.get('tr[data-link-id="DYN-SAT-RELAY"]')
+    expect(dynamicRow.text()).toContain('引擎动态路由')
+    expect(dynamicRow.text()).toContain('卫星')
+    expect(dynamicRow.text()).toContain('正常')
+    await dynamicRow.trigger('click')
+    expect(mapControllerMock.controller.focusTarget).toHaveBeenCalledWith({ kind: 'link', targetId: 'DYN-SAT-RELAY' })
+    await dynamicRow.trigger('dblclick')
+    await flushPromises()
+    expect(document.body.textContent).toContain('卫星')
   })
 
   it('切换高亮只保留最近一次前后路径，无新切换时保留，下次切换及新运行清除旧高亮', async () => {
@@ -922,11 +944,11 @@ describe('态势主界面', () => {
     const platform = scene.config.platforms[0]!
     const initialPosition = { ...platform.initialPosition }
     const satellite = useSimulationStore().selectedScene!.config.platforms.find(node => node.type === 'COMMUNICATION_SATELLITE')!
-    satellite.satelliteType = 'SHENTONG'
+    satellite.satelliteType = 'TIANTONG'
     await flushPromises()
     const mapSatellite = mapControllerMock.latestOptions!.initialNodes!.find(node => node.platformId === satellite.id)!
-    expect(mapSatellite.satelliteType).toBe('SHENTONG')
-    expect(nodeIconUrl(mapSatellite)).toBe(MAP_CONFIG.nodeTypeImages.SHENTONG)
+    expect(mapSatellite.satelliteType).toBe('TIANTONG')
+    expect(nodeIconUrl(mapSatellite)).toBe(MAP_CONFIG.nodeTypeImages.TIANTONG)
     expect(mapControllerMock.latestOptions!.initialNodes![0]).toMatchObject(platform.initialPosition)
     await wrapper.get('.scene-summary__tabs button:last-child').trigger('click')
     expect(wrapper.text()).toContain('等待本次仿真写入位置数据')
@@ -2512,8 +2534,8 @@ describe('态势主界面', () => {
   })
 
   it('节点类型图例列出真实文件中出现的全部类型，未识别类型归入其他节点', () => {
-    const types = ['REAR_COMM_PLATFORM', 'COMMAND_VEHICLE_PLATFORM', 'TIAN_TONG_SAT', 'SHEN_TONG_SAT', 'MISSION_UAV_PLATFORM',
-      'GROUND_JAMMER_STATION', 'AIRBORNE_JAMMER_PLATFORM', 'SOMETHING_NEW']
+    const types = ['REAR_COMM_PLATFORM', 'COMMAND_VEHICLE_PLATFORM', 'TIAN_TONG_SAT', 'MISSION_UAV_PLATFORM',
+      'GROUND_JAMMER_STATION', 'AIRBORNE_JAMMER_PLATFORM', 'SHEN_TONG_SAT', 'SOMETHING_NEW']
     const nodes = types.map((type, index) => ({ ...INITIAL_NODES.nodes[0]!, platformId: `N-${index}`, name: `节点${index}`, type }))
     const wrapper = mount(OfflineSituationMap, {
       props: { frame: null, initialNodes: nodes, fileDeviceEvents: [], fileTime: 0, links: [], selectedNodeId: '', focusTarget: null },
@@ -2521,9 +2543,9 @@ describe('态势主界面', () => {
     })
     mountedWrapper = wrapper
     const items = wrapper.get('[data-testid="node-type-legend"]').findAll(':scope > div').map(item => item.text())
-    expect(items).toEqual(['公共服务平台后方节点', '无人集群指挥车节点', '天通卫星', '神通卫星', '无人机集群', '地面干扰设备', '机载干扰设备', '○其他节点'])
+    expect(items).toEqual(['公共服务平台后方节点', '无人集群指挥车节点', '天通卫星', '无人机集群', '地面干扰设备', '机载干扰设备', '○其他节点'])
     expect(wrapper.get('[data-testid="node-type-legend"]').findAll('img').map(image => image.attributes('src')))
-      .toEqual(nodes.slice(0, 7).map(node => nodeIconUrl(node)))
+      .toEqual(nodes.slice(0, 6).map(node => nodeIconUrl(node)))
   })
 
   it.each(['jammer_station_01', 'jammer_airborne_01', 'UNKNOWN'])('文件节点 %s 的指定探测范围独立于干扰事件，详情显示 50 公里且可单独开关', async (id) => {
@@ -3015,7 +3037,7 @@ describe('态势主界面', () => {
     const detail = document.querySelector('[data-testid="link-detail-configured"]')
     expect(detail?.textContent).not.toContain('尚无当前运行结果')
     expect(detail?.querySelector('.link-quality-dialog__notice')).toBeNull()
-    expect(detail?.textContent).toContain(`${mwLink.frequency} MHz`)
+    expect(document.querySelector('.link-frame-parameters [aria-label="通信参数"]')?.textContent).toContain('载波频率（GHz）暂无数据')
     expect(detail?.textContent).toContain('规范状态暂无数据')
     expect(detail?.textContent).not.toMatch(/固定帧|正常|劣化|中断/)
     const telemetryPanel = wrapper.get('.telemetry-panel')
@@ -3634,12 +3656,30 @@ describe('态势主界面', () => {
     expect(text).toContain(`${configured ? '节点位置' : '遥测位置'}120.5°E / 25.5°N`)
     if (realPosition) {
       expect(text).not.toContain('地图临时示意位置')
-      expect(text).not.toContain('120.82767°E / 26.018571°N')
+      expect(text).not.toContain('111.2°E / 19.2°N')
     } else {
-      expect(text).toContain('地图临时示意位置120.82767°E / 26.018571°N')
+      expect(text).toContain('地图临时示意位置111.2°E / 19.2°N')
       expect(text).not.toContain('二维地图按卫星')
     }
     expect(JSON.stringify(frame)).toBe(original)
+  })
+
+  it('卫星节点详情按显示精度标注赤道，保留运行记录中的坐标和速度', async () => {
+    const node = { ...INITIAL_NODES.nodes[0]!, platformId: 'SAT-01', type: 'COMMUNICATION_SATELLITE',
+      longitude: 120, latitude: -4.19984e-8, speed: 3074.66, time: 269 }
+    mountedWrapper = mount(OfflineSituationMap, {
+      attachTo: document.body, global: { plugins: [ElementPlus] },
+      props: { frame: null, initialNodes: [node], links: [], selectedNodeId: node.platformId, focusTarget: null },
+    })
+    await flushPromises()
+    mapControllerMock.latestOptions!.onSelectNode(node.platformId)
+    await flushPromises()
+    const dialog = document.querySelector('[data-testid="selected-node-dialog"]')!
+    expect(dialog.textContent).toContain('节点位置120°E / 0°（赤道）')
+    expect(dialog.textContent).toContain('速度3074.66 m/s')
+    expect(node.latitude).toBe(-4.19984e-8)
+    await mountedWrapper.setProps({ initialNodes: [{ ...node, latitude: -0.0000012 }] })
+    expect(dialog.textContent).toContain('节点位置120°E / 0.000001°S')
   })
 
   it('WS位置和范围进入节点详情及控制器，轨迹可关闭且换运行清理', async () => {
@@ -3817,9 +3857,8 @@ describe('态势主界面', () => {
     expect(satelliteDialog?.textContent).toContain('节点详情')
     expect(satelliteDialog?.textContent).toContain('通信卫星')
     expect(satelliteDialog?.textContent).toContain('类型通信卫星')
-    const originalSatellite = SITUATION_FRAME_F00042.platforms.find(node => node.platformId === 'SAT-01')!
-    expect(satelliteDialog?.textContent).toContain(`遥测位置${originalSatellite.longitude}°E / ${originalSatellite.latitude}°N`)
-    expect(satelliteDialog?.textContent).not.toContain('地图临时示意位置')
+    expect(satelliteDialog?.textContent).toContain('遥测位置120°E / 0°（赤道）')
+    expect(satelliteDialog?.textContent).toContain('地图临时示意位置111.2°E / 19.2°N')
     expect(satelliteDialog?.textContent).toContain('高度35786000 m')
     expect(satelliteDialog?.textContent).toContain('速度0 m/s')
     expect(satelliteDialog?.querySelector('.selected-node-dialog__notice')).toBeNull()
@@ -4618,23 +4657,24 @@ describe('Leaflet 控制器回归', () => {
     container?.remove()
     container = null
     vectorGridLayer = null
-    ;(MAP_CONFIG as any).useSatelliteDataPosition = true
+    ;(MAP_CONFIG as any).useSatelliteDataPosition = false
     const { MAP_CONFIG: activeConfig } = await import('../../src/config/map.config')
-    ;(activeConfig as any).useSatelliteDataPosition = true
+    ;(activeConfig as any).useSatelliteDataPosition = false
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
 
-  it('卫星识别以明确类型为准，仅缺少类型时兼容已知 ID', () => {
-    for (const type of ['COMMUNICATION_SATELLITE', 'TIAN_TONG_SAT', 'SHEN_TONG_SAT']) {
+  it('卫星识别以明确类型为准，仅缺少类型时兼容天通 ID', () => {
+    for (const type of ['COMMUNICATION_SATELLITE', 'TIAN_TONG_SAT']) {
       expect(isSatellitePlatform({ type, id: 'OTHER', name: '普通名称' })).toBe(true)
     }
-    for (const id of ['tiantong_sat', 'shentong_sat']) {
-      expect(isSatellitePlatform({ id })).toBe(true)
-      expect(isSatellitePlatform({ platformId: id })).toBe(true)
-      expect(isSatellitePlatform({ type: 'REAR_COMMAND_NODE', id })).toBe(false)
-      expect(isSatellitePlatform({ type: 'UNKNOWN', id })).toBe(false)
-    }
+    expect(isSatellitePlatform({ id: 'tiantong_sat' })).toBe(true)
+    expect(isSatellitePlatform({ platformId: 'tiantong_sat' })).toBe(true)
+    expect(isSatellitePlatform({ type: 'REAR_COMMAND_NODE', id: 'tiantong_sat' })).toBe(false)
+    expect(isSatellitePlatform({ type: 'UNKNOWN', id: 'tiantong_sat' })).toBe(false)
+    expect(isSatellitePlatform({ type: 'SHEN_TONG_SAT', id: 'tiantong_sat' })).toBe(false)
+    expect(isSatellitePlatform({ id: 'shentong_sat' })).toBe(false)
+    expect(isSatellitePlatform({ platformId: 'shentong_sat' })).toBe(false)
     expect(isSatellitePlatform({ name: '卫星地面站' })).toBe(false)
     expect(isSatellitePlatform({ id: 'SATCOM-01' })).toBe(false)
     expect(isSatellitePlatform(null)).toBe(false)
@@ -4661,7 +4701,6 @@ describe('Leaflet 控制器回归', () => {
       { type: 'GROUND_CLUSTER_COMMAND_NODE', file: 'comand_vehical1.png', rotation: 'rotate(-90deg)' },
       { type: 'AIRBORNE_MISSION_CLUSTER', file: 'UAV.png', rotation: 'rotate(-90deg)' },
       { type: 'COMMUNICATION_SATELLITE', satelliteType: 'TIANTONG' as const, file: 'tiantong_sat.png' },
-      { type: 'COMMUNICATION_SATELLITE', satelliteType: 'SHENTONG' as const, file: 'shentong_sat.png' },
       { type: 'GROUND_JAMMER_DETECTION_STATION', file: 'jammer_station.png', rotation: 'rotate(-90deg)' },
       { type: 'AIRBORNE_JAMMER_PLATFORM', file: 'jammer_airbround.png', rotation: 'rotate(90deg)' },
       { type: 'UNKNOWN_FILE_TYPE', glyph: '○' },
@@ -4728,29 +4767,26 @@ describe('Leaflet 控制器回归', () => {
     controller.setNodes([{ ...node, longitude: node.longitude + 0.1 }])
     expect(container!.querySelector('.situation-map-node__image')).toBe(firstImage)
     expect(marker.getLatLng().lng).toBe(node.longitude + 0.1)
-    controller.setNodes([{ ...node, satelliteType: 'SHENTONG' }])
-    expect(container!.querySelector<HTMLImageElement>('.situation-map-node__image')!.src).toBe(MAP_CONFIG.nodeTypeImages.SHENTONG)
     controller.setSelectedNodeId(node.platformId)
     const selected = container!.querySelector<HTMLElement>('.situation-map-node-marker--selected')!
-    expect(selected.querySelector('img')!.src).toBe(MAP_CONFIG.nodeTypeImages.SHENTONG)
+    expect(selected.querySelector('img')!.src).toBe(MAP_CONFIG.nodeTypeImages.TIANTONG)
     expect(selected.querySelector<HTMLElement>('.situation-map-node')!.style.color).toBe('rgb(245, 185, 66)')
     selected.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     expect(onSelectNode).toHaveBeenCalledExactlyOnceWith(node.platformId)
     expect(JSON.stringify(node)).toBe(original)
     expect(nodeIconUrl({ type: 'UNKNOWN', id: 'tiantong_sat', name: '天通卫星' })).toBeUndefined()
     expect(nodeIconUrl({ type: 'REAR_COMMAND_NODE', id: 'tiantong_sat', satelliteType: 'TIANTONG' })).toBe(MAP_CONFIG.nodeTypeImages.REAR_COMMAND_NODE)
-    expect(nodeIconUrl({ type: 'COMMUNICATION_SATELLITE', id: 'tiantong_sat', satelliteType: 'SHENTONG' })).toBe(MAP_CONFIG.nodeTypeImages.SHENTONG)
     expect(nodeIconUrl({ id: 'tiantong_sat' })).toBe(MAP_CONFIG.nodeTypeImages.TIANTONG)
-    expect(nodeIconUrl({ id: 'shentong_sat' })).toBe(MAP_CONFIG.nodeTypeImages.SHENTONG)
+    expect(nodeIconUrl({ id: 'shentong_sat' })).toBeUndefined()
   })
 
   it('真实文件的参考模型名按对应场景类型显示图标与图例，未知类型归入其他节点', () => {
     const cases = [
       ['REAR_COMM_PLATFORM', '■'], ['COMMAND_VEHICLE_PLATFORM', '▼'], ['MISSION_UAV_PLATFORM', '●'],
-      ['TIAN_TONG_SAT', '▲'], ['SHEN_TONG_SAT', '▲'], ['GROUND_JAMMER_STATION', '★'], ['AIRBORNE_JAMMER_PLATFORM', '☆'],
+      ['TIAN_TONG_SAT', '▲'], ['GROUND_JAMMER_STATION', '★'], ['AIRBORNE_JAMMER_PLATFORM', '☆'],
     ] as const
     for (const [type, glyph] of cases) expect(nodeGlyph({ type, platformId: type }), type).toBe(glyph)
-    const images = ['rear.png', 'comand_vehical1.png', 'UAV.png', 'tiantong_sat.png', 'shentong_sat.png', 'jammer_station.png', 'jammer_airbround.png']
+    const images = ['rear.png', 'comand_vehical1.png', 'UAV.png', 'tiantong_sat.png', 'jammer_station.png', 'jammer_airbround.png']
     cases.forEach(([type], index) => expect(nodeIconUrl({ type, platformId: 'CUSTOM-ID' })?.endsWith('/' + images[index])).toBe(true))
     expect(nodeCategory({ type: 'MISSION_UAV_PLATFORM' })).toBe('AIRBORNE_MISSION_CLUSTER')
     expect(nodeCategory({ type: 'SOMETHING_NEW' })).toBeUndefined()
@@ -4811,7 +4847,7 @@ describe('Leaflet 控制器回归', () => {
     const ground = SATELLITE_FILE_NODES[1]!
     const original = JSON.stringify(satellites)
     const center = MAP_CONFIG.temporarySatellitePosition
-    expect(center).toEqual({ longitude: 120.827670, latitude: 26.018571 })
+    expect(center).toEqual({ longitude: 111.2, latitude: 19.2 })
     expect(resolvePlatformCoordinates(satellites[0]!, [satellites[0]!, ground])).toEqual(center)
     expect(resolvePlatformCoordinates(ground, satellites)).toEqual({ longitude: ground.longitude, latitude: ground.latitude })
     for (const count of [2, 3, 4]) {
@@ -4869,7 +4905,7 @@ describe('Leaflet 控制器回归', () => {
   })
 
   it.each([
-    ['BEFORE', '已切出', 3, 0.55], ['AFTER', '已切入', 5, 0.85], ['BOTH', '', 3, 0.85],
+    ['BEFORE', '旧路径 · 已切出', 3, 0.55], ['AFTER', '已切入', 5, 0.85], ['BOTH', '', 3, 0.85],
   ] as const)('切换标记 %s 保留体制颜色和线型，共用段照常显示', async (switching, label, weight, opacity) => {
     const polyline = vi.spyOn(L, 'polyline')
     const nodes = fixtureSource.scenario.platforms.map(platform => ({ platformId: platform.id, name: platform.name,
@@ -4886,13 +4922,101 @@ describe('Leaflet 控制器回归', () => {
     expect(element.getAttribute('stroke')).toBe('#409eff')
     controller.setConfiguredLinkStatuses(new Map([[link.id, 'DOWN']]))
     expect(line.getElement()).toBe(element)
-    expect(badge()).toBe(label ? `中断 · ${label}` : '中断')
+    expect(badge()).toBe(switching === 'BEFORE' ? '旧路径 · 已切出' : switching === 'AFTER' ? '中断 · 已切入' : '中断')
     expect(element.getAttribute('stroke')).toBe('#8b1515')
     controller.setConfiguredLinkStatuses(new Map([[link.id, 'UP']]))
     expect(element.getAttribute('stroke')).toBe('#409eff')
     controller.setConfiguredLinkSwitches(undefined)
     expect(badge()).toBe('')
     expect(line.options).toMatchObject({ color: '#409eff', weight: 3, opacity: 0.85, dashArray: '8 5' })
+  })
+
+  it('卫星共用干线不被单架已切出或第二跳中断链路染红，仅故障末跳标红', async () => {
+    const polyline = vi.spyOn(L, 'polyline')
+    const nodes = [
+      { platformId: 'rear_comm_vehicle', name: '后方节点', type: 'REAR_COMMAND_NODE', longitude: 118.5, latitude: 24.8, altitude: 0, speed: 0 },
+      { platformId: 'tiantong_sat', name: '天通卫星', type: 'COMMUNICATION_SATELLITE', satelliteType: 'TIANTONG' as const, longitude: 120, latitude: 0, altitude: 35786000, speed: 0 },
+      { platformId: 'mission_uav_02', name: '任务无人机 02', type: 'AIRBORNE_MISSION_CLUSTER', longitude: 120.2, latitude: 24.7, altitude: 3000, speed: 0 },
+      { platformId: 'mission_uav_04', name: '任务无人机 04', type: 'AIRBORNE_MISSION_CLUSTER', longitude: 120.1, latitude: 24.4, altitude: 3000, speed: 0 },
+    ]
+    const baseSat: Link = {
+      id: 'sat_02', type: 'SAT', sourcePlatformId: 'rear_comm_vehicle', targetPlatformId: 'mission_uav_02',
+      relayPlatformId: 'tiantong_sat', direction: 'FORWARD', enabled: true, frequency: 2600, bandwidth: 10,
+      txPower: 300, antennaGain: { tx: 20, rx: 20 }, modulation: 'QPSK', berThreshold: 1e-5, dataRate: 16,
+    }
+    const sat04: Link = { ...baseSat, id: 'sat_04', targetPlatformId: 'mission_uav_04' }
+    const controller = await createController({
+      initialNodes: nodes,
+      configuredLinks: [baseSat, sat04],
+    })
+    controller.setConfiguredLinkSwitches(new Map([['sat_02', 'BEFORE']]))
+    controller.setConfiguredLinkStatuses(new Map([['sat_02', 'DOWN'], ['sat_04', 'UP']]))
+    const drawn = () => polyline.mock.results
+      .map(result => result.value as L.Polyline)
+      .filter(line => line.options.className?.includes('situation-map-configured-link'))
+    const activeLines = drawn().filter(line => line.getElement()?.isConnected)
+    const strokes = activeLines.map(line => (line.getElement() as SVGElement | null)?.getAttribute('stroke') ?? line.options.color)
+    // sat_04（UP）占领后方↔卫星共用干线与卫星↔04（正常卫星颜色），sat_02（DOWN+BEFORE）仅绘制卫星↔02为深红。
+    expect(strokes.filter(color => color === '#8b1515')).toHaveLength(1)
+    expect(strokes.filter(color => color !== '#8b1515')).toHaveLength(1)
+    const healthyLine = activeLines.find(line => ((line.getElement() as SVGElement | null)?.getAttribute('stroke') ?? line.options.color) !== '#8b1515')!
+    const downLine = activeLines.find(line => ((line.getElement() as SVGElement | null)?.getAttribute('stroke') ?? line.options.color) === '#8b1515')!
+    expect((healthyLine.getLatLngs() as L.LatLng[]).length).toBeGreaterThan((downLine.getLatLngs() as L.LatLng[]).length)
+
+    // 单独两跳链路仅第二跳受扰 DOWN 时，第一跳后方→卫星仍保持正常颜色，只有第二跳标红。
+    polyline.mockClear()
+    const hop1 = {
+      linkId: 'h1', linkIds: ['sat_02'], sourceName: 'rear_comm_vehicle', sourcePlatformId: 'rear_comm_vehicle', sourcePort: 'sat_link_a',
+      targetName: 'tiantong_sat', targetPlatformId: 'tiantong_sat', targetPort: 'sat_link',
+      status: 'UP' as const, engineStatus: 'NORMAL', error: null, distanceM: 300000,
+      losses: { freeSpaceDb: 100, seaMultipathDb: 0, atmosphericDb: 0, cloudRainDb: 0, jammingDb: 0, totalDb: 100 },
+      quality: { gxbDb: 20, ber: 0, rxPowerDbw: -80, rxPowerDbm: -50, delayMs: 1 },
+      inputTrace: { eirpDbw: 64, gtDbk: 12, dataRateMbps: 16, frequencyGHz: 2.6, jammers: [] },
+    }
+    const hop2 = {
+      ...hop1, linkId: 'h2', sourceName: 'tiantong_sat', sourcePlatformId: 'tiantong_sat', sourcePort: 'sat_link',
+      targetName: 'mission_uav_02', targetPlatformId: 'mission_uav_02', targetPort: 'sat_link',
+      status: 'DOWN' as const, quality: { gxbDb: -10, ber: 0.42, rxPowerDbw: -80, rxPowerDbm: -50, delayMs: 1 },
+    }
+    controller.setConfiguredLinkSwitches(undefined)
+    controller.setConfiguredLinkStatuses(new Map([['sat_02', 'DOWN']]))
+    controller.setConfiguredLinks([{ ...baseSat, hover: { segments: [hop1, hop2] } }])
+    const splitColors = drawn().map(line => (line.getElement() as SVGElement | null)?.getAttribute('stroke') ?? line.options.color)
+    expect(splitColors).toHaveLength(2)
+    expect(splitColors[0]).not.toBe('#8b1515')
+    expect(splitColors[1]).toBe('#8b1515')
+
+    // 全部前向卫星被切出（hover 为空、仅保留 DOWN）且返向仍 UP，但引擎帧中后方→卫星干线仍 UP 时：
+    // 后方↔卫星仍保持正常颜色，仅卫星↔受扰无人机末跳标红。
+    polyline.mockClear()
+    const sat02Rev: Link = {
+      ...baseSat, id: 'sat_02_ret', direction: 'REVERSE',
+      sourcePlatformId: 'mission_uav_02', targetPlatformId: 'rear_comm_vehicle',
+    }
+    const revHop1 = { ...hop1, linkId: 'rh1', linkIds: ['sat_02_ret'], sourceName: 'mission_uav_02', sourcePlatformId: 'mission_uav_02', sourcePort: 'sat_link', targetName: 'tiantong_sat', targetPlatformId: 'tiantong_sat', targetPort: 'sat_link', status: 'UP' as const }
+    const revHop2 = { ...hop1, linkId: 'rh2', linkIds: ['sat_02_ret'], sourceName: 'tiantong_sat', sourcePlatformId: 'tiantong_sat', sourcePort: 'sat_link', targetName: 'rear_comm_vehicle', targetPlatformId: 'rear_comm_vehicle', targetPort: 'sat_link_b', status: 'UP' as const }
+    const pairedController = await createController({
+      initialNodes: nodes,
+      configuredLinks: [
+        baseSat,
+        { ...sat02Rev, hover: { segments: [revHop1, revHop2] } },
+      ],
+      separateLinkDirections: true,
+    })
+    polyline.mockClear()
+    pairedController.setEngineFrame({
+      kind: 'ENGINE_FRAME', runId: 'RUN-SPLIT', engineEpoch: 0, frameId: 1265, simulationTime: 1265,
+      modelVersion: '1.0.0', modulation: 'BPSK', links: [hop1, revHop1, revHop2], jammers: [],
+      routing: { switches: [], alarms: [] }, events: [], initRouting: null,
+    })
+    pairedController.setConfiguredLinkStatuses(new Map([['sat_02', 'DOWN'], ['sat_02_ret', 'UP']]))
+    const pairedSplitColors = drawn()
+      .filter(line => line.getElement()?.isConnected)
+      .map(line => (line.getElement() as SVGElement | null)?.getAttribute('stroke') ?? line.options.color)
+    expect(pairedSplitColors).toHaveLength(2)
+    expect(pairedSplitColors[0]).not.toBe('#8b1515')
+    expect(pairedSplitColors[1]).toBe('#8b1515')
+    pairedController.destroy()
   })
 
   function linkTooltipDistances(group: L.LayerGroup): string[] {
@@ -5290,14 +5414,21 @@ describe('Leaflet 控制器回归', () => {
     currentLines()[0]!.fire('click')
     expect(selected).toHaveBeenLastCalledWith(reverse, forward)
 
-    // 双方向均中断时合为一条深红线并标「中断」。
+    // 双方向均中断时合为一条深红线。
     controller.setSelectedNodeId('A')
     controller.setConfiguredLinkStatuses(new Map([[forward.id, 'DOWN'], [reverse.id, 'DOWN']]))
     expect(currentLines().map(line => [line.options.color, line.options.weight])).toEqual([['#8b1515', 3]])
-    expect(badge()).toBe('中断')
+    expect(badge()).toBe('双向中断')
     currentLines()[0]!.fire('click')
     expect(selected).toHaveBeenLastCalledWith(forward, reverse)
 
+    controller.setConfiguredLinkSwitches(new Map([[forward.id, 'BEFORE']]))
+    expect(badge()).toBe('返向中断 · 前向切出')
+    controller.setConfiguredLinkSwitches(new Map([[forward.id, 'BEFORE'], [reverse.id, 'BEFORE']]))
+    expect(badge()).toBe('旧路径 · 已切出')
+    expect(currentLines()[0]!.options.weight).toBe(5)
+    controller.setSelectedNodeId('A')
+    expect(currentLines()[0]!.options.weight).toBe(3)
     controller.setConfiguredLinks([forward])
     expect(currentLines()[0]!.getElement()?.classList.contains('situation-map-configured-link--directional')).toBe(false)
   })
@@ -5348,7 +5479,9 @@ describe('Leaflet 控制器回归', () => {
     const markerSpy = vi.spyOn(L, 'marker')
     const onSelectFileLink = vi.fn()
     const links = selectFileCommunicationLinks(FILE_CONNECTIONS, 5)
-    const controller = await createController({ initialNodes: SATELLITE_FILE_NODES, fileLinks: links, onSelectFileLink, showPotentialLayer: true })
+    const controller = await createController({
+      initialNodes: SATELLITE_FILE_NODES, fileLinks: links, onSelectFileLink, showPotentialLayer: true, useSatelliteDataPosition: true,
+    })
     const calls = () => lineSpy.mock.calls.filter(([, options]) => options?.className === 'situation-map-file-link')
     expect(calls()).toHaveLength(2)
     const points = calls()[0]?.[0] as L.LatLngTuple[]
@@ -5385,10 +5518,10 @@ describe('Leaflet 控制器回归', () => {
     expect(markerSpy).toHaveBeenCalled()
   })
 
-  it('卫星只绘制已有的星地登记，端到端、星间、未知类型不画，其他类别与原始明细不变', async () => {
-    const types = ['MISSION_UAV_PLATFORM', 'REAR_COMM_PLATFORM', 'SHEN_TONG_SAT', 'TIAN_TONG_SAT', 'UNKNOWN']
+  it('只绘制已有的天通星地登记，端到端、星间、旧卫星及未知类型不画，其他类别与原始明细不变', async () => {
+    const types = ['MISSION_UAV_PLATFORM', 'REAR_COMM_PLATFORM', 'SHEN_TONG_SAT', 'TIAN_TONG_SAT', 'UNKNOWN', 'TIAN_TONG_SAT']
     const nodes = types.map((type, index) => ({ ...INITIAL_NODES.nodes[0]!, platformId: `N${index}`, name: `节点${index}`, type }))
-    const records: FileCommunicationConnection[] = [[0, 1], [0, 2], [2, 1], [3, 0], [1, 3], [2, 3], [4, 2]].map(([source, target], index) => ({
+    const records: FileCommunicationConnection[] = [[0, 1], [0, 2], [2, 1], [3, 0], [1, 3], [3, 5], [4, 3]].map(([source, target], index) => ({
       ...FILE_CONNECTIONS[0]!, sourceEventId: `REG-${index}`, sourceType: 'WSF_RADIO_TRANSCEIVER', targetType: 'WSF_RADIO_TRANSCEIVER',
       source: { platformName: `N${source}`, communicationName: 'sat_link', address: `0.1.0.${source}` },
       target: { platformName: `N${target}`, communicationName: 'sat_link', address: `0.1.0.${target}` },
@@ -5401,30 +5534,30 @@ describe('Leaflet 控制器回归', () => {
     const onSelectFileLink = vi.fn()
     const controller = await createController({ initialNodes: nodes, fileLinks: [...links, ...otherLinks], onSelectFileLink, showPotentialLayer: true })
     const visible = () => container!.querySelectorAll<HTMLElement>('.situation-map-file-link-hit')
-    expect(visible()).toHaveLength(7)
+    expect(visible()).toHaveLength(5)
     for (const element of visible()) element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-    expect(onSelectFileLink.mock.calls.map(([link]) => link.id)).toEqual([...links.slice(1, 5), ...otherLinks].map(link => link.id))
+    expect(onSelectFileLink.mock.calls.map(([link]) => link.id)).toEqual([links[3]!, links[4]!, ...otherLinks].map(link => link.id))
     expect(container?.textContent).toContain('不表示当前正在转发')
     controller.setFileLinks([links[0]!])
     expect(visible()).toHaveLength(0)
     // 即使已知卫星节点存在，也不能根据端到端关联自行补两跳。
     expect(links).toEqual(original)
-    controller.setFileLinks([links[1]!])
+    controller.setFileLinks([links[3]!])
     expect(visible()).toHaveLength(1)
-    controller.setFileDeviceStates([{ sourceEventId: 'OFF', platformId: 'N2', deviceId: 'sat_link', kind: 'COMMUNICATION', time: 1, active: false }])
+    controller.setFileDeviceStates([{ sourceEventId: 'OFF', platformId: 'N3', deviceId: 'sat_link', kind: 'COMMUNICATION', time: 1, active: false }])
     expect(visible()).toHaveLength(0)
     controller.setFileDeviceStates([])
     expect(visible()).toHaveLength(1)
   })
 
-  it('当前 CSV 的卫星和微波设备映射为连线，并按实际启停时刻隐藏及恢复', async () => {
-    const nodes = ['rear_comm_vehicle', 'mission_uav_02', 'mission_uav_03', 'shentong_sat'].map((platformId, index) => ({
+  it('CSV 的天通和微波设备映射为连线，并按事件启停时刻隐藏及恢复', async () => {
+    const nodes = ['rear_comm_vehicle', 'mission_uav_02', 'mission_uav_03', 'tiantong_sat'].map((platformId, index) => ({
       ...INITIAL_NODES.nodes[0]!, platformId, name: platformId, latitude: 25 + index * 0.1,
-      type: index === 0 ? 'REAR_COMM_PLATFORM' : index === 3 ? 'SHEN_TONG_SAT' : 'MISSION_UAV_PLATFORM',
+      type: index === 0 ? 'REAR_COMM_PLATFORM' : index === 3 ? 'TIAN_TONG_SAT' : 'MISSION_UAV_PLATFORM',
     }))
     const records: FileCommunicationConnection[] = [
       ['mission_uav_03', 'microwave_link', 'rear_comm_vehicle', 'microwave_link'],
-      ['mission_uav_02', 'sat_link', 'shentong_sat', 'sat_link'],
+      ['mission_uav_02', 'sat_link', 'tiantong_sat', 'sat_link'],
       ['mission_uav_02', 'c_band_downlink', 'mission_uav_03', 'c_band_downlink'],
     ].map(([source, sourceComm, target, targetComm], index) => ({
       sourceEventId: `REG-${index}`, time: 0, scope: 'INTER_PLATFORM',
@@ -5585,7 +5718,9 @@ describe('Leaflet 控制器回归', () => {
     const mapSpy = vi.spyOn(L, 'map')
     const fileLinks = selectFileCommunicationLinks(FILE_CONNECTIONS, 5)
     const messageLink = { ...MESSAGE_LINK, direction }
-    const controller = await createController({ initialNodes: SATELLITE_FILE_NODES, fileLinks, fileMessageLinks: [messageLink] })
+    const controller = await createController({
+      initialNodes: SATELLITE_FILE_NODES, fileLinks, fileMessageLinks: [messageLink], useSatelliteDataPosition: true,
+    })
     const map = mapSpy.mock.results[0]?.value as L.Map
     const businessGroup = groups.mock.results[1]!.value as L.LayerGroup
     const potentialGroup = groups.mock.results[3]!.value as L.LayerGroup
@@ -6014,14 +6149,14 @@ describe('Leaflet 控制器回归', () => {
     station.latitude += 0.1
     controller.setFrame(frame)
     expect(node.getElement()?.title).toBe('选择节点 重命名卫星（轨道示意）')
-    expect(node.getLatLng().lat).toBe(satellite.latitude)
+    expect(node.getLatLng().lat).toBe(MAP_CONFIG.temporarySatellitePosition.latitude)
     const { MAP_CONFIG: activeMapConfig } = await import('../../src/config/map.config')
-    ;(activeMapConfig as any).useSatelliteDataPosition = false
+    ;(activeMapConfig as any).useSatelliteDataPosition = true
     try {
       controller.setFrame({ ...frame, frameId: 'F-MUTATED-DATA' })
-      expect(node.getLatLng().lat).toBe(MAP_CONFIG.temporarySatellitePosition.latitude)
+      expect(node.getLatLng().lat).toBe(satellite.latitude)
     } finally {
-      ;(activeMapConfig as any).useSatelliteDataPosition = true
+      ;(activeMapConfig as any).useSatelliteDataPosition = false
       controller.setFrame(frame)
     }
     expect(circle.getLatLng().lat).toBe(station.latitude)
@@ -7025,9 +7160,25 @@ describe('Leaflet 控制器回归', () => {
     // 换运行会清空去重状态，相同的投递标识可在新运行播放。
     controller.setLiveMessageFlows?.(burstLanes, { playing: true, runKey: 'RUN-2' })
     expect(paint(5400)).toHaveLength(4)
-    controller.setLiveMessageFlows?.([], { playing: false, runKey: 'RUN-3' })
+
+    // 当前地图无可见连线的跳段（如未连线的 CMD-01 -> AIR-01 数传）不播放流向动画；链路变为 DOWN 后同步停止。
+    const withPhantom = [
+      ...burstLanes,
+      {
+        id: 'hop-phantom-datalink', type: 'DATALINK' as const, sourcePlatformId: 'CMD-01', targetPlatformId: 'AIR-01',
+        sourceDeviceId: 'c_band_uplink', targetDeviceId: 'c_band_uplink', direction: 'FORWARD' as const,
+        messageTypes: ['kForwardSituation'], records: [], firstTimeS: 2, lastTimeS: 2,
+        messageCount: 1, pulseId: 'RUN-3:1:ev-phantom', latestDeliveryTimeS: 2.01, latestDelayS: 0.01,
+      },
+    ]
+    controller.setLiveMessageFlows?.(withPhantom, { playing: true, runKey: 'RUN-3' })
+    expect(paint(5600)).toHaveLength(4)
+    controller.setConfiguredLinkStatuses(new Map([['LNK-SAT-01', 'UP'], ['LNK-MW-01', 'DOWN']]))
+    expect(paint(5700)).toHaveLength(3)
+
+    controller.setLiveMessageFlows?.([], { playing: false, runKey: 'RUN-4' })
     expect(canvas()).toHaveLength(0)
-    expect(paint(5500)).toHaveLength(0)
+    expect(paint(5800)).toHaveLength(0)
     controller.destroy()
   })
 

@@ -288,6 +288,7 @@ describe('前端能力补齐的真实值与空态', () => {
     const others = { ...APP_CONFIG.systemManagement }
     Object.assign(APP_CONFIG.systemManagement, { showMasterData: false, showSimulationData: false, showRuntimeStatus: false, showDataExchange: false })
     onTestFinished(() => { Object.assign(APP_CONFIG.systemManagement, others) })
+    const reportMenus = APP_CONFIG.showReports ? ['评估报表'] : []
     const original = APP_CONFIG.systemManagement.showDatabaseBackup
     APP_CONFIG.systemManagement.showDatabaseBackup = enabled
     try {
@@ -304,25 +305,32 @@ describe('前端能力补齐的真实值与空态', () => {
       const adminMenus = ['账号管理', '场景模板维护', '操作审计日志', ...(enabled ? ['备份恢复'] : [])]
       expect(choices().map((row: VueWrapper) => row.text())).toEqual(adminMenus)
       expect(wrapper.get('[aria-label="菜单权限"]').findAll('label').map(row => row.text()))
-        .toEqual(['态势主界面', '场景配置', '评估报表', '历史回放', ...adminMenus])
+        .toEqual(['态势主界面', '场景配置', ...reportMenus, '历史回放', ...adminMenus])
       base.vm.$emit('update:modelValue', 'OPERATOR')
       base.vm.$emit('change', 'OPERATOR')
       await flushPromises()
       expect(choices().map((row: VueWrapper) => row.text())).toEqual(['场景模板维护'])
       expect(wrapper.get('[aria-label="菜单权限"]').findAll('label').map(row => row.text()))
-        .toEqual(['态势主界面', '场景配置', '评估报表', '历史回放', '场景模板维护'])
+        .toEqual(['态势主界面', '场景配置', ...reportMenus, '历史回放', '场景模板维护'])
     } finally { APP_CONFIG.systemManagement.showDatabaseBackup = original }
   })
-  it('角色菜单中的评估报表跟随主导航显隐配置', async () => {
+  it.each([false, true])('报表显示=%s 时角色列表、菜单和操作权限同步显隐', async visible => {
     const original = APP_CONFIG.showReports
     try {
-      APP_CONFIG.showReports = false
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ version: 1, profiles: [], assignments: [] })))
+      APP_CONFIG.showReports = visible
+      const profile = { profileId: 'WATCH', name: '查看角色', baseRole: 'OPERATOR', permissions: ['BUSINESS_READ', 'ORDINARY_REPORT_EXPORT'], menuPaths: ['/replays', '/reports'] }
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ version: 1, profiles: [profile], assignments: [] })))
       const wrapper = setup(RoleProfiles, { users: [] })
       await flushPromises()
-      await button(wrapper, '新增角色').trigger('click')
-      expect(wrapper.get('[aria-label="菜单权限"]').findAll('label').map(row => row.text()))
-        .toEqual(['态势主界面', '场景配置', '历史回放', ...(APP_CONFIG.systemManagement.showDataExchange ? ['数据交换与接口'] : []), '场景模板维护'])
+      const rowText = wrapper.get('.el-table__row').text()
+      expect(rowText.includes('评估报表')).toBe(visible)
+      expect(rowText.includes('普通报告导出')).toBe(visible)
+      expect(rowText).toContain('历史回放')
+      await button(wrapper, '编辑').trigger('click')
+      const choices = wrapper.findAllComponents({ name: 'ElCheckbox' }).map(row => row.props('value'))
+      expect(choices.includes('/reports')).toBe(visible)
+      expect(choices.includes('ORDINARY_REPORT_EXPORT')).toBe(visible)
+      expect(choices).toContain('/replays')
     } finally { APP_CONFIG.showReports = original }
   })
   it.each([
@@ -352,7 +360,7 @@ describe('前端能力补齐的真实值与空态', () => {
     const original = { ...APP_CONFIG.systemManagement }
     Object.assign(APP_CONFIG.systemManagement, { showMasterData: false, showDataExchange: false })
     onTestFinished(() => { Object.assign(APP_CONFIG.systemManagement, original) })
-    const profile = { profileId: 'CUSTOM', name: '旧角色', baseRole: 'ADMIN', permissions: ['BUSINESS_READ', 'USER_ROLE_MAINTAIN'], menuPaths: ['/admin', '/admin?section=master-data', '/admin/data-exchange', '/blueprint', '/interactions', '/traceability'] }
+    const profile = { profileId: 'CUSTOM', name: '旧角色', baseRole: 'ADMIN', permissions: ['BUSINESS_READ', 'USER_ROLE_MAINTAIN', 'ORDINARY_REPORT_EXPORT'], menuPaths: ['/admin', '/admin?section=master-data', '/admin/data-exchange', '/blueprint', '/interactions', '/traceability', '/reports'] }
     const config = { version: 1, profiles: [profile], assignments: [] }
     const fetch = vi.fn().mockResolvedValueOnce(response(config)).mockImplementationOnce((_url, init) => Promise.resolve(response(JSON.parse(init.body))))
     vi.stubGlobal('fetch', fetch)

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { LocalReportEvidence, LocalReportFilter, LocalReportFilterResult } from '../../contracts/domain-models'
-import type { MissionResultParameterComparison } from '../../features/results/mission-result'
+import type { MissionResultParameterComparison, PreviousRunComparison } from '../../features/results/mission-result'
 import { EVENT_LABELS, formatReportPortLabel, localReportTables, localReportChartRange, localReportMetrics, reportTime, switchPathLabel } from '../../features/reports/local-report'
 import { localReportMetricBars, localReportMetricCharts, localReportRadarRows } from '../../features/reports/local-report-charts'
 import { qualityReportView } from '../../features/reports/quality-report'
@@ -11,7 +11,7 @@ import { reportLinkLabel } from '../../features/reports/report-link-label'
 import { ENGINE_SWITCH_REASON_LABELS } from '../../features/situation/engine-narrative'
 import ReportChart from './ReportChart.vue'
 
-const props = withDefaults(defineProps<{ evidence: LocalReportEvidence; sourceNodes?: LocalReportEvidence['nodes']; generatedTime?: string; filter?: LocalReportFilter; comparison?: MissionResultParameterComparison[]; currentResultId?: string; comparisonLoading?: boolean; filterPending?: boolean; preciseFilter?: boolean; timeline?: LocalReportFilterResult['timeline']; timelineTotal?: number; hasQualityEvidence?: boolean }>(), { comparison: () => [], comparisonLoading: false, preciseFilter: false, timeline: () => [], timelineTotal: 0, hasQualityEvidence: false })
+const props = withDefaults(defineProps<{ evidence: LocalReportEvidence; sourceNodes?: LocalReportEvidence['nodes']; generatedTime?: string; filter?: LocalReportFilter; comparison?: MissionResultParameterComparison[]; previousComparison?: PreviousRunComparison | null; currentResultId?: string; comparisonLoading?: boolean; filterPending?: boolean; preciseFilter?: boolean; timeline?: LocalReportFilterResult['timeline']; timelineTotal?: number; hasQualityEvidence?: boolean }>(), { comparison: () => [], comparisonLoading: false, preciseFilter: false, timeline: () => [], timelineTotal: 0, hasQualityEvidence: false })
 const emit = defineEmits<{ (event: 'load-comparisons'): void; (event: 'load-quality-evidence'): void; (event: 'load-engine-segments'): void }>()
 const tables = computed(() => localReportTables(props.evidence))
 const qualityView = computed(() => props.evidence.quality === undefined ? null : qualityReportView(props.evidence.quality, props.evidence))
@@ -334,6 +334,7 @@ function comparisonRunLabel(row: MissionResultParameterComparison): string {
   return `${formatDateTime(row.record.completedAt)} · 修订 ${row.parameters.revision} · ${source}`
 }
 function openComparison(): void {
+  referenceResultId.value = props.previousComparison?.reference.resultId ?? ''
   showAllComparison.value = false
   comparisonOpen.value = true
   emit('load-comparisons')
@@ -381,6 +382,16 @@ watch([nodeId, connectionId, from, to], () => { page.value = 1 })
     </div>
     <el-tabs v-model="activeTab" @tab-click="filterTab = String($event.paneName)">
       <el-tab-pane v-for="table in [summaryTable, switchTable, ...tables.slice(8)]" :key="table.title" :label="table.title" :name="table.title" :class="{ 'report-table-pane': table.title !== '汇总' }" lazy>
+        <section v-if="table.title === '汇总' && previousComparison" data-testid="previous-run-comparison" aria-label="与上次运行的参数对比">
+          <h3>与上次运行的参数对比</h3>
+          <p>上次运行 · {{ formatDateTime(previousComparison.reference.completedAt) }} · {{ previousComparison.reference.resultId }}</p>
+          <el-table v-if="previousComparison.rows.length" :data="previousComparison.rows" aria-label="运行参数变化">
+            <el-table-column prop="0" label="参数项" />
+            <el-table-column prop="1" label="上次运行" />
+            <el-table-column prop="2" label="本次运行" />
+          </el-table>
+          <p v-else>已记录参数一致。</p>
+        </section>
         <el-table class="report-data-table" :data="table.rows" stripe :height="table.title === '汇总' ? undefined : '100%'" :aria-label="table.title" empty-text="暂无数据">
           <el-table-column v-for="(label, index) in table.columns" :key="index" :prop="String(index)" :label="label" min-width="140" />
         </el-table>
@@ -510,6 +521,9 @@ watch([nodeId, connectionId, from, to], () => { page.value = 1 })
               </template>
             </el-table-column>
             <el-table-column prop="parameters.revision" label="修订" width="64" />
+            <el-table-column label="仿真总时长" min-width="110">
+              <template #default="{ row }">{{ row.parameters.durationS === undefined ? '未记录' : row.parameters.durationS + ' 秒' }}</template>
+            </el-table-column>
             <el-table-column prop="parameters.platformCount" label="节点数" width="70" />
             <el-table-column prop="parameters.linkCount" label="链路数" width="70" />
             <el-table-column prop="parameters.jammerCount" label="干扰机数" width="80" />

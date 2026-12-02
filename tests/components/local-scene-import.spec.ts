@@ -2,6 +2,7 @@ import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-uti
 import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { dropRetiredShentongPlatforms } from '../../src/features/scenarios/scenario-validation'
 import { toRaw } from 'vue'
 import LocalSceneImport from '../../src/components/scenarios/LocalSceneImport.vue'
 import { buildLocalSceneImport, localImportLinks, type LocalSceneImport as ImportInput } from '../../src/features/scenarios/local-scene-import'
@@ -341,7 +342,12 @@ describe('本地场景导入正式 Store / 组件流程', () => {
     expect(dialog().get('[data-testid="apply-local-scene-import"]').attributes('disabled')).toBeDefined()
   })
 
-  it('未知卫星需主动补子类型才能导入', async () => {
+  it('未知卫星需明确选择天通才能导入', async () => {
+    const draft = useScenarioStore().draft!
+    const config = structuredClone(toRaw(draft.config))
+    const satellite = config.platforms.find(platform => platform.type === 'COMMUNICATION_SATELLITE')!
+    satellite.satelliteType = 'SHENTONG' as never
+    draft.config = dropRetiredShentongPlatforms(config)
     const initial = source().initial
     initial.nodes[0]!.type = 'UNKNOWN'
     fetchMock.mockResolvedValueOnce(envelope(initial))
@@ -349,12 +355,12 @@ describe('本地场景导入正式 Store / 组件流程', () => {
     wrapper!.findAllComponents({ name: 'ElSelect' })[0]!.vm.$emit('update:modelValue', 'COMMUNICATION_SATELLITE')
     await flushPromises()
     expect(wrapper!.findAllComponents({ name: 'ElCheckbox' })[0]!.props('modelValue')).toBe(false)
-    wrapper!.findAllComponents({ name: 'ElSelect' }).find(c => c.props('ariaLabel') === '卫星类型 FILE-A')!.vm.$emit('update:modelValue', 'SHENTONG')
+    wrapper!.findAllComponents({ name: 'ElSelect' }).find(c => c.props('ariaLabel') === '卫星类型 FILE-A')!.vm.$emit('update:modelValue', 'TIANTONG')
     await flushPromises()
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
     await dialog().get('[data-testid="apply-local-scene-import"]').trigger('click')
     await flushPromises()
-    expect(useScenarioStore().draft!.config.platforms.find(p => p.id === 'FILE-A')).toMatchObject({ type: 'COMMUNICATION_SATELLITE', category: 'space', satelliteType: 'SHENTONG' })
+    expect(useScenarioStore().draft!.config.platforms.find(p => p.id === 'FILE-A')).toMatchObject({ type: 'COMMUNICATION_SATELLITE', category: 'space', satelliteType: 'TIANTONG' })
   })
 
   it('同 ID 自动更新且保留原类型和关联，不新增重复实体', async () => {

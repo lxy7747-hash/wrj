@@ -6,6 +6,7 @@ import { MAP_CONFIG, nodeGlyph, nodeIconUrl } from '../../config/map.config'
 import type { Platform, TemplateRoutePoint } from '../../contracts/domain-models'
 import { formatPositionRange, PLATFORM_POINT_DEFAULT_SPEED, type PLATFORM_POSITION_RULES } from '../../features/scenarios/platform-position-rules'
 import { scenarioPlatformLabel } from '../../features/scenarios/scenario-basic'
+import { greatCircleDistanceKm, MAX_LOITER_RADIUS_KM, MIN_LOITER_RADIUS_KM } from '../../features/scenarios/loiter-circle'
 import { createOfflineVectorBasemap } from '../situation/offline-vector-basemap'
 
 export interface WaypointMapPoint {
@@ -51,8 +52,8 @@ const props = withDefaults(defineProps<{
   showAltitude?: boolean
   /** 初始位置的 (0, 0) 是有效坐标，新航点的 (0, 0) 是占位值。 */
   allowZeroPoint?: boolean
-  /** 可选：单点选圆心时在地图上绘制对应半径（米）的盘旋圆预览。 */
-  previewRadiusMeters?: number
+  /** 传入已有半径时，分两次点击选择圆心和圆周。 */
+  initialRadiusKm?: number
 }>(), {
   title: '地图选取航点',
   hint: '单击地图选择经纬度；二维地图无法确定高度，确认后高度设置为 0 米。',
@@ -62,12 +63,16 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   'update:modelValue': [visible: boolean]
-  confirm: [point: WaypointMapPoint]
+  confirm: [point: WaypointMapPoint, radiusKm?: number]
   'confirm-route': [points: TemplateRoutePoint[], moved: ReadonlyMap<number, WaypointMapPoint>]
 }>()
 
 const mapContainer = ref<HTMLElement | null>(null)
 const selectedPoint = ref<WaypointMapPoint | null>(null)
+const pickingCircle = computed(() => props.initialRadiusKm !== undefined)
+const circleStep = ref<'center' | 'radius' | 'ready'>('center')
+const radiusKm = ref(0)
+const canConfirmPoint = computed(() => selectedPoint.value !== null && (!pickingCircle.value || circleStep.value === 'ready'))
 const newPoints = ref<WaypointMapPoint[]>([])
 const movedPoints = shallowReactive(new Map<number, WaypointMapPoint>())
 const selectionError = ref('')
@@ -86,6 +91,7 @@ const SELECTED_POINT_PANE = 'waypoint-selection'
 let map: L.Map | null = null
 let marker: L.CircleMarker | null = null
 let previewCircle: L.Circle | null = null
+let radiusLine: L.Polyline | null = null
 let routeLayer: L.LayerGroup | null = null
 const routeMarkers = new Map<number, L.Marker>()
 
@@ -247,8 +253,8 @@ function clearRoutePoints(): void {
 function renderMarker(point: WaypointMapPoint): void {
   if (map === null) return
   const position: L.LatLngExpression = [point.latitude, point.longitude]
-  const radius = props.previewRadiusMeters
-  if (typeof radius === 'number' && Number.isFinite(radius) && radius > 0) {
+  if (pickingCircle.value) {
+    const radius = radiusKm.value * 1000
     if (previewCircle === null) {
       previewCircle = L.circle(position, {
         radius,
@@ -263,9 +269,6 @@ function renderMarker(point: WaypointMapPoint): void {
       previewCircle.setLatLng(position)
       previewCircle.setRadius(radius)
     }
-  } else if (previewCircle !== null) {
-    previewCircle.remove()
-    previewCircle = null
   }
   if (marker === null) {
     marker = L.circleMarker(position, {
@@ -277,7 +280,7 @@ function renderMarker(point: WaypointMapPoint): void {
       fillOpacity: 1,
       weight: 2,
       interactive: false,
-    }).bindTooltip(radius && radius > 0 ? '盘旋圆心' : '当前选点', {
+    }).bindTooltip(pickingCircle.value ? '盘旋圆心' : '当前选点', {
       permanent: true,
       offset: [10, 0],
       opacity: 1,
@@ -286,6 +289,25 @@ function renderMarker(point: WaypointMapPoint): void {
     return
   }
   marker.setLatLng(position)
+}
+
+function previewRadius(edge: L.LatLng): boolean {
+  const center = selectedPoint.value
+  if (!map || !center || circleStep.value !== 'radius' || !isGeographicPoint(edge.lng, edge.lat)) return false
+  radiusKm.value = greatCircleDistanceKm(center.longitude, center.latitude, edge.lng, edge.lat)
+  previewCircle?.setRadius(radiusKm.value * 1000)
+  // 跨越 180° 经线时，半径线使用离圆心最近的世界副本。
+  const edgeLongitude = edge.lng - 360 * Math.round((edge.lng - center.longitude) / 360)
+  const endpoints: L.LatLngTuple[] = [coordinates(center), [edge.lat, edgeLongitude]]
+  if (radiusLine) radiusLine.setLatLngs(endpoints)
+  else radiusLine = L.polyline(endpoints, { color: '#4bd9f2', weight: 1.5, interactive: false }).addTo(map)
+  const valid = radiusKm.value >= MIN_LOITER_RADIUS_KM && radiusKm.value <= MAX_LOITER_RADIUS_KM
+  if (valid) selectionError.value = ''
+  return valid
+}
+
+function handleMapMouseMove(event: L.LeafletMouseEvent): void {
+  previewRadius(event.latlng)
 }
 
 /** 记录待确认坐标并刷新地图标记。 */
@@ -300,7 +322,17 @@ function selectPoint(latLng: L.LatLng): void {
   if (props.route) {
     newPoints.value.push(point)
     renderRoute()
+  } else if (pickingCircle.value && circleStep.value === 'radius') {
+    // 触屏选点可能没有 mousemove，以第二次点击的位置为准。
+    if (previewRadius(latLng)) circleStep.value = 'ready'
+    else selectionError.value = `盘旋半径须在 ${MIN_LOITER_RADIUS_KM}～${MAX_LOITER_RADIUS_KM} km 之间。`
   } else {
+    if (pickingCircle.value) {
+      circleStep.value = 'radius'
+      radiusKm.value = 0
+      radiusLine?.remove()
+      radiusLine = null
+    }
     selectedPoint.value = point
     renderMarker(point)
     if (props.routeContext) renderContext()
@@ -312,7 +344,7 @@ function handleMapClick(event: L.LeafletMouseEvent): void {
 }
 
 function selectMapCenter(): void {
-  if (props.route && map) selectPoint(map.getCenter())
+  if ((props.route || pickingCircle.value) && map) selectPoint(map.getCenter())
 }
 
 function showAllowedExtent(): void {
@@ -361,7 +393,7 @@ function initializeMap(): void {
   map = L.map(mapContainer.value, {
     attributionControl: false,
     zoomControl: false,
-    doubleClickZoom: !props.route,
+    doubleClickZoom: !props.route && !pickingCircle.value,
     minZoom: MAP_CONFIG.zoom.min,
     maxZoom: MAP_CONFIG.zoom.max,
     zoomSnap: MAP_CONFIG.zoom.snap,
@@ -374,6 +406,7 @@ function initializeMap(): void {
     zoomOutTitle: '缩小地图',
   }).addTo(map)
   map.on('click', handleMapClick)
+  if (pickingCircle.value) map.on('mousemove', handleMapMouseMove)
 
   const point = selectedPoint.value
   const route = props.route
@@ -441,11 +474,13 @@ function initializeMap(): void {
 function destroyMap(): void {
   if (map !== null) {
     map.off('click', handleMapClick)
+    map.off('mousemove', handleMapMouseMove)
     map.remove()
   }
   map = null
   marker = null
   previewCircle = null
+  radiusLine = null
   routeLayer = null
   routeMarkers.clear()
 }
@@ -456,8 +491,9 @@ function destroyMap(): void {
  * @sideEffects 向父组件提交经纬度并关闭弹窗。
  */
 function confirmPoint(): void {
-  if (selectedPoint.value === null || !isAllowedPoint(selectedPoint.value.longitude, selectedPoint.value.latitude)) return
-  emit('confirm', selectedPoint.value)
+  if (!canConfirmPoint.value || selectedPoint.value === null || !isAllowedPoint(selectedPoint.value.longitude, selectedPoint.value.latitude)) return
+  if (pickingCircle.value) emit('confirm', selectedPoint.value, Number(radiusKm.value.toFixed(2)))
+  else emit('confirm', selectedPoint.value)
   emit('update:modelValue', false)
 }
 
@@ -471,6 +507,8 @@ function confirmRoute(): void {
 watch(() => props.modelValue, (visible) => {
   if (!visible) return
   selectionError.value = ''
+  circleStep.value = 'center'
+  radiusKm.value = props.initialRadiusKm ?? 0
   newPoints.value = []
   movedPoints.clear()
   selectedPoint.value = !props.route && hasInitialPoint(props.longitude, props.latitude)
@@ -509,7 +547,7 @@ onBeforeUnmount(destroyMap)
     <div
       ref="mapContainer"
       class="waypoint-map-dialog__map"
-      :class="{ 'waypoint-map-dialog__map--route': route }"
+      :class="{ 'waypoint-map-dialog__map--route': route || pickingCircle }"
       role="application"
       aria-label="离线地图选点"
       data-testid="waypoint-map"
@@ -517,14 +555,15 @@ onBeforeUnmount(destroyMap)
     />
     <template #footer>
       <div class="waypoint-map-dialog__actions">
-        <div class="waypoint-map-dialog__selection" aria-live="polite" :data-testid="route ? 'waypoint-batch-status' : undefined">
+        <div class="waypoint-map-dialog__selection" :aria-live="circleStep === 'radius' ? 'off' : 'polite'" :data-testid="route ? 'waypoint-batch-status' : undefined">
           <template v-if="route">
             本次已选 {{ newPoints.length }} 个点
             <template v-if="movedPoints.size > 0"> · 已移动 {{ movedPoints.size }} 个已有点</template>
             <template v-if="missingLoiterPoints > 0"> · 还需 {{ missingLoiterPoints }} 个盘旋航点</template>
           </template>
           <template v-else-if="selectedPoint">
-            当前选点 · 经度 {{ selectedPoint.longitude.toFixed(6) }}° · 纬度 {{ selectedPoint.latitude.toFixed(6) }}°<template v-if="showAltitude"> · 高度 0 m</template>
+            {{ pickingCircle ? '圆心' : '当前选点' }} · 经度 {{ selectedPoint.longitude.toFixed(6) }}° · 纬度 {{ selectedPoint.latitude.toFixed(6) }}°<template v-if="showAltitude && !pickingCircle"> · 高度 0 m</template>
+            <template v-if="pickingCircle"> · 半径 {{ radiusKm.toFixed(2) }} km</template>
           </template>
           <template v-else>{{ emptyText }}</template>
         </div>
@@ -536,8 +575,8 @@ onBeforeUnmount(destroyMap)
         <el-button v-if="route" type="primary" :disabled="!canConfirmRoute" data-testid="confirm-waypoint-batch" @click="confirmRoute">
           {{ movedPoints.size > 0 ? '确认修改' : '确认添加' }}
         </el-button>
-        <el-button v-else type="primary" :disabled="selectedPoint === null" data-testid="confirm-waypoint-point" @click="confirmPoint">
-          确认选点
+        <el-button v-else type="primary" :disabled="!canConfirmPoint" data-testid="confirm-waypoint-point" @click="confirmPoint">
+          {{ pickingCircle ? '确认圆心和半径' : '确认选点' }}
         </el-button>
       </div>
     </template>

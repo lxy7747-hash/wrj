@@ -24,9 +24,9 @@ const select = (wrapper: PanelWrapper, testId: string) => wrapper.findAllCompone
 const lastValue = (wrapper: PanelWrapper) => wrapper.emitted('update:modelValue')!.at(-1)![0] as DeviceParameters
 
 describe('通信设备参数面板', () => {
-  it('缺省时按模板默认值展示五类平台端口与 2 个仍在用的非端口天线增益，光纤只读', async () => {
+  it('缺省时按模板默认值展示四类平台端口与在用的非端口天线增益，光纤只读', async () => {
     const wrapper = await mountPanel()
-    expect(wrapper.findAll('[role="tab"]').map(tab => tab.text())).toEqual(['任务无人机（含中继）', '集群指挥车', '后方通信车', '天通卫星', '神通卫星'])
+    expect(wrapper.findAll('[role="tab"]').map(tab => tab.text())).toEqual(['任务无人机（含中继）', '集群指挥车', '后方通信车', '天通卫星'])
     expect(numberInput(wrapper, 'port-MISSION_UAV_PLATFORM-sat_link-txFrequency').props('modelValue')).toBe(20000)
     // C/L 波段速率按模板 bit/s 档位显示。
     expect(select(wrapper, 'port-MISSION_UAV_PLATFORM-c_band_uplink-transferRate').props('modelValue')).toBe(2)

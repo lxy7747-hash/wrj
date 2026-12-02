@@ -7,6 +7,7 @@ import { createRenamedTemplateScenario } from '../tests/fixtures/template-scenar
 import { inspectScenarioConfig } from '../src/features/scenarios/scenario-validation.js'
 import { createScenarioSnapshot } from '../src/features/scenarios/scenario-snapshot.js'
 import { readDeviceParameters } from '../src/features/scenarios/template-defaults.js'
+import { linkOverride } from '../src/features/scenarios/link-port-parameters.js'
 import { readJammerParameters } from '../src/features/scenarios/jammer-settings.js'
 
 const base = createRenamedTemplateScenario()
@@ -45,7 +46,7 @@ for (const link of config.links) for (const platform of config.platforms) {
   if ([link.sourcePlatformId, link.targetPlatformId, link.relayPlatformId].includes(platform.id)) platform.linkIds.push(link.id)
 }
 
-const description = '4 类共 50 个信息节点（后方 1、指挥车 1、中继 1、作业无人机 47），另保留 4 个卫星／干扰支撑实体。使用 11-06 模板默认值（雷达功率 1000 W）；交付 TXT 已恢复模板已有的三种天线定义（MICRO_UAV_OMNI_ANTENNA、MICRO_REAR_PLATFORM_DIR_ANTENNA、OMNI_ANTENNA_HIGHGAIN），地面站 weapon prophet_jammer 块按 B02 未确认仍不生成；干扰功率及带宽遵守 V1.2 GNZB-15 / XNZB-10。'
+const description = '4 类共 50 个信息节点（后方 1、指挥车 1、中继 1、作业无人机 47），另保留 3 个卫星／干扰支撑实体。使用 11-06 模板默认值（雷达功率 1000 W）；交付 TXT 已恢复模板已有的三种天线定义（MICRO_UAV_OMNI_ANTENNA、MICRO_REAR_PLATFORM_DIR_ANTENNA、OMNI_ANTENNA_HIGHGAIN），地面站 weapon prophet_jammer 块按 B02 未确认仍不生成；干扰功率及带宽遵守 V1.2 GNZB-15 / XNZB-10。'
 const scenarios = [
   ['SCN-TEMPLATE-20261106-01', '11-06 模板对齐验证（50 节点，默认）', '基线 / GNZB-08：公共基础不变，完整航线和模板实例命名；地面宽带压制 1 W / 200 MHz，机载 0.1 W / 100 MHz。'],
   ['SCN-TEMPLATE-20261106-02', '11-06 模板对齐验证（50 节点，瞄准式干扰）', 'GNZB-15 第 4 步：地面瞄准式 1 W / 5 MHz，对准 C 上行 4500 MHz；机载保持宽带压制 0.1 W / 100 MHz。'],
@@ -58,10 +59,10 @@ const scenarios = [
   draft.config.linkSettings.linkCalc.updateIntervalS = 5
   draft.config.jammers = draft.config.jammers.map(readJammerParameters)
   const deviceParameters = readDeviceParameters(draft.config)
-  // 2026-11-06 快照的 C 波段链路仍使用 4500 / 4000 MHz，导出时同步到对应端口避免与链路冲突。
+  // 11-06 的链路保留夹具中的显式值，共享端口需与这些值一致。
   for (const type of ['MISSION_UAV_PLATFORM', 'COMMAND_VEHICLE_PLATFORM'] as const) {
-    Object.assign(deviceParameters.ports[type]!.c_band_uplink!, { txFrequency: 4500, rxFrequency: 4500 })
-    Object.assign(deviceParameters.ports[type]!.c_band_downlink!, { txFrequency: 4000, rxFrequency: 4000 })
+    Object.assign(deviceParameters.ports[type]!.c_band_uplink!, linkOverride(forward, 'c_band_uplink'))
+    Object.assign(deviceParameters.ports[type]!.c_band_downlink!, linkOverride(reverse, 'c_band_downlink'))
   }
   draft.config.deviceParameters = deviceParameters
   return draft
@@ -90,7 +91,7 @@ for (const [index, draft] of scenarios.entries()) {
     const counts = Object.fromEntries(['REAR_COMMAND_NODE', 'GROUND_CLUSTER_COMMAND_NODE', 'FORWARD_RELAY_NODE', 'AIRBORNE_MISSION_CLUSTER']
       .map(type => [type, draft.config.platforms.filter(platform => platform.type === type).length]))
     assert.deepEqual(Object.values(counts), [1, 1, 1, 47], 'platforms：信息节点须为 1+1+1+47')
-    assert.equal(draft.config.platforms.length, 54, 'platforms：须保留 4 个支撑实体')
+    assert.equal(draft.config.platforms.length, 53, 'platforms：须保留 3 个支撑实体')
     assert.equal(draft.config.links.length, 96, 'links：须为 96 条')
     assert.equal(draft.config.links.filter(link => link.type === 'FIBER').length, 2, 'links：须为 2 条光纤')
     assert.equal(draft.config.links.filter(link => link.type === 'DATALINK' && link.band === 'C').length, 94, 'links：须为 94 条 C 链路')
@@ -147,7 +148,7 @@ for (const [index, draft] of scenarios.entries()) {
     snapshots.push({ id, content: `${JSON.stringify(createScenarioSnapshot(draft), null, 2)}\n` })
     console.log(JSON.stringify({ scenarioId: id, checks: { writeValidation: 'PASS', scale50Nodes: 'PASS', removedDefinitions: 'PASS',
       radarPower1000W: 'PASS', nativePlatformIdsAbsent: 'PASS', uavNamesAndRoutes: 'PASS', jammerParameters: 'PASS', updateInterval: 'PASS' },
-    counts: { ...counts, totalPlatforms: 54, links: 96, forwardHotLinks: 47, reverseHotLinks: 47, businesses: 188 },
+    counts: { ...counts, totalPlatforms: draft.config.platforms.length, links: 96, forwardHotLinks: 47, reverseHotLinks: 47, businesses: 188 },
     updateIntervalS: interval, jammers: jammers.map(({ mode, power_w, weapon_power_w, weapon_bandwidth_mhz, spot_bandwidth_mhz }: Record<string, unknown>) =>
       ({ mode, power_w, weapon_power_w, weapon_bandwidth_mhz, spot_bandwidth_mhz })),
     ...(index === 1 ? { spotFrequencyMatched: 'PASS', alignedLink: { id: alignedLink.id, type: alignedLink.type, frequencyMHz: alignedLink.frequency } } : {}) }, null, 2))

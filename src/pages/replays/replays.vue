@@ -39,9 +39,9 @@ const {
   engineLoading,
   scenarioConfig,
 } = storeToRefs(replayStore)
-const historyTab = ref('quality')
+const historyTab = ref('status')
 const currentTimeS = computed(() => replay.value?.currentTimeS ?? 0)
-const choosingResult = computed(() => auth.runtimeMode === 'LOCAL' && !resultId.value && !archiveId.value && route.query.source !== 'file')
+const choosingResult = computed(() => auth.runtimeMode === 'LOCAL' && !resultId.value && !archiveId.value)
 const useSceneSituationMode = computed(() => Boolean(scenarioConfig.value || (replayStore.resultRecord && !replayStore.resultRecord.executionSource)))
 const nodeNames = computed(() => Object.fromEntries([
   ...(localSnapshot.value?.initial.nodes ?? []).map(node => [node.platformId, node.name] as const),
@@ -79,12 +79,30 @@ const mapFullscreen = ref(false)
 const sliderTime = ref(0)
 const sliderDragging = ref(false)
 const fileSeekRevision = ref(0)
+/** 手动点击事件卡片、拖动进度条或单步跳转的锚点时刻：不把跳转前的旧切链浮框一直带到新事件帧上。 */
+const bannerSwitchMinTimeS = ref<number | null>(null)
+const mapRecentSwitches = computed(() => {
+  const switches = engineHistory.value?.engineSwitches ?? []
+  if (bannerSwitchMinTimeS.value === null) return switches
+  const floor = bannerSwitchMinTimeS.value
+  return switches.filter(entry => entry.simulationTime > floor)
+})
+const mapLatestSwitch = computed(() => mapRecentSwitches.value.at(-1))
 const loading = computed(() => state.value === 'LOADING')
 const selectedConfiguredLink = computed(() => {
   const link = scenarioConfig.value?.links.find(item => item.id === selectedLinkId.value)
-  return link ? { ...link, enabled: readLinkEnabled(link, scenarioConfig.value!.linkSettings) } : null
+  if (link) return { ...link, enabled: readLinkEnabled(link, scenarioConfig.value!.linkSettings) }
+  return mapConfiguredLinks.value?.find(item => item.id === selectedLinkId.value) ?? null
 })
-const selectedEngineSegments = computed(() => engineHistory.value?.engineFrame?.links.filter(segment => segment.linkIds.includes(selectedLinkId.value)) ?? [])
+const selectedEngineSegments = computed(() => engineHistory.value?.engineFrame?.links.filter(segment =>
+  segment.linkIds.includes(selectedLinkId.value) || segment.linkId === selectedLinkId.value,
+) ?? [])
+const selectedOldPathQuality = computed(() => {
+  const view = sceneLinkView.value, id = selectedLinkId.value
+  if (view?.switches.get(id) !== 'BEFORE') return undefined
+  const lastReport = view.segmentStatuses.get(id)
+  return { lastReport, switchStatus: lastReport ? undefined : view.statuses.get(id) }
+})
 const linkNodePositions = computed<PositionUpdate[]>(() => mapNodes.value.map(node => ({
   time: typeof node.time === 'number' ? node.time : mapTimeS.value,
   platformId: node.platformId,
@@ -126,9 +144,17 @@ async function togglePlayback(): Promise<void> {
 async function seek(value: number | number[]): Promise<void> {
   if (Array.isArray(value)) return
   fileSeekRevision.value += 1
+  bannerSwitchMinTimeS.value = value
   await replayStore.seek(value)
   sliderDragging.value = false
   sliderTime.value = replay.value?.currentTimeS ?? 0
+  bannerSwitchMinTimeS.value = Math.max(sliderTime.value, mapFrame.value?.simulationTime ?? sliderTime.value)
+}
+
+async function step(direction: 'forward' | 'back'): Promise<void> {
+  await replayStore.step(direction)
+  const current = replay.value?.currentTimeS ?? 0
+  bannerSwitchMinTimeS.value = Math.max(current, mapFrame.value?.simulationTime ?? current)
 }
 
 /** 同步播放游标；用户正在拖动时保留输入草稿，松开后由 change 一次性提交定位。 */
@@ -147,6 +173,7 @@ async function changeSpeed(value: number): Promise<void> {
 /** 仅加载本地文件；未配置或读取失败均保留提示，不回退演示数据。 */
 async function reload(): Promise<void> {
   sliderDragging.value = false
+  bannerSwitchMinTimeS.value = null
   focusTarget.value = null
   selectedLinkId.value = ''
   linkDetailDirections.value = []
@@ -170,7 +197,7 @@ const hasReplayControls = computed(() => !loading.value && state.value !== 'CORR
 const hasTimelineItems = computed(() => localizedTimelineMarkers.value.length > 0 || events.value.length > 0)
 
 onMounted(() => { void reload() })
-watch([archiveId, resultId, () => route.query.source, choosingResult], () => { void reload() })
+watch([archiveId, resultId, choosingResult], () => { void reload() })
 onBeforeUnmount(() => {
   replayStore.resetToSafeEmpty()
 })
@@ -189,7 +216,7 @@ onBeforeUnmount(() => {
               title="后退 1 秒"
               aria-label="后退 1 秒"
               :disabled="replay.currentTimeS <= 0"
-              @click="replayStore.step('back')"
+              @click="step('back')"
             >-1s</el-button>
             <el-button size="small" type="primary" data-testid="replay-play" :disabled="replay.durationS === 0" @click="togglePlayback">{{ state === 'PLAYING' ? '暂停' : '播放' }}</el-button>
             <el-button
@@ -198,7 +225,7 @@ onBeforeUnmount(() => {
               title="前进 1 秒"
               aria-label="前进 1 秒"
               :disabled="replay.currentTimeS >= replay.durationS"
-              @click="replayStore.step('forward')"
+              @click="step('forward')"
             >+1s</el-button>
             <el-select size="small" :model-value="speed" aria-label="回放倍速" @update:model-value="changeSpeed">
               <el-option :value="1" label="倍速 ×1" />
@@ -272,8 +299,8 @@ onBeforeUnmount(() => {
           :configured-scenario="scenarioConfig"
           :configured-link-statuses="configuredLinkStatuses"
           :configured-link-switches="configuredLinkSwitches"
-          :latest-switch="engineHistory?.engineSwitches.at(-1)"
-          :recent-switches="engineHistory?.engineSwitches"
+          :latest-switch="mapLatestSwitch"
+          :recent-switches="mapRecentSwitches"
           :configured-jammers="scenarioConfig?.jammers"
           :configured-environment="scenarioConfig?.scenario?.environment"
           :link-calc-thresholds="scenarioConfig?.linkSettings?.linkCalc"
@@ -337,10 +364,13 @@ onBeforeUnmount(() => {
           <template v-else>
             <p v-if="engineHistory.historyTruncated" class="replay-history__note">事件、切换和告警分别显示游标前最近 200 条；完整数据仍保存在历史归档中。</p>
             <el-tabs v-model="historyTab" class="replay-history__tabs">
+              <el-tab-pane label="链路状态" name="status">
+                <strong>历史事件</strong>
+                <EngineFramePanel section="events" :evidence="engineHistory" :links="engineHistory.links" :node-names="nodeNames" />
+              </el-tab-pane>
+              <el-tab-pane label="干扰侦测" name="jammers"><EngineFramePanel section="jammers" :evidence="engineHistory" :links="engineHistory.links" :node-names="nodeNames" /></el-tab-pane>
               <el-tab-pane label="质量指标" name="quality"><EngineFramePanel section="quality" :ber-thresholds="scenarioConfig?.linkSettings?.linkCalc" :evidence="engineHistory" :links="engineHistory.links" :node-names="nodeNames" /></el-tab-pane>
-              <el-tab-pane label="干扰与探测" name="jammers"><EngineFramePanel section="jammers" :evidence="engineHistory" :links="engineHistory.links" :node-names="nodeNames" /></el-tab-pane>
-              <el-tab-pane label="选路与告警" name="decisions"><EngineFramePanel section="decisions" :ber-thresholds="scenarioConfig?.linkSettings?.linkCalc" :node-platforms="mapNodes" :evidence="engineHistory" :links="engineHistory.links" :node-names="nodeNames" /></el-tab-pane>
-              <el-tab-pane label="事件" name="events"><EngineFramePanel section="events" :evidence="engineHistory" :links="engineHistory.links" :node-names="nodeNames" /></el-tab-pane>
+              <el-tab-pane label="选路判定" name="decisions"><EngineFramePanel section="decisions" :ber-thresholds="scenarioConfig?.linkSettings?.linkCalc" :node-platforms="mapNodes" :evidence="engineHistory" :links="engineHistory.links" :node-names="nodeNames" /></el-tab-pane>
             </el-tabs>
           </template>
         </section>
@@ -352,6 +382,7 @@ onBeforeUnmount(() => {
       v-model="linkDialogVisible"
       :link="null"
       :configured-link="selectedConfiguredLink"
+      :old-path-quality="selectedOldPathQuality"
       :directions="linkDetailDirections"
       :engine-segments="selectedEngineSegments"
       :engine-frame="engineHistory?.engineFrame"

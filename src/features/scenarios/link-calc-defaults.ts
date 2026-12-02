@@ -22,7 +22,7 @@ export const SEA_STATE_MAX = 9
 export const NATURAL_ENVIRONMENT_DEFAULTS = {
   rainEnabled: true, rainAltitudeLimitM: 3000, rainAttenuationDb: 0,
   cloudEnabled: true,
-  atmosphereModel: 'itu', simplifiedAttenuationDbPerKm: 0,
+  atmosphereEnabled: true, atmosphereModel: 'itu', simplifiedAttenuationDbPerKm: 0,
   polarizationMismatchDb: 0, pointingErrorDb: 0,
   seaLowAltitudeThresholdM: 100, seaPathOverSeaThresholdKm: 30, seaModel: 'coarse', seaPolarization: 'vertical',
   seaWaterTempC: 20, seaSurfaceRoughnessM: 0,
@@ -125,7 +125,7 @@ export function defaultPolarization(type: LinkType): Polarization {
 /** 接收机噪声系数缺省值；2026-11-01 模板确认天通也统一为 3 dB。 */
 export const RECEIVER_NOISE_FIGURE_DB = 3
 export const MICROWAVE_DATA_RATE_MBPS = 80
-export const SATELLITE_DATA_RATE_MBPS = { TIANTONG: 0.016, SHENTONG: 16 } as const
+export const SATELLITE_DATA_RATE_MBPS = { TIANTONG: 0.016 } as const
 export const LINK_MODULATIONS: readonly Modulation[] = ['BPSK', 'QPSK']
 export const LASER_LINK_MODULATION = 'OOK' as const
 
@@ -161,7 +161,7 @@ export function fixedLinkDataRate(link: Pick<Link, 'type' | 'sourcePlatformId' |
   if (link.type !== 'SAT') return null
   const configuredRate = link.direction === 'REVERSE' ? link.reverseDataRate : link.forwardDataRate
   if (configuredRate !== undefined) return configuredRate
-  return SATELLITE_DATA_RATE_MBPS[linkSatellite(link, platforms)?.satelliteType === 'TIANTONG' ? 'TIANTONG' : 'SHENTONG']
+  return SATELLITE_DATA_RATE_MBPS.TIANTONG
 }
 
 /** 数传速率档位（Mbps），按波段与方向区分；前向为上行、返向为下行。 */
@@ -227,7 +227,7 @@ export function linkTypeDefaults(type: LinkType, band: DatalinkBand = 'C', direc
     antennaGain: { ...LASER_LINK_DEFAULTS.antennaGain },
     eirpDbw: LASER_LINK_DEFAULTS.eirpDbw, gtDbk: LASER_LINK_DEFAULTS.gtDbk, noiseFigureDb: LASER_LINK_DEFAULTS.noiseFigureDb,
   }
-  if (type === 'SAT') return { ...base, frequency: 200, rxFrequency: 200, bandwidth: 20, rxBandwidth: 50, txPower: 100, antennaGain: { tx: 25, rx: 25 }, dataRate: SATELLITE_DATA_RATE_MBPS.SHENTONG }
+  if (type === 'SAT') return { ...base, frequency: 200, rxFrequency: 200, bandwidth: 20, rxBandwidth: 50, txPower: 100, antennaGain: { tx: 25, rx: 25 }, dataRate: SATELLITE_DATA_RATE_MBPS.TIANTONG }
   if (type === 'MICROWAVE') return { ...base, frequency: 8200, rxFrequency: 8200, bandwidth: 30, rxBandwidth: 50, txPower: 20, antennaGain: { tx: 0, rx: 0 }, dataRate: MICROWAVE_DATA_RATE_MBPS }
   if (type === 'FIBER') return { ...base, frequency: 1300, rxFrequency: 1300, bandwidth: 20, rxBandwidth: 20, txPower: 50, antennaGain: { tx: 10, rx: 10 }, dataRate: 100 }
   if (type === 'DATALINK') {

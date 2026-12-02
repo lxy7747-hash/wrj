@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { APP_CONFIG } from '../../config/app.config'
+import { APP_CONFIG, visibleRolePermissions } from '../../config/app.config'
 import type { AccessControlConfig, Role, User } from '../../contracts/domain-models'
 import { useAdminStore } from '../../stores/admin'
 import { resolveMockOrigin, useAuthStore } from '../../stores/auth'
@@ -146,11 +146,11 @@ const statusLabels: Record<User['status'], string> = {
 const rolePermissions = computed(() => [
   {
     role: '操作员',
-    permissions: OPERATOR_PERMISSION_KEYS.map(key => PERMISSION_LABELS[key]).join('、'),
+    permissions: visibleRolePermissions(OPERATOR_PERMISSION_KEYS).map(key => PERMISSION_LABELS[key]).join('、'),
   },
   {
     role: '管理员',
-    permissions: `包含操作员全部权限，另有${APP_CONFIG.systemManagement.showMasterData ? `${PERMISSION_LABELS.MASTER_DATA_MAINTAIN}、` : ''}账号与角色维护、备份恢复、审计查询、完整配置导出、三级报告权限`,
+    permissions: `包含操作员全部权限，另有${APP_CONFIG.systemManagement.showMasterData ? `${PERMISSION_LABELS.MASTER_DATA_MAINTAIN}、` : ''}账号与角色维护、备份恢复、审计查询、完整配置导出${APP_CONFIG.showReports ? '、三级报告权限' : ''}`,
   },
 ])
 
@@ -333,61 +333,73 @@ async function confirmResetPassword(): Promise<void> {
         </div>
       </div>
 
-      <el-form inline class="user-filters" aria-label="账号筛选" @submit.prevent>
-        <el-form-item label="用户名"><el-input v-model="filters.username" clearable aria-label="筛选用户名" /></el-form-item>
-        <el-form-item label="角色"><el-select v-model="filters.role" aria-label="筛选角色"><el-option label="全部角色" value="" /><el-option v-for="(label, role) in roleLabels" :key="role" :label="label" :value="role" /></el-select></el-form-item>
-        <el-form-item label="状态"><el-select v-model="filters.status" aria-label="筛选状态"><el-option label="全部状态" value="" /><el-option v-for="(label, status) in statusLabels" :key="status" :label="label" :value="status" /></el-select></el-form-item>
-        <el-form-item label="自定义角色"><el-select v-model="filters.profileId" aria-label="筛选自定义角色" :disabled="!roleConfig"><el-option label="全部自定义角色" value="" /><el-option v-for="profile in roleConfig?.profiles ?? []" :key="profile.profileId" :label="`${profile.name}（${profile.profileId}）`" :value="profile.profileId" /></el-select></el-form-item>
-        <el-form-item><el-button @click="Object.assign(filters, { username: '', role: '', status: '', profileId: '' })">重置筛选</el-button></el-form-item>
-      </el-form>
-      <p v-if="roleError" role="alert">{{ roleError }} <el-button link type="primary" @click="refreshRoleConfig">重试角色读取</el-button></p>
-      <p>切换基础角色会解除该账号的自定义角色绑定；修改用户名、登录账号或启用、禁用不影响绑定。</p>
+      <div class="user-filter-panel">
+        <el-form inline class="user-filters" aria-label="账号筛选" @submit.prevent>
+          <el-form-item label="用户名"><el-input v-model="filters.username" clearable placeholder="搜索用户名或账号" aria-label="筛选用户名" /></el-form-item>
+          <el-form-item label="角色"><el-select v-model="filters.role" aria-label="筛选角色"><el-option label="全部角色" value="" /><el-option v-for="(label, role) in roleLabels" :key="role" :label="label" :value="role" /></el-select></el-form-item>
+          <el-form-item label="状态"><el-select v-model="filters.status" aria-label="筛选状态"><el-option label="全部状态" value="" /><el-option v-for="(label, status) in statusLabels" :key="status" :label="label" :value="status" /></el-select></el-form-item>
+          <el-form-item label="自定义角色"><el-select v-model="filters.profileId" aria-label="筛选自定义角色" :disabled="!roleConfig"><el-option label="全部自定义角色" value="" /><el-option v-for="profile in roleConfig?.profiles ?? []" :key="profile.profileId" :label="`${profile.name}（${profile.profileId}）`" :value="profile.profileId" /></el-select></el-form-item>
+          <el-form-item class="user-filters__reset"><el-button @click="Object.assign(filters, { username: '', role: '', status: '', profileId: '' })">重置筛选</el-button></el-form-item>
+        </el-form>
+      </div>
+      <p v-if="roleError" class="account-alert" role="alert">{{ roleError }} <el-button link type="primary" @click="refreshRoleConfig">重试角色读取</el-button></p>
+      <p class="account-note">切换基础角色会解除该账号的自定义角色绑定；修改用户名、登录账号或启用、禁用不影响绑定。</p>
       <div class="console-table-frame table-scroll" tabindex="0" aria-label="用户列表，可横向滚动">
-        <el-table class="admin-table" :data="filteredUsers" row-key="userId" empty-text="暂无匹配账号" data-testid="user-role-panel">
-          <el-table-column label="用户名" min-width="120"><template #default="{ row }">{{ row.displayName ?? row.username }}</template></el-table-column>
-          <el-table-column prop="username" label="登录账号" min-width="120" />
-          <el-table-column label="角色" min-width="180">
-            <template #default="scope">{{ roleLabels[scope.row.role as Role] }}</template>
+        <el-table class="admin-table" :data="filteredUsers" row-key="userId" stripe empty-text="暂无匹配账号" data-testid="user-role-panel">
+          <el-table-column label="用户名" min-width="130" show-overflow-tooltip>
+            <template #default="{ row }"><span class="account-primary">{{ row.displayName ?? row.username }}</span></template>
           </el-table-column>
-          <el-table-column label="状态" min-width="180">
-            <template #default="scope">{{ statusLabels[scope.row.status as User['status']] }}</template>
+          <el-table-column prop="username" label="登录账号" min-width="130" show-overflow-tooltip>
+            <template #default="{ row }"><code class="account-mono">{{ row.username }}</code></template>
           </el-table-column>
-          <el-table-column label="自定义角色" min-width="240">
-            <template #default="scope">{{ profileLabel(scope.row) }}</template>
-          </el-table-column>
-          <el-table-column label="操作" min-width="260">
+          <el-table-column label="角色" min-width="165">
             <template #default="scope">
-              <el-button
-                size="small"
-                type="primary"
-                plain
-                :disabled="pending"
-                :data-testid="`edit-user-${scope.row.userId}`"
-                @click="openEdit(scope.row)"
-              >
-                修改
-              </el-button>
-              <el-button
-                size="small"
-                type="warning"
-                plain
-                :disabled="pending || scope.row.userId === auth.principal?.userId"
-                :title="scope.row.userId === auth.principal?.userId ? '当前登录账号不能重置自己的密码' : undefined"
-                :data-testid="`reset-password-${scope.row.userId}`"
-                @click="requestResetPassword(scope.row)"
-              >
-                重置密码
-              </el-button>
-              <el-button
-                size="small"
-                type="danger"
-                plain
-                :disabled="pending || scope.row.userId === auth.principal?.userId"
-                :title="scope.row.userId === auth.principal?.userId ? '当前登录账号不能删除自己' : undefined"
-                @click="requestDelete(scope.row)"
-              >
-                删除
-              </el-button>
+              <span class="account-role-pill" :class="`account-role-pill--${String(scope.row.role).toLowerCase()}`">{{ roleLabels[scope.row.role as Role] }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="状态" min-width="155">
+            <template #default="scope">
+              <span class="account-status-pill" :class="`account-status-pill--${String(scope.row.status).toLowerCase()}`">{{ statusLabels[scope.row.status as User['status']] }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="自定义角色" min-width="210" show-overflow-tooltip>
+            <template #default="scope"><span class="account-profile-cell">{{ profileLabel(scope.row) }}</span></template>
+          </el-table-column>
+          <el-table-column label="操作" width="236" fixed="right">
+            <template #default="scope">
+              <div class="account-row-actions">
+                <el-button
+                  size="small"
+                  type="primary"
+                  plain
+                  :disabled="pending"
+                  :data-testid="`edit-user-${scope.row.userId}`"
+                  @click="openEdit(scope.row)"
+                >
+                  修改
+                </el-button>
+                <el-button
+                  size="small"
+                  type="warning"
+                  plain
+                  :disabled="pending || scope.row.userId === auth.principal?.userId"
+                  :title="scope.row.userId === auth.principal?.userId ? '当前登录账号不能重置自己的密码' : undefined"
+                  :data-testid="`reset-password-${scope.row.userId}`"
+                  @click="requestResetPassword(scope.row)"
+                >
+                  重置密码
+                </el-button>
+                <el-button
+                  size="small"
+                  type="danger"
+                  plain
+                  :disabled="pending || scope.row.userId === auth.principal?.userId"
+                  :title="scope.row.userId === auth.principal?.userId ? '当前登录账号不能删除自己' : undefined"
+                  @click="requestDelete(scope.row)"
+                >
+                  删除
+                </el-button>
+              </div>
             </template>
           </el-table-column>
         </el-table>
@@ -661,7 +673,131 @@ async function confirmResetPassword(): Promise<void> {
 .admin-table {
   min-width: 50.5rem;
 }
-.user-filters :deep(.el-select), .user-filters :deep(.el-input) { width: 200px; }
+
+.user-filter-panel {
+  margin-bottom: var(--space-3, 0.75rem);
+  padding: 0.7rem 0.9rem;
+  border: 1px solid color-mix(in srgb, var(--console-border, var(--el-border-color)) 82%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--console-surface-muted, rgba(13, 27, 42, 0.55)) 72%, transparent);
+}
+
+.user-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 0.9rem;
+}
+
+.user-filters :deep(.el-form-item) {
+  margin: 0;
+}
+
+.user-filters :deep(.el-form-item__label) {
+  color: var(--console-text-muted);
+  font-size: 12.5px;
+}
+
+.user-filters :deep(.el-select),
+.user-filters :deep(.el-input) {
+  width: 176px;
+}
+
+.user-filters__reset {
+  margin-left: auto;
+}
+
+.account-note {
+  margin: 0 0 var(--space-3, 0.75rem);
+  color: var(--console-text-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.account-alert {
+  margin: 0 0 var(--space-2, 0.5rem);
+  color: #f87171;
+  font-size: 12.5px;
+}
+
+.account-primary {
+  font-weight: 500;
+  color: var(--console-text);
+}
+
+.account-mono {
+  font-family: Consolas, "SFMono-Regular", monospace;
+  font-size: 12.5px;
+  color: var(--console-text-muted);
+}
+
+.account-profile-cell {
+  font-size: 12.5px;
+  color: var(--console-text-muted);
+}
+
+.account-role-pill,
+.account-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.account-role-pill--admin {
+  color: #7dd3fc;
+  background: rgba(14, 116, 144, 0.22);
+  border-color: rgba(56, 189, 248, 0.34);
+}
+
+.account-role-pill--operator {
+  color: #cbd5e1;
+  background: rgba(100, 116, 139, 0.2);
+  border-color: rgba(148, 163, 184, 0.3);
+}
+
+.account-status-pill::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.account-status-pill--active {
+  color: #4ade80;
+  background: rgba(22, 163, 74, 0.16);
+  border-color: rgba(74, 222, 128, 0.32);
+}
+
+.account-status-pill--disabled {
+  color: #94a3b8;
+  background: rgba(100, 116, 139, 0.18);
+  border-color: rgba(148, 163, 184, 0.28);
+}
+
+.account-status-pill--locked {
+  color: #fbbf24;
+  background: rgba(217, 119, 6, 0.18);
+  border-color: rgba(251, 191, 36, 0.36);
+}
+
+.account-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.account-row-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
 
 .permission-table {
   min-width: 46rem;

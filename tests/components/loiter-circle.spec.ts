@@ -130,23 +130,23 @@ describe('PlatformEditorDialog 模式 1：选圆心 + 设半径盘旋配置', ()
     await setNumber(wrapper, 'loiter-altitude', 5000)
     await setNumber(wrapper, 'loiter-speed', 88)
 
-    // 地图选圆心时透传半径预览（米）
+    // 已有半径用于打开地图时回显。确认新圆时一次性填回圆心和半径。
     await wrapper.get('[data-testid="pick-loiter-center"]').trigger('click')
     await flushPromises()
     const picker = wrapper.getComponent({ name: 'WaypointMapPicker' })
     expect(picker.props('modelValue')).toBe(true)
     expect(picker.props('route')).toBeUndefined()
-    expect(picker.props('title')).toBe('地图选取盘旋圆心')
-    expect(picker.props('previewRadiusMeters')).toBe(12000)
+    expect(picker.props('title')).toBe('地图绘制盘旋圆')
+    expect(picker.props('initialRadiusKm')).toBe(12)
 
-    picker.vm.$emit('confirm', { longitude: 121.2, latitude: 25.1 })
+    picker.vm.$emit('confirm', { longitude: 121.2, latitude: 25.1 }, 7.25)
     await flushPromises()
     expect(picker.props('modelValue')).toBe(false)
 
     let result = await applied(wrapper)
     expect(result.loiterWaypoints).toHaveLength(DEFAULT_LOITER_POINT_COUNT)
     for (const point of result.loiterWaypoints!) {
-      expect(haversineKm(121.2, 25.1, point.longitude, point.latitude)).toBeCloseTo(12, 1)
+      expect(haversineKm(121.2, 25.1, point.longitude, point.latitude)).toBeCloseTo(7.25, 1)
       expect(point.altitude).toBe(5000)
       expect(point.speed).toBe(88)
     }

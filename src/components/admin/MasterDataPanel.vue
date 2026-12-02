@@ -132,31 +132,51 @@ onBeforeUnmount(() => { store.clearMasterDetails(); store.resetMaintenance() })
 </script>
 
 <template>
-  <section id="cap-jcsj" class="maintenance-card" aria-label="基础数据管理" data-testid="master-data-panel">
-    <header class="maintenance-toolbar">
-      <h3 v-if="showTitle">基础数据管理</h3>
-      <el-button :disabled="pending" @click="store.loadMaintenance('master')">刷新</el-button>
-      <el-button type="primary" :disabled="pending" data-testid="master-create" @click="edit()">新增通用数据</el-button>
+  <section id="cap-jcsj" class="console-panel console-section master-data-card" aria-label="基础数据管理" data-testid="master-data-panel">
+    <header v-if="showTitle" class="master-header maintenance-toolbar">
+      <h3>基础数据管理</h3>
+      <span class="master-count">共 <b>{{ rows.length }}</b> 项</span>
     </header>
-    <el-form inline class="maintenance-toolbar" @submit.prevent>
-      <el-form-item label="检索"><el-input v-model="query" clearable placeholder="编号、名称或类型" aria-label="通用数据检索" /></el-form-item>
-      <el-form-item label="类型"><el-select v-model="kind" style="width: 160px" aria-label="通用数据类型筛选"><el-option label="全部类型" value="" /><el-option v-for="option in KIND_OPTIONS" :key="option.value" :label="option.label" :value="option.value" /><el-option :label="MASTER_DATA_KINDS.DEVICE" value="DEVICE" /></el-select></el-form-item>
-    </el-form>
-    <el-alert v-if="feedback.message && editor === null" class="master-feedback" :title="feedback.message" :type="feedback.state === 'ERROR' ? 'error' : 'info'" :closable="false" data-testid="master-feedback" />
-    <el-table v-loading="pending" :data="rows" row-key="dataId" stripe empty-text="暂无匹配的通用数据" data-testid="master-table">
-      <el-table-column prop="dataId" label="编号" min-width="140" />
-      <el-table-column label="名称" min-width="150"><template #default="{ row }">{{ row.content?.name ?? '旧版记录（仅元数据）' }}</template></el-table-column>
-      <el-table-column label="类型" min-width="130"><template #default="{ row }">{{ kindLabel(row.kind) }}</template></el-table-column>
-      <el-table-column prop="version" label="版本" width="80" />
-      <el-table-column prop="referenceCount" label="引用数量" width="100" />
-      <el-table-column label="状态" width="90"><template #default="{ row }"><el-tag :type="row.active ? 'success' : 'info'">{{ row.active ? '启用' : '停用' }}</el-tag></template></el-table-column>
-      <el-table-column label="操作" width="190" fixed="right"><template #default="{ row }">
-        <el-button link type="primary" :disabled="pending" @click="openDetails(row)">查看</el-button>
-        <el-button link type="primary" :disabled="pending" @click="edit(row)">编辑</el-button>
-        <el-button link type="danger" :disabled="pending" @click="remove(row)">删除</el-button>
-      </template></el-table-column>
-    </el-table>
-    <p class="maintenance-note">装备参数请在“设备参数”分类维护。</p>
+    <div class="master-toolbar">
+      <el-form inline class="master-filters" @submit.prevent>
+        <el-form-item label="检索"><el-input v-model="query" clearable placeholder="编号、名称或类型" aria-label="通用数据检索" /></el-form-item>
+        <el-form-item label="类型"><el-select v-model="kind" style="width: 170px" aria-label="通用数据类型筛选"><el-option label="全部类型" value="" /><el-option v-for="option in KIND_OPTIONS" :key="option.value" :label="option.label" :value="option.value" /><el-option :label="MASTER_DATA_KINDS.DEVICE" value="DEVICE" /></el-select></el-form-item>
+      </el-form>
+      <div class="master-actions">
+        <span v-if="!showTitle" class="master-count">共 <b>{{ rows.length }}</b> 项</span>
+        <el-button :disabled="pending" @click="store.loadMaintenance('master')">刷新</el-button>
+        <el-button type="primary" :disabled="pending" data-testid="master-create" @click="edit()">新增通用数据</el-button>
+      </div>
+    </div>
+    <el-alert v-if="feedback.message && editor === null" class="master-feedback" :title="feedback.message" :type="feedback.state === 'ERROR' ? 'error' : 'info'" show-icon :closable="false" data-testid="master-feedback" />
+    <div class="console-table-frame master-table-frame">
+      <el-table v-loading="pending" :data="rows" row-key="dataId" stripe empty-text="暂无匹配的通用数据" data-testid="master-table">
+        <el-table-column prop="dataId" label="编号" min-width="144" show-overflow-tooltip>
+          <template #default="{ row }"><code class="master-mono">{{ row.dataId }}</code></template>
+        </el-table-column>
+        <el-table-column label="名称" min-width="160" show-overflow-tooltip>
+          <template #default="{ row }"><span class="master-primary">{{ row.content?.name ?? '旧版记录（仅元数据）' }}</span></template>
+        </el-table-column>
+        <el-table-column label="类型" min-width="130">
+          <template #default="{ row }"><span class="master-kind-pill">{{ kindLabel(row.kind) }}</span></template>
+        </el-table-column>
+        <el-table-column prop="version" label="版本" width="84" align="center">
+          <template #default="{ row }"><span class="master-ver-pill">{{ row.version }}</span></template>
+        </el-table-column>
+        <el-table-column prop="referenceCount" label="引用数量" width="100" align="center">
+          <template #default="{ row }"><span class="master-ref-pill" :class="{ 'is-referenced': row.referenceCount > 0 }">{{ row.referenceCount }}</span></template>
+        </el-table-column>
+        <el-table-column label="状态" width="96" align="center"><template #default="{ row }"><el-tag :type="row.active ? 'success' : 'info'">{{ row.active ? '启用' : '停用' }}</el-tag></template></el-table-column>
+        <el-table-column label="操作" width="176" fixed="right" align="center"><template #default="{ row }">
+          <div class="master-row-actions">
+            <el-button link type="primary" :disabled="pending" @click="openDetails(row)">查看</el-button>
+            <el-button link type="primary" :disabled="pending" @click="edit(row)">编辑</el-button>
+            <el-button link type="danger" :disabled="pending" @click="remove(row)">删除</el-button>
+          </div>
+        </template></el-table-column>
+      </el-table>
+    </div>
+    <p class="master-note">装备参数请在“设备参数”分类维护。</p>
 
     <el-dialog :model-value="editor !== null" class="master-editor-dialog" :title="creating ? '新增通用数据' : '编辑通用数据'" width="min(760px, calc(100vw - 32px))" top="5vh" :close-on-click-modal="false" @close="editor = null">
       <el-form v-if="editor" label-position="top" @submit.prevent="save">
@@ -224,6 +244,85 @@ onBeforeUnmount(() => { store.clearMasterDetails(); store.resetMaintenance() })
 </template>
 
 <style scoped>
+.master-data-card {
+  display: grid;
+  align-content: start;
+  gap: var(--space-3, 0.75rem);
+  min-width: 0;
+  padding: var(--space-4, 1rem);
+  box-shadow: none;
+}
+.master-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-bottom: 0.65rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--console-border, #1e3448) 85%, transparent);
+}
+.master-header h3 { margin: 0; font-size: 1rem; font-weight: 600; }
+.master-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem 1rem;
+  padding: 0.7rem 0.9rem;
+  border: 1px solid color-mix(in srgb, var(--console-border, var(--el-border-color)) 82%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--console-surface-muted, rgba(13, 27, 42, 0.55)) 72%, transparent);
+}
+.master-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 0.65rem 1rem; }
+.master-filters :deep(.el-form-item) { margin: 0; }
+.master-filters :deep(.el-form-item__label) { color: var(--console-text-muted, var(--el-text-color-secondary)); font-size: 12.5px; }
+.master-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.55rem; margin-left: auto; }
+.master-actions :deep(.el-button + .el-button) { margin-left: 0; }
+.master-count { color: var(--console-text-muted, var(--el-text-color-secondary)); font-size: 12.5px; margin-right: 0.25rem; }
+.master-count b { color: var(--console-cyan, #44d2ff); font-family: Consolas, "SFMono-Regular", monospace; }
+.master-table-frame { min-width: 0; overflow: hidden; border-radius: 8px; }
+.master-mono { font-family: Consolas, "SFMono-Regular", monospace; font-size: 12.5px; color: var(--console-text-muted, var(--el-text-color-regular)); }
+.master-primary { font-weight: 500; color: var(--console-text, var(--el-text-color-primary)); }
+.master-kind-pill,
+.master-ver-pill,
+.master-ref-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.master-kind-pill {
+  color: var(--console-text, var(--el-text-color-primary));
+  background: rgba(100, 116, 139, 0.16);
+  border-color: rgba(148, 163, 184, 0.28);
+}
+.master-ver-pill {
+  min-width: 1.9rem;
+  font-family: Consolas, "SFMono-Regular", monospace;
+  color: #7dd3fc;
+  background: rgba(14, 116, 144, 0.2);
+  border-color: rgba(56, 189, 248, 0.32);
+}
+.master-ref-pill {
+  min-width: 1.9rem;
+  font-family: Consolas, "SFMono-Regular", monospace;
+  color: var(--console-text-muted, var(--el-text-color-secondary));
+  background: rgba(100, 116, 139, 0.14);
+  border-color: rgba(148, 163, 184, 0.24);
+}
+.master-ref-pill.is-referenced {
+  color: #fbbf24;
+  background: rgba(217, 119, 6, 0.18);
+  border-color: rgba(251, 191, 36, 0.34);
+}
+.master-row-actions { display: inline-flex; align-items: center; justify-content: center; gap: 0.6rem; }
+.master-row-actions :deep(.el-button + .el-button) { margin-left: 0; }
+.master-note { margin: 0; color: var(--console-text-muted, var(--el-text-color-secondary)); font-size: 12.5px; }
 .master-feedback.el-alert--info {
   --el-alert-bg-color: var(--console-bg-elevated);
   --el-color-info: var(--console-text-muted);

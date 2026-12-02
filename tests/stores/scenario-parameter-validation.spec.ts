@@ -4,7 +4,7 @@ import { APP_CONFIG } from '../../src/config/app.config'
 import type { ScenarioConfig } from '../../src/contracts/domain-models'
 import { readLinkSettings } from '../../src/features/scenarios/link-settings'
 import { LINK_CALC_DEFAULTS } from '../../src/features/scenarios/link-calc-defaults'
-import { dropRetiredScenarioFields, inspectScenarioConfig } from '../../src/features/scenarios/scenario-validation'
+import { dropRetiredScenarioFields, dropRetiredShentongPlatforms, inspectScenarioConfig } from '../../src/features/scenarios/scenario-validation'
 import { isControlledPowerDbm } from '../../src/features/scenarios/jammer-settings'
 import { createTemplateScenario } from '../fixtures/template-scenario'
 
@@ -47,6 +47,7 @@ describe('新增场景参数的写入边界', () => {
   it.each([
     ['rainEnabled', 'false', 'NATURAL_ENVIRONMENT_SWITCH_INVALID'],
     ['cloudEnabled', 0, 'NATURAL_ENVIRONMENT_SWITCH_INVALID'],
+    ['atmosphereEnabled', 'false', 'NATURAL_ENVIRONMENT_SWITCH_INVALID'],
     ['rainAltitudeLimitM', 30001, 'NATURAL_ENVIRONMENT_INVALID'],
     ['rainAttenuationDb', -1, 'NATURAL_ENVIRONMENT_INVALID'],
     ['simplifiedAttenuationDbPerKm', Infinity, 'NATURAL_ENVIRONMENT_INVALID'],
@@ -83,6 +84,12 @@ describe('新增场景参数的写入边界', () => {
     expect(read.errors.map(issue => issue.code)).not.toContain('ATMOSPHERE_SIMPLIFIED_RATE_REQUIRED')
     expect(read.warnings).toContainEqual(expect.objectContaining({ code: 'ATMOSPHERE_SIMPLIFIED_RATE_REQUIRED' }))
     expect(config).toEqual(before)
+    config.scenario.environment.atmosphereEnabled = false
+    expect(inspectScenarioConfig(config, 'write').result.errors).toEqual([])
+    config.scenario.environment.atmosphereEnabled = true
+    expect(inspectScenarioConfig(config, 'write').result.errors).toEqual([
+      expect.objectContaining({ code: 'ATMOSPHERE_SIMPLIFIED_RATE_REQUIRED' }),
+    ])
     config.scenario.environment.simplifiedAttenuationDbPerKm = 0.02
     expect(inspectScenarioConfig(config, 'write').result.errors).toEqual([])
     Object.assign(config.scenario.environment, { atmosphereModel: 'auto', simplifiedAttenuationDbPerKm: 0 })
@@ -344,6 +351,68 @@ describe('新增场景参数的写入边界', () => {
     dropRetiredScenarioFields(config)
     expect((config.linkSettings as unknown as { hotLinks: unknown }).hotLinks).toEqual({ forward: [], reverse: [] })
     expect(inspectScenarioConfig(config, 'write').result.errors.filter(item => item.code === 'HOT_LINKS_INVALID')).toEqual([])
+  })
+
+  it.each([true, false])('天通开关为 %s 时，旧神通开关不阻断草稿校验', enabled => {
+    const { config } = createTemplateScenario()
+    const switches = { TIANTONG: enabled, SHENTONG: !enabled }
+    config.linkSettings!.enabledSatellites = switches
+    expect(inspectScenarioConfig(config, 'write').result.errors).toEqual([])
+    expect(config.linkSettings!.enabledSatellites).toEqual({ TIANTONG: enabled, SHENTONG: !enabled })
+  })
+
+  it('旧导出 JSON 残留的 SHENTONG 开关与 SHEN_TONG_SAT 端口在导入/保存前被丢弃并通过写入校验', () => {
+    const config = createTemplateScenario().config
+    ;(config.linkSettings!.enabledSatellites as Record<string, boolean>).SHENTONG = false
+    config.deviceParameters = {
+      ...(config.deviceParameters ?? {}),
+      ports: {
+        ...(config.deviceParameters?.ports ?? {}),
+        SHEN_TONG_SAT: { sat_link: { txFrequency: 20000, txBandwidth: 54, txPower: 40, rxFrequency: 30000, rxBandwidth: 54, noiseFigureDb: 3, transferRate: 2 } },
+      } as never,
+      commPorts: {
+        ...(config.deviceParameters?.commPorts ?? {}),
+        SHEN_TONG_SAT: { sat_link: { deviceType: 'WSF_RADIO_TRANSCEIVER', network: 'COM_MESH_NET' } },
+      } as never,
+    }
+    dropRetiredScenarioFields(config)
+    expect(config.linkSettings!.enabledSatellites).toEqual({ TIANTONG: true })
+    expect(config.deviceParameters?.ports).not.toHaveProperty('SHEN_TONG_SAT')
+    expect(config.deviceParameters?.commPorts).not.toHaveProperty('SHEN_TONG_SAT')
+    expect(inspectScenarioConfig(config, 'write').result.errors).toEqual([])
+  })
+
+  it('场景 JSON 导入迁移会移除旧神通卫星及其关联链路', () => {
+    const config = createTemplateScenario().config
+    const tiantong = config.platforms.find(p => p.type === 'COMMUNICATION_SATELLITE')!
+    const satLink = config.links.find(l => l.relayPlatformId === tiantong.id) ?? config.links[0]!
+    const shentongLinkId = 'sat_shentong_legacy'
+    config.platforms.push({
+      ...structuredClone(tiantong),
+      id: 'shentong_sat',
+      name: '神通卫星',
+      satelliteType: 'SHENTONG' as never,
+      linkIds: [shentongLinkId],
+      sensorIds: [],
+      jammerIds: [],
+    })
+    config.links.push({
+      ...structuredClone(satLink),
+      id: shentongLinkId,
+      relayPlatformId: 'shentong_sat',
+    })
+    for (const platform of config.platforms) {
+      if (platform.id === satLink.sourcePlatformId || platform.id === satLink.targetPlatformId) {
+        platform.linkIds.push(shentongLinkId)
+      }
+    }
+    dropRetiredScenarioFields(config)
+    dropRetiredShentongPlatforms(config)
+    expect(config.platforms.filter(p => p.type === 'COMMUNICATION_SATELLITE').map(p => p.id)).toEqual([tiantong.id])
+    expect(config.links.some(l => l.id === shentongLinkId)).toBe(false)
+    expect(config.platforms.some(p => p.linkIds.includes(shentongLinkId))).toBe(false)
+    expect(inspectScenarioConfig(config, 'write').result.errors).toEqual([])
+
   })
 })
 

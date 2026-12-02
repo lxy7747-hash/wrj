@@ -91,6 +91,7 @@ describe('装备参数正式存储与接口', () => {
     [{ type: '微波通信设备', modulation: 'OOK' }, 'modulation'],
     [{ type: '微波通信设备', dataRateMbps: 2 }, 'dataRateMbps'],
     [{ type: '卫星通信设备', txPowerW: 1001 }, 'txPowerW'],
+    [{ type: '卫星通信设备', dataRateMbps: 16 }, 'dataRateMbps'],
     [{ type: '激光通信设备', frequencyMaxMHz: 12000, bandwidthMHz: 2000, modulation: 'QPSK', txPowerW: 1 }, 'modulation'],
     [{ type: '激光通信设备', frequencyMinMHz: null, frequencyMaxMHz: null, modulation: 'OOK', txPowerW: 0 }, 'txPowerW'],
   ] as const)('写入按链路设备规则拒绝 %j，字段可定位且不改数据库', async (change, fieldPath) => {
@@ -106,7 +107,7 @@ describe('装备参数正式存储与接口', () => {
   it('卫星频率超过 10GHz 仍按场景链路规则允许写入', async () => {
     const { api, storage } = await start()
     const satellite = { ...EQUIPMENT, equipmentId: 'SAT-12000', type: '卫星通信设备', frequencyMinMHz: 12000, frequencyMaxMHz: 12000,
-      bandwidthMHz: 25, txPowerW: 100, dataRateMbps: 16 }
+      bandwidthMHz: 25, txPowerW: 100, dataRateMbps: 0.016 }
     await api.post(path).set(headers).send(satellite).expect(201)
     expect(storage.load()).toEqual([satellite])
   })

@@ -1,5 +1,6 @@
 import type { ValidationIssue } from '../../contracts/domain-models'
 import { LASER_LINK_MODULATION, LINK_MODULATIONS } from '../scenarios/link-calc-defaults'
+import { reportedCarrierParameters } from './engine-frame-snapshot'
 
 type RuntimeModulation = (typeof LINK_MODULATIONS)[number] | typeof LASER_LINK_MODULATION
 
@@ -35,6 +36,10 @@ export interface RuntimeLinkQuality {
       eirpDbw: number | null
       gOverTDbK: number | null
       dataRateMbps: number | null
+      frequencyGHz?: number | null
+      bandwidthMHz?: number | null
+      peakGainDb?: number | null
+      noiseFigureDb?: number | null
       /** null 表示未提供，空数组才表示源明确未列出干扰源。 */
       jammerIds: string[] | null
     }
@@ -181,9 +186,12 @@ export function adaptRuntimeLinkQuality(value: unknown): RuntimeLinkQualityResul
         modelVersion: text(quality.model_version, `${path}.quality.model_version`),
         modulation: modulation(quality.modulation, `${path}.quality.modulation`),
         inputTrace: {
-          eirpDbw: number(trace.eirp_dbw, `${path}.quality.input_trace.eirp_dbw`),
+          eirpDbw: number(trace.eirp_dbw, `${path}.quality.input_trace.eirp_dbw`)
+            ?? number(trace.eirp_dBW, `${path}.quality.input_trace.eirp_dBW`),
           gOverTDbK: number(trace.g_over_t_dbk, `${path}.quality.input_trace.g_over_t_dbk`),
-          dataRateMbps: number(trace.data_rate_bps, `${path}.quality.input_trace.data_rate_bps`, { min: 0, convert: bps => bps / 1_000_000 }),
+          dataRateMbps: number(trace.data_rate_bps, `${path}.quality.input_trace.data_rate_bps`, { min: 0, convert: bps => bps / 1_000_000 })
+            ?? number(trace.link_rps, `${path}.quality.input_trace.link_rps`, { min: 0 }),
+          ...reportedCarrierParameters(trace),
           jammerIds,
         },
       },

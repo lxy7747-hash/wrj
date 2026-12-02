@@ -145,17 +145,26 @@ describe('fixture projection', () => {
     const index = config.platforms.findIndex(({ type }) => type === 'COMMUNICATION_SATELLITE')
     delete config.platforms[index]!.satelliteType
     if (satelliteType !== undefined) config.platforms[index]!.satelliteType = satelliteType as never
-    const valid = satelliteType === 'TIANTONG' || satelliteType === 'SHENTONG'
+    const valid = satelliteType === 'TIANTONG'
     const templates = new TemplateProjection()
     for (const [result, fieldPath] of [
       [scenario.save('SCN-001', { config, uiExtensions: original.data.uiExtensions, expectedRevision: original.data.revision }), `platforms[${index}].satelliteType`],
-      [scenario.importSnapshots({ items: [config] }), `items[0].platforms[${index}].satelliteType`],
+
       [scenario.copyTemplate(config, '卫星模板应用'), `platforms[${index}].satelliteType`],
       [templates.create({ name: '卫星模板新增', config }), `platforms[${index}].satelliteType`],
     ] as const) {
       expect(result).toMatchObject(valid ? { ok: true } : { ok: false, status: 422, fieldPath })
     }
     if (!valid) expect(scenario.get('SCN-001')).toEqual(original)
+    const imported = scenario.importSnapshots({ items: [config] })
+    expect(imported).toMatchObject(valid || satelliteType === 'SHENTONG'
+      ? { ok: true }
+      : { ok: false, status: 422, fieldPath: `items[0].platforms[${index}].satelliteType` })
+    if (satelliteType === 'SHENTONG') {
+      expect(imported).toMatchObject({ data: { drafts: [{ config: {
+        platforms: expect.not.arrayContaining([expect.objectContaining({ id: config.platforms[index]!.id })]),
+      } }] } })
+    }
   })
 
   it('模板复制在共享场景投影层拒绝空名称、非法配置和运行锁', () => {

@@ -9,7 +9,7 @@ import type {
   ScenarioValidationRequest,
   ValidationResult,
 } from '../../src/contracts/domain-models.js'
-import { restoreRequiredMotionFields, dropRetiredScenarioFields, dropRetiredUiExtensionFields, inspectScenarioConfig, inspectScenarioUiExtensions } from '../../src/features/scenarios/scenario-validation.js'
+import { restoreRequiredMotionFields, dropRetiredScenarioFields, dropRetiredShentongPlatforms, dropRetiredUiExtensionFields, inspectScenarioConfig, inspectScenarioUiExtensions } from '../../src/features/scenarios/scenario-validation.js'
 import { isScenarioImportSchemaVersion, parseScenarioSnapshot, scenarioSnapshotId } from '../../src/features/scenarios/scenario-snapshot.js'
 import { SCENARIO_BASIC_DEFAULTS, withScenarioBasicDefaults } from '../../src/features/scenarios/scenario-basic.js'
 import { loadFixtureProjection } from '../fixtures/source.js'
@@ -413,6 +413,7 @@ class ScenarioDocument {
     // 文件版本仅用于标记；按当前配置字段校验，统一保存为内部版本。
     config.schemaVersion = '1.0'
     const extensions = dropRetiredUiExtensionFields(structuredClone(snapshot.uiExtensions))
+    dropRetiredShentongPlatforms(config, extensions)
     // 版本化快照必须先按原始必填字段校验，禁止先补值再宣告成功；
     // 只有旧版纯 ScenarioConfig 允许在服务端副本上迁移补值后校验提交。
     if (!snapshot.versioned && schemaVersion === '1.0') restoreRequiredMotionFields(config, extensions)

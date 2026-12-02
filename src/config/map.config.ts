@@ -93,14 +93,14 @@ export const MAP_CONFIG = {
   linkFlowCycleSeconds: 1.4,
   /**
    * 卫星位置来源开关：
-   * true：用数据位置（默认，卫星位于赤道同步轨道 0°N / 120°E）；
-   * false：单卫星使用临时中心，多卫星按稳定 ID 等角度环绕中心。
+   * true：用数据位置；
+   * false：单卫星使用临时中心（海南岛附近），多卫星按稳定 ID 等角度环绕中心。
    */
-  useSatelliteDataPosition: true as boolean,
-  /** 卫星临时位置（经度 120.827670° · 纬度 26.018571°） */
+  useSatelliteDataPosition: false as boolean,
+  /** 卫星地图示意位置（海南岛东侧附近：经度 111.2°E · 纬度 19.2°N） */
   temporarySatellitePosition: {
-    longitude: 120.827670,
-    latitude: 26.018571,
+    longitude: 111.2,
+    latitude: 19.2,
   },
   /** 临时卫星分布半径，以纬度度数表示；经度按中心纬度修正。仅用于示意。 */
   temporarySatelliteSpreadRadiusDegrees: 0.25,
@@ -131,7 +131,6 @@ export const MAP_CONFIG = {
     COMMAND_VEHICLE_PLATFORM: 'GROUND_CLUSTER_COMMAND_NODE',
     MISSION_UAV_PLATFORM: 'AIRBORNE_MISSION_CLUSTER',
     TIAN_TONG_SAT: 'COMMUNICATION_SATELLITE',
-    SHEN_TONG_SAT: 'COMMUNICATION_SATELLITE',
     GROUND_JAMMER_STATION: 'GROUND_JAMMER_DETECTION_STATION',
     Command_Vehicle_PLATFORM: 'REAR_COMMAND_NODE',
     Drone_MISSION_AIRCRAFT: 'AIRBORNE_MISSION_CLUSTER',
@@ -145,7 +144,6 @@ export const MAP_CONFIG = {
     GROUND_JAMMER_DETECTION_STATION: new URL('../../scripts/icons/Material/top_view_transparent_7_png/jammer_station.png', import.meta.url).href,
     AIRBORNE_JAMMER_PLATFORM: new URL('../../scripts/icons/Material/top_view_transparent_7_png/jammer_airbround.png', import.meta.url).href,
     TIANTONG: new URL('../../scripts/icons/Material/top_view_transparent_7_png/tiantong_sat.png', import.meta.url).href,
-    SHENTONG: new URL('../../scripts/icons/Material/top_view_transparent_7_png/shentong_sat.png', import.meta.url).href,
   } as Readonly<Record<string, string>>,
   // 俯视图素材的机头或车头相对地图正北的角度。
   nodeImageHeadings: {
@@ -185,11 +183,9 @@ export function nodeIconUrl(platform: { type?: string; platformId?: string; id?:
   const category = nodeCategory(platform)
   if (category !== 'COMMUNICATION_SATELLITE') return category ? MAP_CONFIG.nodeTypeImages[category] : undefined
   if (platform.type === 'TIAN_TONG_SAT') return MAP_CONFIG.nodeTypeImages.TIANTONG
-  if (platform.type === 'SHEN_TONG_SAT') return MAP_CONFIG.nodeTypeImages.SHENTONG
-  if (platform.satelliteType === 'TIANTONG' || platform.satelliteType === 'SHENTONG') return MAP_CONFIG.nodeTypeImages[platform.satelliteType]
+  if (platform.satelliteType === 'TIANTONG') return MAP_CONFIG.nodeTypeImages.TIANTONG
   const id = platform.platformId ?? platform.id
   if (id === 'tiantong_sat') return MAP_CONFIG.nodeTypeImages.TIANTONG
-  if (id === 'shentong_sat') return MAP_CONFIG.nodeTypeImages.SHENTONG
   return undefined
 }
 
@@ -204,9 +200,9 @@ export function isSatellitePlatform(platform?: {
   name?: string
 } | null): boolean {
   if (!platform) return false
-  if (platform.type) return ['COMMUNICATION_SATELLITE', 'TIAN_TONG_SAT', 'SHEN_TONG_SAT'].includes(platform.type)
+  if (platform.type) return ['COMMUNICATION_SATELLITE', 'TIAN_TONG_SAT'].includes(platform.type)
   const id = platform.platformId ?? platform.id ?? ''
-  return id === 'tiantong_sat' || id === 'shentong_sat'
+  return id === 'tiantong_sat'
 }
 
 /**

@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { expect, it } from 'vitest'
 import { createTemplateScenario } from '../fixtures/template-scenario'
+import legacy50Nodes from '../fixtures/SCN-TYPICAL-20261113-50NODES.json'
+import type { ScenarioDraft } from '../../src/contracts/domain-models'
 import { createScenarioSnapshot, parseScenarioSnapshot } from '../../src/features/scenarios/scenario-snapshot'
 import { readDeviceParameters } from '../../src/features/scenarios/template-defaults'
 import { withScenarioBasicDefaults } from '../../src/features/scenarios/scenario-basic'
@@ -12,6 +14,61 @@ const { default: request } = await import('super' + 'test')
 const { createMockServer } = await import('../../server/' + 'app')
 const { ScenarioSqliteStorage } = await import('../../server/local/' + 'scenario-sqlite')
 const { TemplateSqliteStorage } = await import('../../server/local/' + 'template-sqlite')
+
+it('旧场景导入只跳过神通及依赖它的热链和业务，其他配置仍可校验和保存', async () => {
+  const server = createMockServer({ port: 0 })
+  try {
+    if (!server.httpServer.listening) await once(server.httpServer, 'listening')
+    const api = request(server.httpServer)
+    const headers = { Origin: 'http://127.0.0.1:5173', 'X-Demo-Role': 'ADMIN' }
+    const imported = await api.post('/api/v1/scenarios/import').set(headers).send({ items: [legacy50Nodes] }).expect(200)
+    let draft: ScenarioDraft = imported.body.data.drafts[0]
+    expect(draft.config.platforms.filter(p => p.type === 'COMMUNICATION_SATELLITE').map(p => p.satelliteType)).toEqual(['TIANTONG'])
+    expect(draft.config.linkSettings!.enabledSatellites).toEqual({ TIANTONG: true })
+    const path = `/api/v1/scenarios/${draft.config.scenario.id}`
+    const baseline = draft.config
+    const snapshot = structuredClone(legacy50Nodes)
+    const config = snapshot.config
+    const sat = config.links.find(link => link.id === 'sat_forward')!
+    const retiredLinks = (['forward', 'reverse'] as const).map(direction => {
+      const chain = [...config.linkSettings.hotLinks[direction][0]!]
+      const hop = direction === 'forward' ? chain.length - 1 : 0
+      const original = config.links.find(link => link.id === chain[hop])!
+      const link = { ...sat, id: `legacy-sat-${direction}`, direction: original.direction,
+        sourcePlatformId: original.sourcePlatformId, targetPlatformId: original.targetPlatformId, relayPlatformId: 'shentong_sat' }
+      for (const platform of config.platforms) {
+        if ([link.sourcePlatformId, link.targetPlatformId, link.relayPlatformId].includes(platform.id)) platform.linkIds = [...platform.linkIds, link.id]
+      }
+      chain[hop] = link.id
+      config.linkSettings.hotLinks[direction].push(chain)
+      const demand = { ...config.informationDemand.find(d => d.direction === original.direction)!, id: `business-${link.id}`,
+        sourcePlatformId: link.sourcePlatformId, destinationPlatformIds: [link.targetPlatformId], linkId: link.id }
+      config.informationDemand.push(demand)
+      return link
+    })
+    const file = { ...snapshot, config: { ...config, links: [...config.links, ...retiredLinks] } }
+    for (const item of [file, file.config]) {
+      const migrated = await api.post('/api/v1/scenarios/import').set(headers).send({ items: [item] }).expect(200)
+      draft = migrated.body.data.drafts[0]
+      expect(draft.config).toEqual(baseline)
+    }
+    file.config.linkSettings.hotLinks.forward.push(['unrelated-missing-link'])
+    const bad = await api.post('/api/v1/scenarios/import').set(headers).send({ items: [file] }).expect(422)
+    expect(bad.body.error.message).toContain('unrelated-missing-link')
+    expect((await api.get(path).set(headers).expect(200)).body.data).toEqual(draft)
+    for (const enabled of [false, true]) {
+      const config = structuredClone(draft.config)
+      Object.assign(config.linkSettings!.enabledSatellites, { TIANTONG: enabled, SHENTONG: !enabled })
+      const validation = await api.post(`${path}/validate`).set(headers).send({ config }).expect(200)
+      expect(validation.body.data.valid).toBe(true)
+      const saved = await api.put(path).set(headers).send({ config, uiExtensions: draft.uiExtensions, expectedRevision: draft.revision }).expect(200)
+      draft = saved.body.data
+      expect(draft.config.linkSettings!.enabledSatellites).toEqual({ TIANTONG: enabled })
+    }
+  } finally {
+    await server.close()
+  }
+})
 
 it('P5 场景JSON导入、SQLite重载及模板HTTP往返保留全部新字段', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'wrj-p5-roundtrip-'))

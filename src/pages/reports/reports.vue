@@ -273,21 +273,55 @@ async function downloadEngineCsv(fileName: string): Promise<void> {
     </header>
 
     <main class="reports-page__content">
-      <p style="margin: 0;" v-if="archiveId" data-testid="report-archive-source">归档：{{ archiveId }} · 未绑定场景或运行</p>
-      <p style="margin: 0;" v-if="selectedReport?.localEvidence">报告编号：{{ selectedReport.reportId }} · 统计生成：{{ formatDateTime(selectedReport.generatedTime) }}</p>
+      <div v-if="archiveId || selectedReport?.localEvidence" class="report-meta-strip">
+        <span v-if="archiveId" class="report-meta-chip report-meta-chip--archive" data-testid="report-archive-source">
+          归档：{{ archiveId }} · 未绑定场景或运行
+        </span>
+        <span v-if="selectedReport?.localEvidence" class="report-meta-chip">
+          报告编号：<code class="report-meta-mono">{{ selectedReport.reportId }}</code> · 统计生成：<span class="report-meta-mono">{{ formatDateTime(selectedReport.generatedTime) }}</span>
+        </span>
+        <span v-if="selectedReport?.localEvidence && resultSource" class="report-meta-chip report-meta-chip--scope" data-testid="report-applied-filter">
+          当前图表与导出范围：{{ appliedFilterLabel }}
+        </span>
+      </div>
       <el-skeleton v-if="!localFilterPending && (capabilityState === 'LOADING' || capabilityState === 'VALIDATING')" :rows="8" animated />
       <template v-else-if="selectedReport?.localEvidence">
-        <p v-if="resultSource?.executionSource === 'REMOTE_WS'">数据接收已结束，未确认引擎已停止。指标来自归档，事件和轨迹来自回放文件。</p>
-        <p v-if="resultComparisons.some(item => item.record.resultId === resultSource?.resultId && item.parameters.source === 'PROJECT_REFERENCE')" data-testid="report-reference-parameters">参数以项目参考配置为准，未确认引擎实际执行版本。</p>
-        <el-alert v-if="resultSource && (capabilityState === 'ERROR' || !localFilterResult)" type="warning" :closable="false" :title="resultMessage || '该历史结果无法筛选，请重新生成结果。'" />
-        <p tyle="margin: 0;" v-if="resultSource" data-testid="report-applied-filter">当前图表与导出范围：{{ appliedFilterLabel }}</p>
-        <el-form v-if="resultSource" inline class="local-report-filter" aria-label="报告统一筛选">
-          <el-form-item label="节点"><el-select v-model="filterNode" clearable style="width: 160px" placeholder="全部节点"><el-option v-for="node in selectedReport.localEvidence.nodes" :key="node.platformId" :value="node.platformId" :label="node.name" /></el-select></el-form-item>
-          <el-form-item label="链路"><el-select v-model="filterLink" clearable style="width: 180px" :disabled="!localFilterResult" placeholder="全部链路"><el-option v-for="link in filterLinkOptions" :key="link.value" :value="link.value" :label="link.label" /></el-select></el-form-item>
-          <el-form-item label="开始时刻（秒）"><el-input-number v-model="filterFrom" :min="0" :max="selectedReport.localEvidence.endTimeS" /></el-form-item><el-form-item label="结束时刻（秒）"><el-input-number v-model="filterTo" :min="0" :max="selectedReport.localEvidence.endTimeS" /></el-form-item>
-          <el-form-item><el-button type="primary" :loading="localFilterPending" :disabled="filterRangeError || !localFilterResult" @click="applyLocalFilter()">应用精确筛选</el-button><el-button :disabled="!localFilterResult || localFilterPending" @click="applyLocalFilter(true)">重置</el-button></el-form-item>
-        </el-form>
-        <el-alert v-if="filterRangeError" type="error" :closable="false" title="开始时刻不得晚于结束时刻。" />
+        <p v-if="resultSource?.executionSource === 'REMOTE_WS'" class="report-notice-banner">
+          数据接收已结束，未确认引擎已停止。指标来自归档，事件和轨迹来自回放文件。
+        </p>
+        <p
+          v-if="resultComparisons.some(item => item.record.resultId === resultSource?.resultId && item.parameters.source === 'PROJECT_REFERENCE')"
+          class="report-notice-banner"
+          data-testid="report-reference-parameters"
+        >
+          参数以项目参考配置为准，未确认引擎实际执行版本。
+        </p>
+        <el-alert v-if="resultSource && (capabilityState === 'ERROR' || !localFilterResult)" type="warning" :closable="false" show-icon :title="resultMessage || '该历史结果无法筛选，请重新生成结果。'" />
+        <div v-if="resultSource" class="report-filter-panel">
+          <el-form inline class="local-report-filter" aria-label="报告统一筛选">
+            <el-form-item label="节点">
+              <el-select v-model="filterNode" clearable class="report-filter-select" placeholder="全部节点">
+                <el-option v-for="node in selectedReport.localEvidence.nodes" :key="node.platformId" :value="node.platformId" :label="node.name" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="链路">
+              <el-select v-model="filterLink" clearable class="report-filter-select report-filter-select--link" :disabled="!localFilterResult" placeholder="全部链路">
+                <el-option v-for="link in filterLinkOptions" :key="link.value" :value="link.value" :label="link.label" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="开始时刻（秒）">
+              <el-input-number v-model="filterFrom" class="report-filter-number" controls-position="right" :min="0" :max="selectedReport.localEvidence.endTimeS" />
+            </el-form-item>
+            <el-form-item label="结束时刻（秒）">
+              <el-input-number v-model="filterTo" class="report-filter-number" controls-position="right" :min="0" :max="selectedReport.localEvidence.endTimeS" />
+            </el-form-item>
+            <el-form-item class="report-filter-actions">
+              <el-button type="primary" :loading="localFilterPending" :disabled="filterRangeError || !localFilterResult" @click="applyLocalFilter()">应用精确筛选</el-button>
+              <el-button :disabled="!localFilterResult || localFilterPending" @click="applyLocalFilter(true)">重置</el-button>
+            </el-form-item>
+          </el-form>
+        </div>
+        <el-alert v-if="filterRangeError" type="error" show-icon :closable="false" title="开始时刻不得晚于结束时刻。" />
         <LocalReportTabs
           v-loading="localFilterPending"
           :filter-pending="localFilterPending"
@@ -296,6 +330,7 @@ async function downloadEngineCsv(fileName: string): Promise<void> {
           :generated-time="localFilterResult?.report.generatedTime ?? selectedReport.generatedTime"
           :filter="localFilterResult?.filter"
           :comparison="resultComparisons"
+          :previous-comparison="reportStore.previousComparison"
           :current-result-id="resultSource?.resultId"
           :comparison-loading="reportStore.comparisonsLoading"
           :precise-filter="!!resultSource && !!localFilterResult"
@@ -364,7 +399,11 @@ async function downloadEngineCsv(fileName: string): Promise<void> {
   flex-wrap: wrap;
   min-width: 0;
   align-items: center;
-  gap: 0.6rem;
+  gap: 0.55rem;
+}
+
+.reports-page__actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .reports-page__actions--export {
@@ -383,14 +422,118 @@ async function downloadEngineCsv(fileName: string): Promise<void> {
 .reports-page__content {
   display: flex;
   flex-direction: column;
+  gap: 0.65rem;
   min-width: 0;
   min-height: 0;
   overflow: auto;
   overflow-wrap: anywhere;
-  padding: 0.85rem;
+  padding: 0.9rem 1rem;
   border: 1px solid var(--console-border);
-  border-radius: 8px;
+  border-radius: 10px;
   background: rgba(7, 23, 37, 0.82);
+}
+
+.report-meta-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 0.65rem;
+  flex: 0 0 auto;
+}
+
+.report-meta-chip {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.22rem 0.65rem;
+  border: 1px solid color-mix(in srgb, var(--console-border) 85%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--console-surface-muted, rgba(13, 27, 42, 0.58)) 80%, transparent);
+  color: var(--console-text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.report-meta-chip--scope {
+  border-color: rgba(56, 189, 248, 0.34);
+  background: rgba(14, 116, 144, 0.18);
+  color: #bae6fd;
+}
+
+.report-meta-chip--archive {
+  border-color: rgba(251, 191, 36, 0.32);
+  background: rgba(217, 119, 6, 0.14);
+  color: #fde68a;
+}
+
+.report-meta-mono {
+  font-family: Consolas, "SFMono-Regular", monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--console-text);
+}
+
+.report-notice-banner {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 0.48rem 0.75rem;
+  border: 1px solid color-mix(in srgb, var(--console-cyan, #44d2ff) 24%, var(--console-border));
+  border-left: 3px solid var(--console-cyan, #44d2ff);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--console-surface-muted, rgba(13, 27, 42, 0.58)) 75%, transparent);
+  color: var(--console-text-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.report-filter-panel {
+  flex: 0 0 auto;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid color-mix(in srgb, var(--console-border) 82%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--console-surface-muted, rgba(13, 27, 42, 0.58)) 72%, transparent);
+}
+
+.local-report-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 0.9rem;
+}
+
+.local-report-filter :deep(.el-form-item) {
+  margin-right: 0;
+  margin-bottom: 0;
+}
+
+.local-report-filter :deep(.el-form-item__label) {
+  color: var(--console-text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.report-filter-select {
+  width: 156px;
+}
+
+.report-filter-select--link {
+  width: 184px;
+}
+
+.report-filter-number {
+  width: 120px;
+}
+
+.report-filter-actions {
+  margin-left: auto;
+}
+
+.report-filter-actions :deep(.el-form-item__content) {
+  gap: 0.5rem;
+}
+
+.report-filter-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .reports-page__content :deep(.el-tabs),

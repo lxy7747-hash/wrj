@@ -57,20 +57,22 @@ function compareItems<T extends SavedParameter>(
   return rows
 }
 
-export function compareRunParameters(reference: MissionResultParameters, current: MissionResultParameters): RunParameterComparisonRow[] {
+export function compareRunParameters(reference?: MissionResultParameters, current?: MissionResultParameters): RunParameterComparisonRow[] {
   const countFields = [['platformCount', '节点数'], ['linkCount', '链路数'], ['jammerCount', '干扰机数']] as const
   return [
     ...countFields.map<RunParameterComparisonRow>(([key, field]) => ({
       key: '场景/' + field, group: '场景', field,
-      reference: String(reference[key]), current: String(current[key]), changed: reference[key] !== current[key],
+      reference: displayValue(reference?.[key]), current: displayValue(current?.[key]), changed: reference?.[key] !== current?.[key],
     })),
-    ...compareItems('链路', reference.links, current.links, [
+    { key: '场景/仿真总时长', group: '场景', field: '仿真总时长', reference: displayValue(reference?.durationS, '秒'),
+      current: displayValue(current?.durationS, '秒'), changed: reference?.durationS !== current?.durationS },
+    ...compareItems('链路', reference?.links ?? [], current?.links ?? [], [
       ['type', '链路类型'],
       ['frequencyMHz', '频率', 'MHz'],
       ['bandwidthMHz', '带宽', 'MHz'],
       ['txPowerW', '发射功率', 'W'],
     ]),
-    ...compareItems('干扰机', reference.jammers, current.jammers, [
+    ...compareItems('干扰机', reference?.jammers ?? [], current?.jammers ?? [], [
       ['frequencyMHz', '频率', 'MHz'],
       ['bandwidthMHz', '带宽', 'MHz'],
       ['defaultPowerW', '默认功率', 'W'],

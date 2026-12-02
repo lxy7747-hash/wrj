@@ -1,11 +1,12 @@
 import { defineStore } from 'pinia'
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, ref, shallowReactive, shallowRef, watch } from 'vue'
 import type { EngineFrameSnapshot, QualityDataset, QualitySample, SwitchEvent, ValidationIssue } from '../contracts/domain-models'
 import { isEngineFrameSnapshot } from '../features/data-exchange/engine-frame-snapshot'
 import { adaptRuntimeLinkQuality, type RuntimeLinkQualityData } from '../features/data-exchange/runtime-link-quality'
 import { RuntimeLinkDecisionTracker, type RuntimeLinkStatus, type RuntimeRouteCandidate, type RuntimeRouteDecision } from '../features/data-exchange/runtime-link-decisions'
 import { consecutiveQualitySamples, isQualityDataset } from '../features/data-exchange/quality-records'
 import { buildFrameRouteEvidence, resolveEngineSwitchHighlightsWithEvidence, ROUTE_EVIDENCE_FRAME_LIMIT, type EngineRouteEvidenceFrame, type EngineSwitchEntry } from '../features/situation/engine-route-highlights'
+import { resolveEngineFrameConfiguredLinks, type EngineConfiguredLinkStatus } from '../features/situation/engine-link-statuses'
 import { useAuthStore } from './auth'
 import { useSimulationStore } from './simulation'
 
@@ -142,7 +143,8 @@ function importedSample(sample: QualitySample) {
       interferencePowerDbm: sample.jammingPower,
       modelVersion: null,
       modulation: sample.modulation,
-      inputTrace: { eirpDbw: null, gOverTDbK: null, dataRateMbps: sample.dataRate, jammerIds: null },
+      inputTrace: { eirpDbw: null, gOverTDbK: null, dataRateMbps: sample.dataRate, jammerIds: null,
+        frequencyGHz: sample.frequency / 1000, bandwidthMHz: sample.bandwidth },
     },
   }
 }
@@ -158,6 +160,12 @@ export const useRuntimeQualityStore = defineStore('runtime-quality', () => {
   const bindings = ref<RuntimeQualityBinding[]>([])
   const snapshot = ref<RuntimeQualitySnapshot | null>(null)
   const engineFrame = shallowRef<EngineFrameSnapshot | null>(null)
+  const engineConfiguredStatuses = computed(() => {
+    const config = simulation.run?.fileSource ? undefined : simulation.selectedScene?.config
+    return resolveEngineFrameConfiguredLinks(engineFrame.value, config?.links ?? [], config?.linkSettings?.linkCalc)
+  })
+  // 每条已配置链路只留一份摘要，切出后仍能查看上次上报的质量及来源时刻。
+  const lastReportedQuality = shallowReactive(new Map<string, EngineConfiguredLinkStatus>())
   const engineFrameReceivedAt = ref<number | null>(null)
   const presentationPaused = ref(false)
   let presentationTimes: readonly number[] | null = null
@@ -187,7 +195,7 @@ export const useRuntimeQualityStore = defineStore('runtime-quality', () => {
   // 数据校验失败的较新源帧同样已被处理；不能让更早的成功帧回写 ERROR。
   let latestMeta: RuntimeQualityFrameMeta | null = null
   const decisionTracker = new RuntimeLinkDecisionTracker()
-  const clearEngine = () => { engineFrame.value = null; engineFrameReceivedAt.value = null; engineEvents.value = []; engineSwitches.value = []; engineAlarms.value = []; routeEvidenceHistory = []; knownRoutesByPathId = new Map() }
+  const clearEngine = () => { engineFrame.value = null; lastReportedQuality.clear(); engineFrameReceivedAt.value = null; engineEvents.value = []; engineSwitches.value = []; engineAlarms.value = []; routeEvidenceHistory = []; knownRoutesByPathId = new Map() }
 
   const resetCurrentDecisions = () => {
     decisionTracker.reset()
@@ -457,6 +465,7 @@ export const useRuntimeQualityStore = defineStore('runtime-quality', () => {
     if (!engineFrame.value) resetCurrentDecisions()
     engineFrameReceivedAt.value = receivedAt
     engineFrame.value = frame
+    for (const [id, quality] of engineConfiguredStatuses.value) lastReportedQuality.set(id, quality)
     snapshot.value = null; importedDataset.value = null; importedSwitchEvents.value = []
     routeCandidates.value = []; routeDecisions.value = []; decisionEvents.value = []
     latestMeta = null
@@ -515,5 +524,5 @@ export const useRuntimeQualityStore = defineStore('runtime-quality', () => {
     return [auth.principal?.userId ?? '', auth.requestEpoch, auth.runtimeMode, simulation.run?.taskId ?? '', simulation.run?.runId ?? '', simulation.run?.scenarioId ?? '', simulation.run?.startedAt ?? '', simulation.selectedScene?.config.scenario.id ?? '', simulation.selectedScene?.revision ?? 0]
   }, () => { if (!active() && (scope.value !== null || bindings.value.length || snapshot.value !== null || errors.value.length)) reset() }, { flush: 'sync' })
 
-  return { scope, bindings, snapshot, source, engineFrame, engineFrameReceivedAt, engineEvents, engineSwitches, engineAlarms, presentationPaused, setPresentationPaused, setPresentationTimes, importedSwitchEvents, importedDataset, linkStatuses, routeCandidates, routeDecisions, decisionEvents, errors, state, epoch, activate, bindLinks, acceptFrame, acceptDataset, acceptEngineFrame, resetToSafeEmpty: reset }
+  return { scope, bindings, snapshot, source, engineFrame, engineConfiguredStatuses, lastReportedQuality, engineFrameReceivedAt, engineEvents, engineSwitches, engineAlarms, presentationPaused, setPresentationPaused, setPresentationTimes, importedSwitchEvents, importedDataset, linkStatuses, routeCandidates, routeDecisions, decisionEvents, errors, state, epoch, activate, bindLinks, acceptFrame, acceptDataset, acceptEngineFrame, resetToSafeEmpty: reset }
 })

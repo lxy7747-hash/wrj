@@ -111,7 +111,7 @@ const supportsWaypoints = computed(() => editor.value !== null && (WAYPOINT_PLAT
 const supportsInitialPositionPicker = computed(() => editor.value !== null && !isSatellite.value)
 const hasInvalidWaypointSpeed = computed(() => supportsWaypoints.value && editor.value?.waypoints.some(point => waypointSpeedError(point.speed)) === true)
 const invalidSatelliteType = computed(() => editor.value?.type === 'COMMUNICATION_SATELLITE'
-  && editor.value.satelliteType !== 'TIANTONG' && editor.value.satelliteType !== 'SHENTONG')
+  && editor.value.satelliteType !== 'TIANTONG')
 /** 平台阵营选项：显式选择后写入；清空表示按平台类型推断，不自动回写旧数据。 */
 const FACTION_OPTIONS: readonly { value: Faction; label: string }[] = [
   { value: 'BLUE', label: '蓝方' },
@@ -140,19 +140,14 @@ const waypointPickerBounds = computed(() => {
 const pickingInitialPosition = computed(() => waypointPickerTarget.value?.list === 'initialPosition')
 const pickingLoiterCenter = computed(() => waypointPickerTarget.value?.list === 'loiterCenter')
 const pickingReturnWaypoint = computed(() => waypointPickerTarget.value?.list === 'return')
-const loiterPreviewRadiusMeters = computed(() => (
-  pickingLoiterCenter.value && Number.isFinite(loiterCircle.value.radiusKm) && loiterCircle.value.radiusKm > 0
-    ? loiterCircle.value.radiusKm * 1000
-    : undefined
-))
 const waypointPickerTitle = computed(() => {
   if (pickingInitialPosition.value) return `地图选取${initialPositionLabel.value}`
-  if (pickingLoiterCenter.value) return '地图选取盘旋圆心'
+  if (pickingLoiterCenter.value) return '地图绘制盘旋圆'
   return undefined
 })
 const waypointPickerHint = computed(() => {
   if (pickingInitialPosition.value) return `单击地图选择${initialPositionLabel.value}的经纬度。`
-  if (pickingLoiterCenter.value) return `单击地图选择盘旋圆心，蓝色虚线圈为当前盘旋半径（${loiterCircle.value.radiusKm} km）预览。`
+  if (pickingLoiterCenter.value) return '先点击地图定圆心，移动鼠标预览半径，再点击圆周定半径。确认前可重新点选圆心绘制。'
   if (pickingReturnWaypoint.value) return undefined
   return '单击地图微调该航点的经纬度。'
 })
@@ -420,6 +415,7 @@ function synchronizeTypeFields(type: PlatformType): void {
   resetValidationState()
   editor.value.category = PLATFORM_TYPE_DOMAINS[type]
   if (type !== 'COMMUNICATION_SATELLITE') delete editor.value.satelliteType
+  else if (!editor.value.satelliteType) editor.value.satelliteType = 'TIANTONG'
   // 不适用的普通航点、盘旋航点和返航路线只隐藏，确认时由 submission 去掉。
   if (type !== 'AIRBORNE_MISSION_CLUSTER') quantity.value = 1
   if (!props.editing) {
@@ -427,10 +423,10 @@ function synchronizeTypeFields(type: PlatformType): void {
       editor.value.id = props.suggestPlatformId(type)
     }
     const currentName = editor.value.name ? editor.value.name.trim() : ''
-    const isDefaultName = !currentName || Object.values(DEFAULT_TYPE_NAMES).includes(currentName) || currentName === '神通卫星' || currentName === '地面固定式干扰侦测站' || currentName === '机载干扰平台'
+    const isDefaultName = !currentName || Object.values(DEFAULT_TYPE_NAMES).includes(currentName) || currentName === '地面固定式干扰侦测站' || currentName === '机载干扰平台'
     if (isDefaultName) {
       if (type === 'COMMUNICATION_SATELLITE') {
-        editor.value.name = editor.value.satelliteType === 'SHENTONG' ? '神通卫星' : '天通卫星'
+        editor.value.name = '天通卫星'
       } else {
         editor.value.name = DEFAULT_TYPE_NAMES[type]
       }
@@ -450,11 +446,11 @@ function onPlatformTypeChange(type: PlatformType): void {
   syncLoiterCircleFromPlatform()
 }
 
-function onSatelliteTypeChange(satelliteType: SatelliteType): void {
+function onSatelliteTypeChange(_satelliteType: SatelliteType): void {
   if (editor.value === null || props.editing) return
   const currentName = editor.value.name ? editor.value.name.trim() : ''
-  if (currentName === '天通卫星' || currentName === '神通卫星') {
-    editor.value.name = satelliteType === 'SHENTONG' ? '神通卫星' : '天通卫星'
+  if (!currentName || currentName === '天通卫星') {
+    editor.value.name = '天通卫星'
   }
 }
 
@@ -512,7 +508,7 @@ function openInitialPositionPicker(): void {
   waypointPickerVisible.value = true
 }
 
-/** 打开盘旋圆心地图选点；地图中以当前半径绘制预览圈。 */
+/** 打开地图时回显已有圆心和半径。 */
 function openLoiterCenterPicker(): void {
   if (editor.value === null || !supportsLoiter.value) return
   waypointPickerTarget.value = { list: 'loiterCenter' }
@@ -520,7 +516,7 @@ function openLoiterCenterPicker(): void {
   waypointPickerVisible.value = true
 }
 
-function applyWaypointMapPoint(point: WaypointMapPoint): void {
+function applyWaypointMapPoint(point: WaypointMapPoint, radiusKm?: number): void {
   const target = waypointPickerTarget.value
   const platform = editor.value
   if (!waypointPickerVisible.value || props.pending || props.locked || !platform || !target) return
@@ -530,7 +526,8 @@ function applyWaypointMapPoint(point: WaypointMapPoint): void {
     touchField('initialPosition.longitude')
     touchField('initialPosition.latitude')
   } else if (target.list === 'loiterCenter') {
-    loiterCircle.value = { ...loiterCircle.value, longitude: point.longitude, latitude: point.latitude }
+    if (radiusKm === undefined || !Number.isFinite(radiusKm) || radiusKm < MIN_LOITER_RADIUS_KM || radiusKm > MAX_LOITER_RADIUS_KM) return
+    loiterCircle.value = { ...loiterCircle.value, longitude: point.longitude, latitude: point.latitude, radiusKm }
     regenerateLoiterFromCircle()
   } else {
     if (target.index === null) return
@@ -574,7 +571,7 @@ function apply(): void {
   if (!editor.value.name?.trim()) message = '请填写名称。'
   else if (invalidSpacing.value) message = '节点间隔必须大于 0 km。'
   else if (hasInvalidWaypointSpeed.value) message = waypointSpeedError(editor.value.waypoints.find(point => waypointSpeedError(point.speed))!.speed)
-  else if (invalidSatelliteType.value) message = '请选择天通卫星或神通卫星。'
+  else if (invalidSatelliteType.value) message = '通信卫星仅支持天通卫星。'
   else if (templateRouteMessage.value) message = templateRouteMessage.value
   if (message) {
     emit('invalid', message)
@@ -636,7 +633,7 @@ watch(() => props.modelValue, (visible) => {
               当前 {{ businessTypeCounts[selectedBusinessType] }} / {{ businessTypeLimits[selectedBusinessType] }} 个{{ (props.businessNodeCount ?? 0) >= INFORMATION_NODE_LIMIT ? `（信息节点已达 ${INFORMATION_NODE_LIMIT} 个上限）` : '' }}
             </span>
           </el-form-item>
-          <el-form-item v-if="editor.type === 'COMMUNICATION_SATELLITE'" label="卫星类型" required :error="fieldError('satelliteType', invalidSatelliteType ? '请选择天通卫星或神通卫星。' : '')">
+          <el-form-item v-if="editor.type === 'COMMUNICATION_SATELLITE'" label="卫星类型" required :error="fieldError('satelliteType', invalidSatelliteType ? '通信卫星仅支持天通卫星。' : '')">
             <el-select v-model="editor.satelliteType" placeholder="请选择卫星类型" style="width: 100%" data-testid="platform-satellite-type" @change="onSatelliteTypeFieldChange">
               <el-option v-for="option in satelliteTypeOptions" :key="option.value" :label="option.label" :value="option.value" />
             </el-select>
@@ -711,7 +708,7 @@ watch(() => props.modelValue, (visible) => {
         <div class="waypoint-heading">
           <h4 id="platform-loiter-title" class="platform-editor-section__title">盘旋配置（{{ editor.loiterWaypoints?.length ?? 0 }}）</h4>
           <el-switch :model-value="loiterEnabled" inline-prompt active-text="盘旋" inactive-text="不盘旋" aria-label="启用盘旋" data-testid="loiter-enabled" @change="toggleLoiter" />
-          <el-button v-if="loiterEnabled" size="small" :disabled="pending || locked" data-testid="pick-loiter-center" @click="openLoiterCenterPicker">地图选圆心</el-button>
+          <el-button v-if="loiterEnabled" size="small" :disabled="pending || locked" data-testid="pick-loiter-center" @click="openLoiterCenterPicker">地图画盘旋圆</el-button>
         </div>
         <p class="platform-editor-field__hint">开启后选择盘旋圆心并设置半径，系统自动生成 {{ DEFAULT_LOITER_POINT_COUNT }} 个圆周盘旋航点并在航线末尾循环飞行；非必填。</p>
         <template v-if="loiterEnabled">
@@ -806,7 +803,7 @@ watch(() => props.modelValue, (visible) => {
     :allow-zero-point="!pickingReturnWaypoint"
     :longitude="waypointPickerPoint.longitude"
     :latitude="waypointPickerPoint.latitude"
-    :preview-radius-meters="loiterPreviewRadiusMeters"
+    :initial-radius-km="pickingLoiterCenter ? loiterCircle.radiusKm : undefined"
     :bounds="waypointPickerBounds"
     :existing-nodes="existingNodes"
     :fit-existing-nodes="pickingInitialPosition && !editing"

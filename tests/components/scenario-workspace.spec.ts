@@ -9,6 +9,7 @@ import { useScenarioStore } from '../../src/stores/scenario'
 import { useAuthStore } from '../../src/stores/auth'
 import { useSimulationStore } from '../../src/stores/simulation'
 import type { ScenarioDraft } from '../../src/contracts/domain-models'
+import { configuredScenarioOutput } from '../../src/config/app.config'
 import { createScenarioSnapshot } from '../../src/features/scenarios/scenario-snapshot'
 import { inspectScenarioConfig } from '../../src/features/scenarios/scenario-validation'
 import { createTemplateScenario } from '../fixtures/template-scenario'
@@ -521,6 +522,18 @@ it.each([{ version: 1, schemaVersion: '1.0' }, { version: 37, schemaVersion: '25
   expect(wrapper.get('[data-testid="scene-import-json"]').attributes('disabled')).toBeUndefined()
 })
 
+it('导入旧快照时提示跳过神通，保留天通卫星', async () => {
+  const { wrapper, scenes, draft } = await setupImport()
+  const info = vi.spyOn(ElMessage, 'info')
+  const satellite = draft.config.platforms.find(p => p.satelliteType === 'TIANTONG')!
+  draft.config.platforms.push(Object.assign(structuredClone(satellite), { id: 'OLD-SAT', satelliteType: 'SHENTONG', linkIds: [] }))
+  await importFile(wrapper, draft)
+  expect(info).toHaveBeenCalledExactlyOnceWith('已跳过下线的神通卫星及其关联配置。')
+  const saved = scenes.get(draft.config.scenario.id)
+  expect(saved.ok).toBe(true)
+  expect(saved.data.config.platforms.filter((p: { type: string }) => p.type === 'COMMUNICATION_SATELLITE')).toEqual([satellite])
+})
+
 it.each([
   { options: { previewFailure: true }, message: '无法生成通信设备脚本。', writes: 0 },
   { options: { writeFailure: true }, message: 'TXT 目录不可写。', writes: 1 },
@@ -535,7 +548,9 @@ it.each([
   expect(paths().filter(path => path.endsWith('/local-file'))).toHaveLength(writes)
   expect(paths().at(-1)).toBe('/api/v1/scenarios')
   expect(paths().some(path => path.startsWith('/api/v1/simulations'))).toBe(false)
-  expect(scenes.get('SCN-IMPORT')).toMatchObject({ ok: true, data: { revision: 1, config: draft.config } })
+  expect(scenes.get('SCN-IMPORT')).toMatchObject({ ok: true, data: { revision: 1,
+    config: { ...draft.config, output: configuredScenarioOutput(draft.config.scenario.timeStep) },
+  } })
   expect(wrapper.text()).toContain('导入生成验证')
 })
 

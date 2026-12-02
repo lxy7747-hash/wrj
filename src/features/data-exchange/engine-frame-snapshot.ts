@@ -17,6 +17,26 @@ const number = (value: unknown, factor = 1): number | null => {
     : typeof value === 'string' && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/iu.test(value.trim()) ? Number(value) : NaN
   return Number.isFinite(parsed * factor) ? parsed * factor : null
 }
+const COMM_PARAMETERS = {
+  frequency_ghz: 'frequencyGHz', frequency: 'frequencyGHz',
+  bandwidth_mhz: 'bandwidthMHz', peak_gain_dB: 'peakGainDb', peak_gain_db: 'peakGainDb',
+  noise_figure_dB: 'noiseFigureDb', noise_figure_db: 'noiseFigureDb',
+} as const
+const BAND_OPTIONS = { spot_bandwidth_mhz: 'spotBandwidthMHz', sweep_duty_cycle: 'sweepDutyCycle' } as const
+const RF_PARAMETERS = { ...BAND_OPTIONS, bandwidth_mhz: 'bandwidthMHz', antenna_gain_dbi: 'antennaGainDbi' } as const
+const TRACE_JAMMER_PARAMETERS = { ...RF_PARAMETERS, power_w: 'powerW', frequency_ghz: 'frequencyGHz' } as const
+
+/** 可选读数仅在上游给出键时进入帧和归档，保留零值。 */
+function reportedNumbers<K extends string>(source: Record<string, unknown>, fields: Readonly<Record<string, K>>) {
+  const readings: Partial<Record<K, number | null>> = {}
+  for (const key in fields) {
+    if (Object.hasOwn(source, key)) readings[fields[key]!] ??= number(source[key])
+  }
+  return readings
+}
+export function reportedCarrierParameters(trace: Record<string, unknown>) {
+  return reportedNumbers(trace, COMM_PARAMETERS)
+}
 const nodes = (value: unknown): EnginePathNode[] => list(value).map(item => {
   const node = record(item), name = text(node.plat_name)
   return { platformName: name, platformId: name, inPort: text(node.in_port), outPort: text(node.out_port) }
@@ -61,11 +81,13 @@ export function adaptEngineFrameSnapshot(value: unknown): { data: EngineFrameSna
         ...(Object.hasOwn(quality, 'margin_db') ? { marginDb: number(quality.margin_db) } : {}),
         ...(Object.hasOwn(quality, 'delay_ms') ? { delayMs: number(quality.delay_ms) } : {}),
       },
-      inputTrace: { eirpDbw: number(trace.eirp_dbw), gtDbk: number(trace.g_over_t_dbk), dataRateMbps: number(trace.data_rate_bps, 1e-6),
-        frequencyGHz: number(trace.frequency_ghz ?? trace.frequency),
+      inputTrace: { eirpDbw: number(trace.eirp_dbw) ?? number(trace.eirp_dBW), gtDbk: number(trace.g_over_t_dbk),
+        dataRateMbps: number(trace.data_rate_bps, 1e-6) ?? number(trace.link_rps),
+        frequencyGHz: null, ...reportedCarrierParameters(trace),
         jammers: list(trace.jammers).map(value => { const jammer = record(value), name = text(jammer.jammer_name); return {
           jammerName: name, platformId: name, distanceM: number(jammer.dist_km, 1000), eirpDbw: number(jammer.eirp_dbw), lossDb: number(jammer.Loss_dB),
-          ...(Object.hasOwn(jammer, 'frequency_ghz') ? { frequencyGHz: number(jammer.frequency_ghz) } : {}),
+          ...reportedNumbers(jammer, TRACE_JAMMER_PARAMETERS),
+          ...(Object.hasOwn(jammer, 'mode') ? { engineMode: text(jammer.mode) } : {}),
         } }),
       },
     }
@@ -87,6 +109,7 @@ export function adaptEngineFrameSnapshot(value: unknown): { data: EngineFrameSna
         return {
           frequencyGHz: number(band.frequency_ghz),
           bandwidthMHz: number(band.bandwidth_mhz),
+          ...reportedNumbers(band, BAND_OPTIONS),
           mode: parseJamMode(engineMode),
           engineMode,
         }
@@ -97,7 +120,7 @@ export function adaptEngineFrameSnapshot(value: unknown): { data: EngineFrameSna
     const engineMode = text(rf.mode) ?? primaryBand?.engineMode ?? null
     return { name, platformId: name, detectStatus: text(sensor.detect_status), deviceStatus: text(rf.device_status),
       powerW: number(params.power_w), frequencyHz, rangeM: number(params.jammer_range_nm, 1852),
-      ...(Object.hasOwn(params, 'antenna_gain_dbi') ? { antennaGainDbi: number(params.antenna_gain_dbi) } : {}),
+      ...reportedNumbers(params, RF_PARAMETERS),
       ...(Object.hasOwn(params, 'eirp_dbw') ? { eirpDbw: number(params.eirp_dbw) } : {}),
       ...(freqBands !== undefined ? { freqBands } : {}),
       position: { longitude: number(pos.lon), latitude: number(pos.lat), altitudeM: number(pos.alt_m) }, engineMode,
@@ -155,6 +178,14 @@ const snapFields = (v: unknown, names: readonly string[], check: (v: unknown) =>
   snapObj(v) && names.every(key => Object.hasOwn(v, key) && check(v[key]))
 const snapOptional = (v: unknown, key: string, check: (v: unknown) => boolean) =>
   snapObj(v) && (!Object.hasOwn(v, key) || check(v[key]))
+const optionalNumbers = (fields: Record<string, string>) => {
+  const keys = [...new Set(Object.values(fields))]
+  return (v: unknown) => keys.every(key => snapOptional(v, key, snapNum))
+}
+const validCommParameters = optionalNumbers(COMM_PARAMETERS)
+const validBandOptions = optionalNumbers(BAND_OPTIONS)
+const validRfParameters = optionalNumbers(RF_PARAMETERS)
+const validTraceJammerParameters = optionalNumbers(TRACE_JAMMER_PARAMETERS)
 
 const PATH_NODE_FIELDS = ['platformName', 'platformId', 'inPort', 'outPort'] as const
 const PATH_ENDPOINTS = ['sourceName', 'targetName', 'sourcePlatformId', 'targetPlatformId'] as const
@@ -185,7 +216,7 @@ const isSnapPath = (v: unknown) => snapObj(v) && typeof v.pathId === 'string' &&
   && snapFields(v, PATH_ENDPOINTS, snapStr) && snapStrings(v.transTypes) && isSnapPathNodes(v.nodes)
   && snapOptional(v, 'parameters', isSnapPathParams)
 const isSnapTraceJammer = (j: unknown) => snapFields(j, TRACE_JAMMER_NAMES, snapStr) && snapFields(j, TRACE_JAMMER_NUMS, snapNum)
-  && snapOptional(j, 'frequencyGHz', snapNum)
+  && validTraceJammerParameters(j) && snapOptional(j, 'engineMode', snapStr)
 const isSnapLink = (v: unknown) => snapObj(v) && typeof v.linkId === 'string' && v.linkId.length > 0 && snapStrings(v.linkIds)
   && snapFields(v, LINK_ENDPOINTS, snapStr)
   && typeof v.status === 'string' && (v.status === 'UP' || v.status === 'DEGRADED' || v.status === 'DOWN' || v.status === 'UNKNOWN')
@@ -194,7 +225,7 @@ const isSnapLink = (v: unknown) => snapObj(v) && typeof v.linkId === 'string' &&
   && snapOptional(v.losses, 'rainDb', snapNum) && snapOptional(v.losses, 'cloudDb', snapNum)
   && snapFields(v.quality, QUALITY_FIELDS, snapNum)
   && snapOptional(v.quality, 'delay', snapNum) && snapOptional(v.quality, 'marginDb', snapNum) && snapOptional(v.quality, 'delayMs', snapNum)
-  && snapFields(v.inputTrace, TRACE_FIELDS, snapNum) && snapObj(v.inputTrace)
+  && snapFields(v.inputTrace, TRACE_FIELDS, snapNum) && snapObj(v.inputTrace) && validCommParameters(v.inputTrace)
   && snapArray(v.inputTrace.jammers, isSnapTraceJammer)
 const isSnapPathQualityItem = (item: unknown) => snapFields(item, PATH_QUALITY_ID, snapStr) && snapFields(item, PATH_QUALITY_NUMS, snapNum)
 const isSnapPathQuality = (v: unknown) => snapArray(v, isSnapPathQualityItem)
@@ -206,10 +237,10 @@ const isSnapDetection = (d: unknown) => snapObj(d) && snapStrings(d.targetNames)
 const isSnapAction = (a: unknown) => snapObj(a) && snapFields(a, ACTION_TEXTS, snapStr) && isSnapJamMode(a.mode)
   && snapOptional(a, 'jamFreqHz', snapNum)
 const isSnapJammerBand = (b: unknown) => snapObj(b) && snapNum(b.frequencyGHz) && snapNum(b.bandwidthMHz)
-  && isSnapJamMode(b.mode) && snapStr(b.engineMode)
+  && isSnapJamMode(b.mode) && snapStr(b.engineMode) && validBandOptions(b)
 const isSnapPos = (p: unknown) => snapFields(p, POS_FIELDS, snapNum)
 const isSnapJammer = (v: unknown) => snapObj(v) && snapFields(v, JAMMER_TEXTS, snapStr) && snapFields(v, JAMMER_NUMS, snapNum)
-  && snapOptional(v, 'antennaGainDbi', snapNum) && snapOptional(v, 'eirpDbw', snapNum)
+  && validRfParameters(v) && snapOptional(v, 'eirpDbw', snapNum)
   && snapOptional(v, 'freqBands', bands => snapArray(bands, isSnapJammerBand))
   && snapOptional(v, 'engineMode', snapStr) && snapOptional(v, 'position', isSnapPos)
   && snapArray(v.detections, isSnapDetection) && snapArray(v.actions, isSnapAction)

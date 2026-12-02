@@ -69,6 +69,8 @@ export function isControlledPowerWatts(watts: unknown): watts is number {
 }
 /** XNZB-10：宽带压制干扰带宽须在 10～100 MHz 内可设（大纲用到 30 / 40 / 50 MHz）。 */
 export const BARRAGE_BANDWIDTH_OPTIONS_MHZ = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100] as const
+/** 场景干扰编辑弹框的宽带快捷按钮（单行精简常用档位，其余值直接手动输入）。 */
+export const BARRAGE_BANDWIDTH_PRESETS_MHZ = [10, 30, 50, 100] as const
 /** 瞄准式带宽档位：XNZB-05 用 20 MHz、功能用例用 30 MHz；保留 5 MHz 兼容旧场景。 */
 export const SPOT_BANDWIDTH_OPTIONS_MHZ = [5, 10, 20, 30, 50] as const
 /** 瞄准式缺省带宽；仅用于旧场景缺字段时的回退，不限制新填值。 */
@@ -81,17 +83,17 @@ export const JAMMER_DEFAULT_BANDS: readonly ResolvedJammerBandParam[] = [
   { frequency: 8_200, bandwidth: 10, mode: 'BARRAGE', spotBandwidthMHz: 0, sweepDutyCycle: 0 },
 ]
 
-/** 地面干扰站默认参数：1000 W、20 GHz / 10 MHz，探测 20 / 干扰 15 / 释放 16 海里。 */
+/** 地面干扰站默认参数：10 W（10 dBW）、20 GHz / 10 MHz，探测 20 / 干扰 15 / 释放 16 海里。 */
 export const JAMMER_DEFAULTS = {
-  defaultPower: 1000, frequency: 20_000, bandwidth: 10,
+  defaultPower: 10, frequency: 20_000, bandwidth: 10,
   detectionRange: 20 * METERS_PER_NAUTICAL_MILE,
   jammingRange: 15 * METERS_PER_NAUTICAL_MILE, releaseRange: 16 * METERS_PER_NAUTICAL_MILE,
 }
 
-/** 干扰设备链路计算默认字段；不改写旧场景中的已存值。weapon_eirp_dBW 默认 0（由插件按功率与增益自动计算）。 */
+/** 干扰设备链路计算默认字段；不改写旧场景中的已存值。默认 10 W + 0 dBi - 0 dB = 10 dBW。 */
 export const JAMMER_CALC_DEFAULTS = {
   radarFrequency: 2400, radarBandwidth: 1, radarPower: 1000,
-  noiseFigureDb: 3, gtDbk: -12, eirpDbw: 0, antennaGainDbi: 20, txLossDb: 0, sweepDutyCycle: 0.1,
+  noiseFigureDb: 3, gtDbk: -12, eirpDbw: 10, antennaGainDbi: 0, txLossDb: 0, sweepDutyCycle: 0.1,
 } as const
 export type ResolvedJammerBandParam = Required<JammerBandParam>
 

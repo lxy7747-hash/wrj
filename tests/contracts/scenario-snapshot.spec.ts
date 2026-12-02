@@ -21,13 +21,18 @@ describe('场景文件快照外壳', () => {
     expect(draft.uiExtensions.sensors[0]!.enabled).toBe(true)
   })
 
-  it('导出旧场景时清除链路排序，保留手选热链且不改动源场景', () => {
+  it('导出旧场景时清除链路排序与已下线神通开关，保留手选热链且不改动源场景', () => {
     const hotLinks = { forward: [['L-2', 'L-1']], reverse: [['R-1']] }
-    const linkSettings = { enabledSatellites: { TIANTONG: false, SHENTONG: false }, switchCooldownS: 5, hotLinks }
-    const legacy = { ...linkSettings, priority: ['SAT', 'MICROWAVE', 'DATALINK', 'LASER'] }
+    const linkSettings = { enabledSatellites: { TIANTONG: false }, switchCooldownS: 5, hotLinks }
+    const legacy = {
+      ...linkSettings,
+      enabledSatellites: { TIANTONG: false, SHENTONG: false },
+      priority: ['SAT', 'MICROWAVE', 'DATALINK', 'LASER'],
+    }
     const snapshot = createScenarioSnapshot({ config: { ...config, linkSettings: legacy }, uiExtensions: { sensors: [], jammers: [] } })
     expect(snapshot.config.linkSettings).toEqual(linkSettings)
     expect(legacy.priority).toHaveLength(4)
+    expect(legacy.enabledSatellites).toHaveProperty('SHENTONG', false)
   })
 
   it('识别纯配置及非负整数的文件版本', () => {
@@ -60,7 +65,15 @@ describe('场景文件快照外壳', () => {
     const imported = { config: { scenario: { id: 'SCN-LEGACY' }, platforms: [
       { id: 'P1', waypoints: [{ longitude: 120, latitude: 24, altitude: 1000, speed: 50, arrivalTime: 42 }] },
     ] } } as unknown as Pick<ScenarioDraft, 'config'>
-    expect(scenarioImportMigrationNotes(legacy, imported)).toEqual(['platforms[0].waypoints[0].arrivalTime=42'])
+    expect(scenarioImportMigrationNotes(legacy, imported)).toEqual(['已补齐 platforms[0].waypoints[0].arrivalTime=42'])
+    const withSatellite = { ...legacy, platforms: [
+      { id: 'OLD-SAT', type: 'COMMUNICATION_SATELLITE', satelliteType: 'SHENTONG' }, ...legacy.platforms,
+    ] }
+    expect(scenarioImportMigrationNotes(withSatellite, imported)).toEqual([
+      '已跳过下线的神通卫星及其关联配置。', '已补齐 platforms[1].waypoints[0].arrivalTime=42',
+    ])
+    expect(scenarioImportMigrationNotes({ format: 'wrj.scenario.snapshot', version: 1, config: withSatellite, uiExtensions: {} }, imported))
+      .toEqual(['已跳过下线的神通卫星及其关联配置。'])
     // 已存在 arrivalTime 的字段不重复提示。
     const importedComplete = { config: { scenario: { id: 'SCN-LEGACY' }, platforms: [
       { id: 'P1', waypoints: [{ longitude: 120, latitude: 24, altitude: 1000, speed: 50, arrivalTime: 7 }] },

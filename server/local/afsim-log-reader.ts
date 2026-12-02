@@ -16,7 +16,6 @@ const PLATFORM_DISPLAY_NAMES = new Map([
   ['rear_comm_vehicle', '后方通信车'],
   ['command_vehicle', '指挥车'],
   ['tiantong_sat', '天通卫星'],
-  ['shentong_sat', '神通卫星'],
   ['mission_uav_01', '无人机01'],
   ['mission_uav_02', '无人机02'],
   ['mission_uav_03', '无人机03'],

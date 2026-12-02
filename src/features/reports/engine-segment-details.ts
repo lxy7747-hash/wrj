@@ -1,19 +1,55 @@
 import type { EngineLinkSegment } from '../../contracts/domain-models'
 
+const BEYOND_LOS_PATTERN = /beyond[\s_-]+line[\s_-]+of[\s_-]+sight/iu
+const BEYOND_LOS_REPLACE_PATTERN = /beyond[\s_-]+line[\s_-]+of[\s_-]+sight/giu
+
+/** 判断引擎链路段错误信息是否属于明确的“超视距”中断。 */
+export function isBeyondLineOfSightError(error: string | null | undefined): boolean {
+  return typeof error === 'string' && BEYOND_LOS_PATTERN.test(error)
+}
+
+/** 将引擎链路段错误信息中的常见英文原因转换为中文（如 beyond line-of-sight → 超视距）。 */
+export function formatEngineSegmentError(error: string | null | undefined): string {
+  if (typeof error !== 'string') return ''
+  const trimmed = error.trim()
+  if (!trimmed) return ''
+  return trimmed.replace(BEYOND_LOS_REPLACE_PATTERN, '超视距')
+}
+
 const value = (raw: string | number | null | undefined) => raw == null || raw === '' ? '暂无数据' : String(raw)
+
+export function frameCommunicationRows(input?: Partial<EngineLinkSegment['inputTrace']>, distanceM?: number | null) {
+  return [
+    ['载波频率（GHz）', input?.frequencyGHz], ['载波带宽（MHz）', input?.bandwidthMHz],
+    ['等效全向辐射功率（dBW）', input?.eirpDbw], ['天线峰值增益（dB）', input?.peakGainDb],
+    ['接收机噪声系数（dB）', input?.noiseFigureDb], ['链路速率（Mbit/s）', input?.dataRateMbps],
+    ['链路段传输距离（km）', distanceM == null ? null : distanceM / 1000],
+  ] as const
+}
+
+export function frameParameterText(raw: number | string | null | undefined) {
+  return value(typeof raw === 'number' ? Number(raw.toPrecision(12)) : raw)
+}
+
+function displayLossDb(db: number | null | undefined): string {
+  if (db == null) return '暂无数据'
+  if (db !== 0 && Math.abs(db) < 0.001) return db.toExponential(2)
+  return String(Number(db.toFixed(3)))
+}
 
 export function engineSegmentLossRows(
   losses: EngineLinkSegment['losses'],
-  { showMissingCombined = false } = {},
+  { showMissingCombined = false, fullPrecision = false } = {},
 ): string[][] {
+  const format = fullPrecision ? value : displayLossDb
   return [
-    ['自由空间损耗（dB）', value(losses.freeSpaceDb)], ['海面多径损耗（dB）', value(losses.seaMultipathDb)],
-    ['大气损耗（dB）', value(losses.atmosphericDb)], ['雨衰损耗（dB）', value(losses.rainDb)],
-    ['云衰损耗（dB）', value(losses.cloudDb)],
+    ['自由空间损耗（dB）', format(losses.freeSpaceDb)], ['海面多径损耗（dB）', format(losses.seaMultipathDb)],
+    ['大气损耗（dB）', format(losses.atmosphericDb)], ['雨衰损耗（dB）', format(losses.rainDb)],
+    ['云衰损耗（dB）', format(losses.cloudDb)],
     ...(showMissingCombined || losses.cloudRainDb !== null || (losses.rainDb == null && losses.cloudDb == null)
-      ? [['云雨合并损耗（dB）', value(losses.cloudRainDb)]]
+      ? [['云雨合并损耗（dB）', format(losses.cloudRainDb)]]
       : []),
-    ['干扰损耗（dB）', value(losses.jammingDb)], ['总复合损耗（dB）', value(losses.totalDb)],
+    ['干扰损耗（dB）', format(losses.jammingDb)], ['总复合损耗（dB）', format(losses.totalDb)],
   ]
 }
 
@@ -27,7 +63,7 @@ export function engineSegmentInputRows(segment: EngineLinkSegment): string[][] {
 
 export function engineSegmentQualityDetails(segment: EngineLinkSegment): Array<{ title: string; rows: string[][] }> {
   return [
-    { title: '损耗明细', rows: engineSegmentLossRows(segment.losses) },
+    { title: '损耗明细', rows: engineSegmentLossRows(segment.losses, { fullPrecision: true }) },
     { title: '通信参数', rows: [
       ...engineSegmentInputRows(segment),
       ['抗干扰余量（dB）', value(segment.quality.marginDb)],
@@ -42,7 +78,7 @@ export function engineSegmentDetails(segment: EngineLinkSegment): Array<{ title:
   return [
     { title: '链路信息', rows: [
       ['引擎原始状态', value(segment.engineStatus)], ['传输距离（m）', value(segment.distanceM)],
-      ['错误信息', value(segment.error)],
+      ['错误信息', value(segment.error ? formatEngineSegmentError(segment.error) : segment.error)],
     ] },
     ...engineSegmentQualityDetails(segment),
     { title: '干扰来源（计算输入）', rows: segment.inputTrace.jammers.length ? segment.inputTrace.jammers.map(jammer => [

@@ -991,9 +991,11 @@ test.describe('P2-1 scenario business loop', () => {
 })
 
 test.describe('P2-2 platform and waypoint acceptance', () => {
-  test('批量新增至类型上限并显式配置卫星，保存重载保持数量和部署域', async ({ page, request }) => {
+  test('批量新增至类型上限并校验天通唯一，保存重载保持数量和部署域', async ({ page, request }) => {
     const audit = auditConsole(page)
     const baseline = await loadScenarioDraft(request)
+    const satelliteIndex = baseline.config.platforms.findIndex(({ type }) => type === 'COMMUNICATION_SATELLITE')
+    expect(satelliteIndex).toBeGreaterThanOrEqual(0)
     const initialAirborne = baseline.config.platforms.filter(platform => platform.type === 'AIRBORNE_MISSION_CLUSTER').length
     const quantity = Math.min(INFORMATION_NODE_LIMIT - baseline.config.platforms.filter(platform => isBusinessInformationNodeType(platform.type)).length,
       INFORMATION_NODE_TYPE_LIMITS.AIRBORNE_MISSION_CLUSTER - initialAirborne)
@@ -1003,11 +1005,11 @@ test.describe('P2-2 platform and waypoint acceptance', () => {
     await page.getByRole('tab', { name: '节点配置' }).click()
     await page.getByTestId('add-platform').click()
     await page.getByTestId('platform-type').click()
-    await page.getByRole('option', { name: '后方指挥节点', exact: true }).click()
+    await page.getByRole('option', { name: '公共服务平台后方节点', exact: true }).click()
     await expect(page.getByTestId('platform-category')).toHaveValue('地面')
     await expect(page.getByTestId('apply-platform')).toBeDisabled()
     await page.getByTestId('platform-type').click()
-    await page.getByRole('option', { name: '空中无人作业集群', exact: true }).click()
+    await page.getByRole('option', { name: '无人机集群', exact: true }).click()
     await expect(page.getByTestId('platform-category')).toHaveValue('空中')
     await expect(page.getByTestId('platform-quantity').locator('input')).toHaveAttribute('max', String(quantity))
     await page.getByTestId('platform-name').fill('E2E 批量集群')
@@ -1026,11 +1028,16 @@ test.describe('P2-2 platform and waypoint acceptance', () => {
     await page.getByTestId('platform-type').click()
     await page.getByRole('option', { name: '通信卫星', exact: true }).click()
     await expect(page.getByTestId('platform-category')).toHaveValue('天基')
-    await page.getByTestId('apply-platform').click()
-    await expect(page.getByTestId('platform-dialog')).toContainText('通信卫星必须选择天通卫星或神通卫星。')
     await page.getByTestId('platform-satellite-type').click()
-    await page.getByRole('option', { name: '神通卫星', exact: true }).click()
-    await page.getByTestId('platform-name').fill('E2E 神通配置')
+    await expect(page.getByRole('option')).toHaveText(['天通卫星'])
+    await page.getByRole('option', { name: '天通卫星', exact: true }).click()
+    await page.getByTestId('platform-name').fill('E2E 重复天通')
+    await page.getByTestId('apply-platform').click()
+    await expect(page.getByTestId('platform-dialog')).toContainText('通信卫星（天通卫星）只能配置一颗。')
+    await page.getByTestId('cancel-platform').click()
+
+    await page.getByTestId(`edit-platform-${satelliteIndex}`).click()
+    await page.getByTestId('platform-name').fill('E2E 天通配置')
     await page.getByTestId('apply-platform').click()
     const savedResponse = page.waitForResponse((response) => response.request().method() === 'PUT' && new URL(response.url()).pathname === SCENARIO_PATH)
     await saveAndCancelPreview(page)
@@ -1041,14 +1048,16 @@ test.describe('P2-2 platform and waypoint acceptance', () => {
     expect(airborne).toHaveLength(initialAirborne + quantity)
     expect(airborne.every(({ category }) => category === 'air')).toBe(true)
     expect(snapshot.config.platforms.filter(({ type }) => type === 'REAR_COMMAND_NODE')).toHaveLength(1)
-    expect(snapshot.config.platforms.find(({ name }) => name === 'E2E 神通配置')).toMatchObject({ type: 'COMMUNICATION_SATELLITE', satelliteType: 'SHENTONG', category: 'space' })
+    expect(snapshot.config.platforms.filter(({ type }) => type === 'COMMUNICATION_SATELLITE')).toMatchObject([
+      { id: baseline.config.platforms[satelliteIndex]!.id, name: 'E2E 天通配置', satelliteType: 'TIANTONG', category: 'space' },
+    ])
     const reloadedResponse = page.waitForResponse((response) => response.request().method() === 'GET' && new URL(response.url()).pathname === SCENARIO_PATH)
     await page.reload()
     await page.getByTestId('scene-edit-SCN-001').click()
     expect(((await (await reloadedResponse).json()) as ApiSuccess<ScenarioDraft>).data).toEqual(snapshot)
     await page.getByRole('tab', { name: '节点配置' }).click()
     await expect(table.getByRole('row').filter({ hasText: 'E2E 批量集群' })).toHaveCount(quantity)
-    await expect(table.getByRole('row').filter({ hasText: 'E2E 神通配置' })).toContainText('神通卫星')
+    await expect(table.getByRole('row').filter({ hasText: 'E2E 天通配置' })).toContainText('天通卫星')
     expectMockSaveErrors(audit, 1)
     expect(audit.http404s).toEqual([])
     expect([...audit.nonLoopbackHosts]).toEqual([])

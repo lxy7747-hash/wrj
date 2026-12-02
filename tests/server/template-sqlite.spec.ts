@@ -76,6 +76,32 @@ afterEach(async () => {
 })
 
 describe('SQLite 模板持久化', () => {
+  it('含旧双卫星模板时重启可读取场景列表，保留模板原值并拒绝按旧配置写入', async () => {
+    const file = await path()
+    const first = await start(file)
+    const input = body()
+    await first.api.put('/api/v1/scenarios/SCN-001').set(headers)
+      .send({ config: input.config, uiExtensions: input.uiExtensions, expectedRevision: 0 }).expect(200)
+    const template = (await first.api.post('/api/v1/templates').set(headers).send(input).expect(201)).body.data
+    await first.close()
+
+    const satellite = input.config.platforms.find(platform => platform.type === 'COMMUNICATION_SATELLITE')!
+    const platforms = [...input.config.platforms, { ...satellite, id: 'SAT-OLD', satelliteType: 'SHENTONG', linkIds: [], sensorIds: [], jammerIds: [] }]
+    const legacy = { ...input.config, platforms }
+    const raw = new DatabaseSync(file)
+    try {
+      raw.prepare('UPDATE scenario_templates SET config_json = ? WHERE id = ?').run(JSON.stringify(legacy), template.templateId)
+    } finally { raw.close() }
+
+    const second = await start(file)
+    const listed = await second.api.get('/api/v1/scenarios').set(headers).expect(200)
+    expect(listed.body.data.map((item: ScenarioDraft) => item.config.scenario.id)).toEqual(['SCN-001'])
+    const url = '/api/v1/templates/' + template.templateId
+    expect((await second.api.get(url).set(headers).expect(200)).body.data.config.platforms).toEqual(platforms)
+    await second.api.put(url).set(headers).send({ ...input, config: legacy }).expect(422)
+    expect((await second.api.get(url).set(headers).expect(200)).body.data.version).toBe(template.version)
+  })
+
   it('旧模板退役字段在读取、保存和应用时清理，不修改输入或传感器方向', async () => {
     const file = await path()
     const server = await start(file)

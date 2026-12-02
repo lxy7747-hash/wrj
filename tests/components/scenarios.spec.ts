@@ -521,20 +521,18 @@ describe('P2-1 场景管理页面', () => {
     const scenario = useScenarioStore(pinia)
     const current = draft()
     const tiantong = current.config.platforms.find(p => p.satelliteType === 'TIANTONG')!
-    current.config.platforms.push({ ...structuredClone(tiantong), id: 'SAT-ST', satelliteType: 'SHENTONG' })
     const satelliteLink = current.config.links.find(link => link.type === 'SAT')!
     current.config.links = [
       { ...satelliteLink, id: 'L-TT', sourcePlatformId: tiantong.id, targetPlatformId: 'UAV-01', enabled: true },
-      { ...satelliteLink, id: 'L-ST', sourcePlatformId: 'SAT-ST', targetPlatformId: 'UAV-01', enabled: true },
       { ...satelliteLink, id: 'L-OFF', sourcePlatformId: tiantong.id, targetPlatformId: 'UAV-01', enabled: false },
       { ...satelliteLink, id: 'L-NONE', type: 'MICROWAVE', sourcePlatformId: 'CMD-01', targetPlatformId: 'UAV-01', relayPlatformId: undefined, enabled: true },
-      { ...satelliteLink, id: 'L-RELAY', sourcePlatformId: 'CMD-01', targetPlatformId: 'UAV-01', relayPlatformId: 'SAT-ST', enabled: true },
+      { ...satelliteLink, id: 'L-RELAY', sourcePlatformId: 'CMD-01', targetPlatformId: 'UAV-01', relayPlatformId: tiantong.id, enabled: true },
     ]
     scenario.$patch({ draft: current, panelState: 'SUCCESS' })
     const wrapper = mount(ScenariosPage, { global: { plugins: [pinia, ElementPlus] } })
     await wrapper.get('#tab-links').trigger('click')
     const labels = () => wrapper.get('[data-testid="link-table"]').findAll('.el-tag').map(tag => tag.text())
-    expect(labels()).toEqual(['启用', '启用', '停用', '启用', '启用'])
+    expect(labels()).toEqual(['启用', '停用', '启用', '启用'])
     const table = wrapper.get('[data-testid="link-table"]')
     expect(table.text()).not.toContain('参与场景')
     expect(table.text()).toContain('链路状态')
@@ -544,26 +542,24 @@ describe('P2-1 场景管理页面', () => {
     expect(headers).not.toContain('业务')
     const relayColumnIndex = headers.indexOf('中继节点')
     const sat01Label = scenarioPlatformLabel(scenario.draft!.config.platforms, 'SAT-01', false)
-    const satStLabel = scenarioPlatformLabel(scenario.draft!.config.platforms, 'SAT-ST', false)
     expect(table.findAll('tbody tr').map(row => row.findAll('td')[relayColumnIndex]?.text())).toEqual([
       sat01Label,
       sat01Label,
-      sat01Label,
       '不经中继',
-      satStLabel,
+      sat01Label,
     ])
     const selectedSatellite = () => wrapper.get('[data-testid="scenario-selected-satellite"]')
     expect(wrapper.findAll('[data-testid="scenario-selected-satellite"]')).toHaveLength(1)
     expect(table.find('[data-testid="scenario-selected-satellite"]').exists()).toBe(false)
     expect(selectedSatellite().text()).toBe('选用卫星：天通卫星')
     const settings = readLinkSettings(current.config)
-    settings.enabledSatellites = { TIANTONG: false, SHENTONG: true }
+    settings.enabledSatellites = { TIANTONG: false }
     wrapper.findComponent({ name: 'LinkSettingsPanel' }).vm.$emit('update:modelValue', settings)
     await nextTick()
-    expect(labels()).toEqual(['启用', '启用', '停用', '启用', '启用'])
-    expect(selectedSatellite().text()).toBe('选用卫星：神通卫星')
+    expect(labels()).toEqual(['启用', '停用', '启用', '启用'])
+    expect(selectedSatellite().text()).toBe('选用卫星：未选择')
     expect(scenario.dirty).toBe(true)
-    expect(scenario.draft!.config.links.map(link => link.enabled)).toEqual([true, true, false, true, true])
+    expect(scenario.draft!.config.links.map(link => link.enabled)).toEqual([true, false, true, true])
   })
 
   it('不展示旧业务入口，链路参数可新增、保存重载和删除且不改历史数据', { timeout: 30_000 }, async () => {
@@ -738,7 +734,7 @@ describe('P2-1 场景管理页面', () => {
     await wrapper.get('#tab-platforms').trigger('click')
     await wrapper.get(`[data-testid="delete-platform-${index}"]`).trigger('click')
     expect(scenario.draft!.config.platforms.some(p => p.id === satellite.id)).toBe(false)
-    expect(scenario.draft!.config.linkSettings!.enabledSatellites).toEqual({ TIANTONG: false, SHENTONG: false })
+    expect(scenario.draft!.config.linkSettings!.enabledSatellites).toEqual({ TIANTONG: false })
     expect(await scenario.saveScenario()).toBe(true)
     expect(await scenario.loadScenario()).toBe(true)
     await wrapper.get('#tab-links').trigger('click')
@@ -826,8 +822,8 @@ describe('P2-1 场景管理页面', () => {
         const heading = buttons[0]!.element.closest('.platform-actions')?.parentElement
         expect(heading?.classList.contains('section-heading')).toBe(true)
         expect(heading?.querySelector('.el-tag')).not.toBeNull()
-        expect(heading?.nextElementSibling)
-          .toBe(wrapper.get(`[data-testid="${tableId}"]`).element)
+        const table = wrapper.get(`[data-testid="${tableId}"]`).element
+        expect(heading?.nextElementSibling).toBe(table.closest('.scenario-table-frame'))
       }
     }
     await checkPosition()
@@ -923,7 +919,7 @@ describe('P2-1 场景管理页面', () => {
     // 固定雨衰兜底值经插件实测不生效，界面不展示（仍按默认值写入脚本）。
     expect(labels(environment.get('[data-testid="environment-rain"]'))).toEqual(['是否开启', '雨强档位', '降雨强度（mm/h）', '雨区顶部高度（m）'])
     expect(labels(environment.get('[data-testid="environment-cloud"]'))).toEqual(['是否开启', '云层底边高度（m）', '云层顶边高度（m）', '云中含水量（g/m³）'])
-    expect(labels(environment.get('[data-testid="environment-atmosphere"]'))).toEqual(['衰减模型', '简化衰减率（dB/km）'])
+    expect(labels(environment.get('[data-testid="environment-atmosphere"]'))).toEqual(['是否开启', '衰减模型', '简化衰减率（dB/km）'])
     expect(labels(environment.get('[data-testid="environment-misc"]'))).toEqual(['极化失配损耗（dB）', '指向误差损耗（dB）'])
     expect(labels(environment.get('[data-testid="environment-sea"]'))).toEqual(['海况等级', '海面多径衰落', '损耗计算模式', '反射系数极化',
       '贴海飞行高度阈值（m）', '跨海距离阈值（km）', '海水温度（℃）', '海面高度标准差（m）'])
@@ -981,6 +977,13 @@ describe('P2-1 场景管理页面', () => {
     expect(rainTier.props('modelValue')).toBe('lightRain')
     expect(multipath.props('modelValue')).toBe(true)
 
+    const atmosphereSwitch = environment.get('[data-testid="scenario-env-atmosphereEnabled"]')
+    const atmosphereModel = environment.get('[data-testid="scenario-env-atmosphereModel"]').get('input')
+    expect(atmosphereSwitch.get('input').element.checked).toBe(true)
+    await atmosphereSwitch.trigger('click')
+    expect(atmosphereModel.element.disabled).toBe(true)
+    expect(scenario.draft!.config.scenario.environment.atmosphereEnabled).toBe(false)
+
     await duration.setValue('20.5')
     await duration.trigger('change')
     rainTier.vm.$emit('update:modelValue', 'heavyRain')
@@ -992,7 +995,7 @@ describe('P2-1 场景管理页面', () => {
     saved.config.scenario.duration = 1230
     Object.assign(saved.config.scenario.environment, {
       // 选择雨强档位时同步降雨强度（大雨 50 mm/h）。
-      simClockSpeed: 8, rainCloudAttenuation: 'heavyRain', rainRateMmPerHour: 50, multipathEnabled: false,
+      simClockSpeed: 8, rainCloudAttenuation: 'heavyRain', rainRateMmPerHour: 50, multipathEnabled: false, atmosphereEnabled: false,
     })
     const fetchSpy = vi.fn().mockResolvedValue(response(saved))
     vi.stubGlobal('fetch', fetchSpy)
@@ -1003,6 +1006,10 @@ describe('P2-1 场景管理页面', () => {
     expect(submitted.config.scenario.environment).not.toHaveProperty('simTotalTime')
     expect((duration.element as HTMLInputElement).value).toBe('20.5')
     expect(scenario.dirty).toBe(false)
+    expect(atmosphereSwitch.get('input').element.checked).toBe(false)
+    await atmosphereSwitch.trigger('click')
+    expect(atmosphereModel.element.disabled).toBe(false)
+    expect(scenario.draft!.config.scenario.environment.atmosphereEnabled).toBe(true)
 
     await duration.setValue('')
     await duration.trigger('change')
@@ -2091,7 +2098,7 @@ describe('P2-1 场景管理页面', () => {
     expect(warnings).toContainEqual(expect.objectContaining({ code: 'SENSOR_RANGE_INVALID', fieldPath: 'sensors[0].detectionRange' }))
   })
 
-  it('兼容读取旧卫星但编辑时必须主动选择子类型才能确认', async () => {
+  it('兼容读取缺少子类型的旧卫星，确认编辑时补齐天通卫星', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     useAuthStore().$patch({ principal: OPERATOR, role: 'OPERATOR', permissions: [...OPERATOR.permissions] })
@@ -2109,21 +2116,15 @@ describe('P2-1 场景管理页面', () => {
     await wrapper.get(`[data-testid="edit-platform-${index}"]`).trigger('click')
     await flushPromises()
     const satellite = wrapper.findAllComponents({ name: 'ElSelect' }).find((component) => component.attributes('data-testid') === 'platform-satellite-type')!
-    expect(satellite.props('modelValue')).toBeUndefined()
+    expect(satellite.props('modelValue')).toBe('TIANTONG')
     expect(scenario.draft!.config.platforms[index]!.satelliteType).toBeUndefined()
-    expect(document.body.textContent).not.toContain('请选择天通卫星或神通卫星。')
     document.querySelector<HTMLElement>('[data-testid="apply-platform"]')!.click()
     await flushPromises()
-    await vi.waitFor(() => expect(document.body.textContent).toContain('请选择天通卫星或神通卫星。'))
-    expect(scenario.draft!.config.platforms[index]!.satelliteType).toBeUndefined()
-    satellite.vm.$emit('update:modelValue', 'SHENTONG')
-    await nextTick()
-    document.querySelector<HTMLElement>('[data-testid="apply-platform"]')!.click()
-    await flushPromises()
-    expect(scenario.draft!.config.platforms[index]).toMatchObject({ satelliteType: 'SHENTONG', category: 'space' })
+    expect(scenario.draft!.config.platforms[index]).toMatchObject({ satelliteType: 'TIANTONG', category: 'space' })
+    wrapper.unmount()
   })
 
-  it('在支撑实体弹框选择天通或神通卫星并阻止同类重复', async () => {
+  it('在支撑实体弹框只提供天通卫星并阻止重复添加', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     const scenario = useScenarioStore(pinia)
@@ -2140,33 +2141,13 @@ describe('P2-1 场景管理页面', () => {
     await flushPromises()
     const satelliteSelect = wrapper.findAllComponents({ name: 'ElSelect' })
       .find((component) => component.attributes('data-testid') === 'platform-satellite-type')!
-    satelliteSelect.vm.$emit('update:modelValue', 'SHENTONG')
-    satelliteSelect.vm.$emit('change', 'SHENTONG')
-    await flushPromises()
-    expect(satelliteSelect.props('modelValue')).toBe('SHENTONG')
+    expect(satelliteSelect.props('modelValue')).toBe('TIANTONG')
+    expect(satelliteSelect.findAllComponents({ name: 'ElOption' }).map(option => option.props('value'))).toEqual(['TIANTONG'])
+    const platformCount = scenario.draft!.config.platforms.length
     document.querySelector<HTMLElement>('[data-testid="apply-platform"]')!.click()
     await flushPromises()
-    expect(scenario.draft?.config.platforms.at(-1)).toMatchObject({
-      type: 'COMMUNICATION_SATELLITE',
-      satelliteType: 'SHENTONG',
-    })
-    expect(wrapper.text()).toContain('神通卫星')
-
-    await wrapper.get('[data-testid="add-platform"]').trigger('click')
-    await flushPromises()
-    const typeSelect2 = wrapper.findAllComponents({ name: 'ElSelect' })
-      .find((component) => component.attributes('data-testid') === 'platform-type')!
-    typeSelect2.vm.$emit('update:modelValue', 'COMMUNICATION_SATELLITE')
-    typeSelect2.vm.$emit('change', 'COMMUNICATION_SATELLITE')
-    await flushPromises()
-    const satelliteSelect2 = wrapper.findAllComponents({ name: 'ElSelect' })
-      .find((component) => component.attributes('data-testid') === 'platform-satellite-type')!
-    satelliteSelect2.vm.$emit('update:modelValue', 'SHENTONG')
-    satelliteSelect2.vm.$emit('change', 'SHENTONG')
-    await flushPromises()
-    document.querySelector<HTMLElement>('[data-testid="apply-platform"]')!.click()
-    await flushPromises()
-    expect(document.body.textContent).toContain('天通卫星和神通卫星各只能配置一颗。')
+    expect(document.body.textContent).toContain('通信卫星（天通卫星）只能配置一颗。')
+    expect(scenario.draft!.config.platforms).toHaveLength(platformCount)
     wrapper.unmount()
   })
 
@@ -2490,11 +2471,19 @@ describe('P2-1 场景管理页面', () => {
 
     expect(scenario.draft?.config.jammers).toHaveLength(originalCount + 1)
     expect(messageSpy).toHaveBeenCalledExactlyOnceWith('干扰设备已新增，保存草稿后生效。')
+    const jammerTable = wrapper.get('[data-testid="jammer-table"]')
+    const headers = jammerTable.findAll('thead th').map(cell => cell.text())
+    const powerColumn = headers.indexOf('干扰功率')
+    expect(powerColumn).toBeGreaterThanOrEqual(0)
+    expect(headers[powerColumn + 1]).toBe('干扰辐射功率')
+    const cells = jammerTable.findAll('tbody tr').at(-1)!.findAll('td')
+    expect(cells[powerColumn]!.text()).toBe('1 W')
+    expect(cells[powerColumn + 1]!.text()).toBe('0 dBW')
     expect(wrapper.find('.platform-feedback').exists()).toBe(false)
     expect(scenario.draft?.config.jammers.at(-1)).toEqual({
       radarFrequency: 2400, radarBandwidth: 1, radarPower: 1000, noiseFigureDb: 3,
-      // 功率改为 1 W，联动结果等于默认天线增益。
-      gtDbk: -12, eirpDbw: 20, antennaGainDbi: 20, txLossDb: 0, sweepDutyCycle: 0.1,
+      // 功率改为 1 W，联动结果等于默认天线增益（0 dBi）。
+      gtDbk: -12, eirpDbw: 0, antennaGainDbi: 0, txLossDb: 0, sweepDutyCycle: 0.1,
       id: 'JAM-CFG-001',
       platformId: 'AJ-002',
       type: 'SWEEP',

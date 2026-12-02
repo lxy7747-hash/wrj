@@ -24,7 +24,7 @@ describe('装备参数预填链路', () => {
   it('设备速率复用微波、卫星固定值，数传列出所有既有档位并保留目标方向校验', () => {
     expect(equipmentDataRateOptions('微波通信设备')).toEqual([{ value: 80, label: '80 Mbit/s' }])
     expect(equipmentDataRateOptions('卫星通信设备')).toEqual([
-      { value: 0.016, label: '0.016 Mbit/s（天通）' }, { value: 16, label: '16 Mbit/s（神通）' },
+      { value: 0.016, label: '0.016 Mbit/s（天通）' },
     ])
     const options = equipmentDataRateOptions('数传通信设备')!
     expect(options.map(option => option.value)).toEqual([0.0064, 0.0128, 0.0256, 0.0512, 1, 2, 4, 8, 16])
@@ -76,16 +76,15 @@ describe('装备参数预填链路', () => {
     expect(laser).toMatchObject({ ok: true, fields: expect.not.arrayContaining(['modulation']), link: { modulation: 'BPSK', dataRate: 3 } })
   })
 
-  it.each([
-    { satelliteType: 'TIANTONG', rate: 0.016, invalidRate: 16 },
-    { satelliteType: 'SHENTONG', rate: 16, invalidRate: 0.016 },
-  ] as const)('按 $satelliteType 核对固定速率，并不修改输入平台', ({ satelliteType, rate, invalidRate }) => {
-    const platforms: Platform[] = [{ id: 'P-1', name: '通信卫星', type: 'COMMUNICATION_SATELLITE', category: 'space', satelliteType,
+  it('按天通卫星核对固定速率，并不修改输入平台', () => {
+    const platforms: Platform[] = [{ id: 'P-1', name: '通信卫星', type: 'COMMUNICATION_SATELLITE', category: 'space', satelliteType: 'TIANTONG',
       initialPosition: { longitude: 0, latitude: 0, altitude: 0 }, waypoints: [], linkIds: [], sensorIds: [], jammerIds: [] }]
-    const result = prepareLinkEquipment(link({ type: 'SAT', dataRate: rate }), equipment({ type: '卫星通信设备', dataRateMbps: rate }), platforms)
-    expect(result).toMatchObject({ ok: true, link: { dataRate: rate } })
-    expect(prepareLinkEquipment(link({ type: 'SAT', dataRate: rate }), equipment({ type: '卫星通信设备', dataRateMbps: invalidRate }), platforms)).toMatchObject({ ok: false, fieldPath: 'dataRate' })
-    expect(platforms[0]!.satelliteType).toBe(satelliteType)
+    const satelliteLink = link({ type: 'SAT', dataRate: 0.016 })
+    const tiantongEquipment = equipment({ type: '卫星通信设备', dataRateMbps: 0.016 })
+    expect(prepareLinkEquipment(satelliteLink, tiantongEquipment, platforms)).toMatchObject({ ok: true, link: { dataRate: 0.016 } })
+    expect(prepareLinkEquipment(satelliteLink, { ...tiantongEquipment, dataRateMbps: 16 }, platforms)).toMatchObject({ ok: false, fieldPath: 'dataRateMbps' })
+    expect(prepareLinkEquipment({ ...satelliteLink, forwardDataRate: 0.128 }, tiantongEquipment, platforms)).toMatchObject({ ok: false, fieldPath: 'dataRate' })
+    expect(platforms[0]!.satelliteType).toBe('TIANTONG')
   })
 
   it('在纯预填入口拒绝类型不匹配或未知的新增来源，且不改写原链路', () => {
@@ -131,9 +130,9 @@ describe('装备参数预填链路', () => {
   })
 
   it('接受边界内的卫星参数，包括超过旧控件上限的 12000 MHz', () => {
-    const platforms: Platform[] = [{ id: 'P-1', name: '通信卫星', type: 'COMMUNICATION_SATELLITE', category: 'space', satelliteType: 'SHENTONG',
+    const platforms: Platform[] = [{ id: 'P-1', name: '通信卫星', type: 'COMMUNICATION_SATELLITE', category: 'space', satelliteType: 'TIANTONG',
       initialPosition: { longitude: 0, latitude: 0, altitude: 0 }, waypoints: [], linkIds: [], sensorIds: [], jammerIds: [] }]
-    expect(prepareLinkEquipment(link({ type: 'SAT', frequency: 12000, dataRate: 16 }), equipment({ type: '卫星通信设备', frequencyMinMHz: 12000, frequencyMaxMHz: 12000, bandwidthMHz: 1001, txPowerW: 1000, dataRateMbps: 16, berThreshold: 1 }), platforms))
-      .toMatchObject({ ok: true, link: { frequency: 12000, bandwidth: 1001, txPower: 1000, dataRate: 16, berThreshold: 1 } })
+    expect(prepareLinkEquipment(link({ type: 'SAT', frequency: 12000, dataRate: 0.016 }), equipment({ type: '卫星通信设备', frequencyMinMHz: 12000, frequencyMaxMHz: 12000, bandwidthMHz: 1001, txPowerW: 1000, dataRateMbps: 0.016, berThreshold: 1 }), platforms))
+      .toMatchObject({ ok: true, link: { frequency: 12000, bandwidth: 1001, txPower: 1000, dataRate: 0.016, berThreshold: 1 } })
   })
 })

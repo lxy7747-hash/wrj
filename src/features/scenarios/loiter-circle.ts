@@ -22,7 +22,7 @@ function roundCoord(value: number): number {
   return Number(value.toFixed(6))
 }
 
-function greatCircleDistanceKm(lon1: number, lat1: number, lon2: number, lat2: number): number {
+export function greatCircleDistanceKm(lon1: number, lat1: number, lon2: number, lat2: number): number {
   const φ1 = lat1 * DEG_TO_RAD
   const φ2 = lat2 * DEG_TO_RAD
   const Δφ = (lat2 - lat1) * DEG_TO_RAD

@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest'
 import type { Link, ScenarioDraft } from '../../src/contracts/domain-models'
 import { LINK_CALC_DEFAULTS } from '../../src/features/scenarios/link-calc-defaults'
 import { allTemplateCommPorts, deriveCommPortsFromLinks } from '../../src/features/scenarios/template-defaults'
-import { inspectScenarioConfig } from '../../src/features/scenarios/scenario-validation'
-import { createRenamedTemplateScenario, createTemplateScenario } from '../fixtures/template-scenario'
+import { inspectScenarioConfig, isBusinessInformationNodeType } from '../../src/features/scenarios/scenario-validation'
+import { createRenamedTemplateScenario, createTemplateScenario, singleSatelliteReference } from '../fixtures/template-scenario'
 
 function withAllTemplateCommPorts() {
   const draft = createTemplateScenario()
@@ -120,7 +120,7 @@ function speedLines(pkg: { files: Record<string, string> }): string[] {
 }
 
 describe('1112 固定模板 + 受控替换生成器', () => {
-  it('生成 10 个执行 TXT、metadata 与固定文件；固定文件逐字节等于 1112 模板', async () => {
+  it('生成 10 个执行 TXT 和 metadata；除退役卫星段外，固定文件去注释后与 1112 模板一致', async () => {
     const generated = buildMissionPackage(withAllTemplateCommPorts())
     for (const name of [
       'ad_hoc_comm.txt', 'comm_PerDefinition.txt', 'comm_platform_COMMAND_VEHICLE.txt', 'comm_platform_INS.txt',
@@ -129,7 +129,8 @@ describe('1112 固定模板 + 受控替换生成器', () => {
     ]) expect(generated.files, name).toHaveProperty(name)
     for (const name of FIXED_FILES) {
       const template = await readFile(join(TEMPLATE_DIRECTORY, name), 'utf8')
-      expect(generated.files[name], `${name} 去除注释后应与模板一致`).toBe(stripScriptComments(template))
+      const expected = name === 'comm_platform_SAT.txt' ? singleSatelliteReference(template) : template
+      expect(generated.files[name], `${name} 去除注释后应与模板一致`).toBe(stripScriptComments(expected))
     }
     expect(generated.manifest.template.sha256).toEqual(expect.objectContaining({ 'comm_platform_REAR.txt': expect.any(String) }))
     expect(generated.manifest.template.source).toContain('afsim_script_lcm_1112')
@@ -161,7 +162,6 @@ describe('1112 固定模板 + 受控替换生成器', () => {
         COMMAND_VEHICLE_PLATFORM: { c_band_uplink: radio, c_band_downlink: radio, fiber_link: fiber },
         REAR_COMM_PLATFORM: { sat_link_a: radio, microwave_link: radio, fiber_link: fiber },
         TIAN_TONG_SAT: { sat_link: radio },
-        SHEN_TONG_SAT: {},
       },
     }
     const pkg = buildMissionPackage(draft)
@@ -188,6 +188,7 @@ describe('1112 固定模板 + 受控替换生成器', () => {
     changed.config.linkSettings!.messageIntervalS = 9
     changed.config.scenario.environment.rainRateMmPerHour = 50
     changed.config.scenario.environment.seaState = 5
+    changed.config.scenario.environment.atmosphereEnabled = false
     changed.config.jammers[0]!.frequency = 2450
     changed.config.jammers[0]!.bandwidth = 400
     changed.config.jammers[0]!.defaultPower = 0.1
@@ -235,6 +236,7 @@ describe('1112 固定模板 + 受控替换生成器', () => {
     expect(portParam(modified, 'MISSION_UAV_PLATFORM', 'c_band_downlink').transmitter['information_rate_bit/s']).toBe(8_000_000)
     const natural = directive<Record<string, Json>>(modified, 'natural_environment')
     expect(natural.rain).toMatchObject({ rain_rate_mm_hr: 50 })
+    expect(natural.atmosphere).toEqual({ enabled: false, model: 'itu', simplified_attenuation_db_per_km: 0.02 })
     expect(natural.sea_state).toMatchObject({ sea_state_level: 5 })
   })
 
@@ -355,11 +357,11 @@ describe('1112 固定模板 + 受控替换生成器', () => {
     const natural = directive<Record<string, Json>>(pkg, 'natural_environment')
     expect(natural.rain).toMatchObject({ enabled: true, rain_rate_mm_hr: 10, rain_altitude_limit_m: 3000, rain_attenuation_db: 0 })
     expect(natural.sea_state).toMatchObject({ enabled: true, sea_state_level: 3, mode: 'coarse', sea_water_temp_c: 20 })
-    expect(natural.atmosphere).toMatchObject({ model: 'itu', simplified_attenuation_db_per_km: 0.02 })
+    expect(natural.atmosphere).toEqual({ enabled: true, model: 'itu', simplified_attenuation_db_per_km: 0.02 })
     const jammers = directive<{ jammers: Array<Record<string, Json>> }>(pkg, 'jammer_param').jammers
     expect(jammers.map(item => item.platform_name)).toEqual(['jammer_station_01', 'jammer_airborne_01'])
-    expect(jammers[0]).toMatchObject({ weapon_name: 'prophet_jammer', jammer_type: 'ground', G_T_dBK: -12, frequency_ghz: 2.4, bandwidth_mhz: 1, power_w: 1000, weapon_eirp_dBW: 0, weapon_antenna_gain_dbi: 20 })
-    expect(jammers[1]).toMatchObject({ weapon_name: 'alq99_jammer', jammer_type: 'airborne', G_T_dBK: -10, weapon_eirp_dBW: 0, weapon_antenna_gain_dbi: 25, trigger_radius_nm: 10, release_radius_nm: 15 })
+    expect(jammers[0]).toMatchObject({ weapon_name: 'prophet_jammer', jammer_type: 'ground', G_T_dBK: -12, frequency_ghz: 2.4, bandwidth_mhz: 1, power_w: 1000, weapon_eirp_dBW: 10, weapon_antenna_gain_dbi: 0 })
+    expect(jammers[1]).toMatchObject({ weapon_name: 'alq99_jammer', jammer_type: 'airborne', G_T_dBK: -10, weapon_eirp_dBW: 10, weapon_antenna_gain_dbi: 0, trigger_radius_nm: 10, release_radius_nm: 15 })
   })
 
   it('干扰设备的频段数组/模式/瞄准带宽/扫频占空比及功率均来自配置并写入 jammer_param', () => {
@@ -647,8 +649,10 @@ describe('1112 固定模板 + 受控替换生成器', () => {
     expect(retained.some(item => item.fieldPath === `platforms[${airborneJammerIndex}].loiterWaypoints`)).toBe(false)
     expect(pkg.manifest.linkCalc.jammingRangeEmitted).toBe(false)
     expect(pkg.manifest.template.sha256).toBeTruthy()
-    expect(pkg.manifest.templateInstances.fixed).toHaveLength(9)
-    expect(pkg.manifest.templateInstances.mapped).toHaveLength(9)
+    const expectedIds = draft.config.platforms.map(platform => platform.id).sort()
+    expect(expectedIds).toHaveLength(8)
+    expect([...pkg.manifest.templateInstances.fixed].sort()).toEqual(expectedIds)
+    expect(pkg.manifest.templateInstances.mapped.map((platform: { platformId: string }) => platform.platformId).sort()).toEqual(expectedIds)
     const motion = pkg.manifest.motion as Array<{ platformId: string; templateFixed: boolean }>
     expect(motion.find(item => item.platformId === 'mission_uav_02')?.templateFixed).toBe(false)
   })
@@ -687,16 +691,30 @@ describe('1112 固定模板 + 受控替换生成器', () => {
 
   it('未显式配置 commPorts 时自动从已启用链路推导端口，典型 50 节点场景仅输出使用端口', async () => {
     const raw = await readFile(join(dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'SCN-TYPICAL-20261113-50NODES.json'), 'utf8')
-    const snapshot = JSON.parse(raw) as { config: ReturnType<typeof createTemplateScenario>['config']; uiExtensions: ReturnType<typeof createTemplateScenario>['uiExtensions'] }
-    expect(snapshot.config.deviceParameters?.commPorts).toBeUndefined()
-    const derived = deriveCommPortsFromLinks(snapshot.config)
+    const snapshot = JSON.parse(raw) as Pick<ScenarioDraft, 'config'>
+    // 历史快照保留双星原件。端口用例只需通信拓扑，不加载历史航线及设备。
+    const draft = createTemplateScenario()
+    const nodes = snapshot.config.platforms.filter(p => isBusinessInformationNodeType(p.type))
+    expect(nodes).toHaveLength(50)
+    const satellite = snapshot.config.platforms.find(p => p.satelliteType === 'TIANTONG')!
+    draft.config.platforms = [...nodes, satellite].map(({ id, name, type, category, linkIds, satelliteType }) => ({
+      id, name, type, category, linkIds, sensorIds: [], jammerIds: [], waypoints: [],
+      initialPosition: draft.config.platforms.find(p => p.type === type)!.initialPosition,
+      ...(satelliteType ? { satelliteType } : {}),
+    }))
+    draft.config.links = snapshot.config.links
+    draft.config.jammers = []
+    draft.uiExtensions.jammers = []
+    draft.config.jammingEnabled = false
+    delete draft.config.linkSettings!.hotLinks
+    expect(draft.config.deviceParameters?.commPorts).toBeUndefined()
+    const derived = deriveCommPortsFromLinks(draft.config)
     expect(Object.keys(derived.MISSION_UAV_PLATFORM ?? {})).toEqual(['microwave_link', 'c_band_uplink', 'c_band_downlink', 'lazer_link'])
     expect(Object.keys(derived.COMMAND_VEHICLE_PLATFORM ?? {})).toEqual(['c_band_uplink', 'c_band_downlink', 'fiber_link'])
     expect(Object.keys(derived.REAR_COMM_PLATFORM ?? {})).toEqual(['sat_link_a', 'microwave_link', 'fiber_link'])
     expect(Object.keys(derived.TIAN_TONG_SAT ?? {})).toEqual(['sat_link'])
-    expect(Object.keys(derived.SHEN_TONG_SAT ?? {})).toEqual([])
-
-    const pkg = buildMissionPackage({ config: snapshot.config, uiExtensions: snapshot.uiExtensions })
+    expect(derived).not.toHaveProperty('SHEN_TONG_SAT')
+    const pkg = buildMissionPackage(draft)
     const ports = (file: string) => [...pkg.files[file]!.matchAll(/^\s+comm (\S+) WSF_\w+/gmu)].map(match => match[1]!)
     expect(ports('comm_platform_MISSION_UAV.txt')).toEqual(['microwave_link', 'c_band_uplink', 'c_band_downlink', 'lazer_link'])
     expect(ports('comm_platform_COMMAND_VEHICLE.txt')).toEqual(['c_band_uplink', 'c_band_downlink', 'fiber_link'])

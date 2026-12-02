@@ -30,9 +30,9 @@ describe('装备参数合同与运行时边界', () => {
     expect(validate({ ...EQUIPMENT, readOnly: true })).toBe(true)
 
     const satellite = { ...EQUIPMENT, equipmentId: 'SAT-1', type: '卫星通信设备', frequencyMinMHz: 12000, frequencyMaxMHz: 12000,
-      modulation: 'QPSK', txPowerW: 1000, dataRateMbps: 16 }
+      modulation: 'QPSK', txPowerW: 1000, dataRateMbps: 0.016 }
     const microwave = { ...EQUIPMENT, equipmentId: 'MW-1', type: '微波通信设备', modulation: 'BPSK', txPowerW: 100, dataRateMbps: 80 }
-    const datalink = { ...EQUIPMENT, equipmentId: 'DL-1', type: '数传通信设备', modulation: 'QPSK', txPowerW: 100, dataRateMbps: 0.0064 }
+    const datalink = { ...EQUIPMENT, equipmentId: 'DL-1', type: '数传通信设备', modulation: 'QPSK', txPowerW: 100, dataRateMbps: 1 }
     const laser = { ...EQUIPMENT, equipmentId: 'LASER-1', type: '激光通信设备', frequencyMinMHz: null, frequencyMaxMHz: null,
       modulation: 'OOK', txPowerW: 1, dataRateMbps: null }
     const fiber = { ...EQUIPMENT, equipmentId: 'FIBER-1', type: '光纤通信设备', modulation: 'BPSK', txPowerW: 100, dataRateMbps: 10 }
@@ -46,9 +46,10 @@ describe('装备参数合同与运行时边界', () => {
   it.each([
     [{ type: '卫星通信设备', txPowerW: 1001 }, 'txPowerW'],
     [{ type: '卫星通信设备', dataRateMbps: 80 }, 'dataRateMbps'],
+    [{ type: '卫星通信设备', dataRateMbps: 16 }, 'dataRateMbps'],
     [{ type: '微波通信设备', txPowerW: 101 }, 'txPowerW'],
     [{ type: '微波通信设备', dataRateMbps: 2 }, 'dataRateMbps'],
-    [{ type: '数传通信设备', dataRateMbps: 1 }, 'dataRateMbps'],
+    [{ type: '数传通信设备', dataRateMbps: 3 }, 'dataRateMbps'],
     [{ type: '激光通信设备', modulation: 'QPSK', txPowerW: 1 }, 'modulation'],
     [{ type: '激光通信设备', frequencyMinMHz: null, frequencyMaxMHz: null, modulation: 'OOK', txPowerW: 0 }, 'txPowerW'],
     [{ type: '光纤通信设备', dataRateMbps: 9 }, 'dataRateMbps'],

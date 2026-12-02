@@ -101,7 +101,6 @@ export function createTemplateScenario(): ScenarioDraft {
   const rear = platform('rear_comm_vehicle', '后方通信车', 'REAR_COMMAND_NODE', 'ground', 118.5, 24.8, 0)
   const command = platform('command_vehicle', '指挥车', 'GROUND_CLUSTER_COMMAND_NODE', 'ground', 118.5, 24.66, 0)
   const tiantong = platform('tiantong_sat', '天通卫星', 'COMMUNICATION_SATELLITE', 'space', 120, 0, 35_786_000, { satelliteType: 'TIANTONG' })
-  const shentong = platform('shentong_sat', '神通卫星', 'COMMUNICATION_SATELLITE', 'space', 120, 0, 35_786_000, { satelliteType: 'SHENTONG' })
   const relay = platform('mission_uav_01', '中继无人机', 'FORWARD_RELAY_NODE', 'air', 119.55, 24.66, 3200, {
     waypoints: [{ longitude: 120.8, latitude: 25, altitude: 8000, speed: KNOTS_200, arrivalTime: 0 }],
     loiterWaypoints: [
@@ -171,8 +170,8 @@ export function createTemplateScenario(): ScenarioDraft {
     fiberLink('fiber_return', command.id, rear.id, 'REVERSE'),
   ]
   for (const link of links) {
-    const source = [rear, command, tiantong, shentong, relay, uav2, uav3, groundJammer, airborneJammer].find(item => item.id === link.sourcePlatformId)!
-    const target = [rear, command, tiantong, shentong, relay, uav2, uav3, groundJammer, airborneJammer].find(item => item.id === link.targetPlatformId)!
+    const source = [rear, command, tiantong, relay, uav2, uav3, groundJammer, airborneJammer].find(item => item.id === link.sourcePlatformId)!
+    const target = [rear, command, tiantong, relay, uav2, uav3, groundJammer, airborneJammer].find(item => item.id === link.targetPlatformId)!
     source.linkIds.push(link.id)
     target.linkIds.push(link.id)
   }
@@ -219,7 +218,7 @@ export function createTemplateScenario(): ScenarioDraft {
           ],
         },
       },
-      platforms: [rear, command, tiantong, shentong, relay, uav2, uav3, groundJammer, airborneJammer],
+      platforms: [rear, command, tiantong, relay, uav2, uav3, groundJammer, airborneJammer],
       links,
       jammers: [
         { id: 'ground_jammer', platformId: groundJammer.id, type: 'BARRAGE', defaultPower: 1, frequency: 2400, bandwidth: 200,
@@ -240,7 +239,7 @@ export function createTemplateScenario(): ScenarioDraft {
         demand('uav3_return_status', uav3.id, rear.id, 'REVERSE', '状态信息', 256 / 8_000_000, 10),
       ],
       linkSettings: {
-        enabledSatellites: { TIANTONG: true, SHENTONG: true },
+        enabledSatellites: { TIANTONG: true },
         switchCooldownS: 5,
         linkCalc: { emergencyThreshold: 1e-5, warningThreshold: 1e-6, valueThresholdBer: 1e-7, jammingRangeKm: 30, channelEncodingScheme: 0 },
         hotLinks: {
@@ -263,6 +262,13 @@ export function createTemplateScenario(): ScenarioDraft {
   }
 }
 
+/** 从原始 1112 对照文本中仅扣除已退役的卫星段，其余内容仍逐字比较。 */
+export function singleSatelliteReference(template: string): string {
+  return template
+    .replace(/^platform_type SHEN_TONG_SAT WSF_PLATFORM\r?\n[\s\S]*?^end_platform_type\r?$/mu, '')
+    .replace(/^platform shentong_sat SHEN_TONG_SAT\r?\n[\s\S]*?^end_platform\r?$/mu, '')
+}
+
 /** 保留拓扑和参数，只改平台编号并将中继排到作业无人机之后，包含编号与实例名冲突。 */
 export function createRenamedTemplateScenario(): ScenarioDraft {
   const draft = structuredClone(createTemplateScenario())
@@ -270,16 +276,17 @@ export function createRenamedTemplateScenario(): ScenarioDraft {
     ['rear_comm_vehicle', 'PLAT-001'],
     ['command_vehicle', 'PLAT-002'],
     ['tiantong_sat', 'SUP-001'],
-    ['shentong_sat', 'SUP-002'],
     ['mission_uav_02', 'PLAT-003'],
     ['mission_uav_03', 'mission_uav_01'],
     ['mission_uav_01', 'PLAT-005'],
     ['jammer_station_01', 'SUP-003'],
     ['jammer_airborne_01', 'SUP-004'],
   ])
-  draft.config.platforms = [...ids].map(([originalId, id]) => ({
-    ...draft.config.platforms.find(platform => platform.id === originalId)!, id,
-  }))
+  draft.config.platforms = [...ids].map(([originalId, id]) => {
+    const platform = draft.config.platforms.find(item => item.id === originalId)
+    if (!platform) throw new Error(`改名夹具找不到原平台 ${originalId}`)
+    return { ...platform, id }
+  })
   for (const link of draft.config.links) {
     link.sourcePlatformId = ids.get(link.sourcePlatformId)!
     link.targetPlatformId = ids.get(link.targetPlatformId)!

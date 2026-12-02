@@ -2,7 +2,7 @@
 import { computed, ref, toRaw, watch } from 'vue'
 import type { Jammer, JammerUiExtension, Link, Platform, ValidationIssue } from '../../contracts/domain-models'
 import { fieldValidationMessage } from '../../features/scenarios/validation-fields'
-import { BARRAGE_BANDWIDTH_OPTIONS_MHZ, JAMMER_CALC_DEFAULTS, JAMMER_MAX_POWER_DBW, JAMMER_MAX_POWER_WATTS, computeJammerEirpDbwFromDbw, computeJammerEirpDbwFromWatts, dbwInputToWatts, formatJammerPowerValue, readJammerBands, readJammerParameters, type ResolvedJammerBandParam, isJammerPlatformType, METERS_PER_KILOMETER, readJammerReleaseRange, SPOT_BANDWIDTH_MHZ, JAMMER_DEFAULTS, wattsToDisplayDbw } from '../../features/scenarios/jammer-settings'
+import { BARRAGE_BANDWIDTH_PRESETS_MHZ, JAMMER_CALC_DEFAULTS, JAMMER_MAX_POWER_DBW, JAMMER_MAX_POWER_WATTS, computeJammerEirpDbwFromDbw, computeJammerEirpDbwFromWatts, dbwInputToWatts, formatJammerPowerValue, readJammerBands, readJammerParameters, type ResolvedJammerBandParam, isJammerPlatformType, METERS_PER_KILOMETER, METERS_PER_NAUTICAL_MILE, readJammerReleaseRange, SPOT_BANDWIDTH_MHZ, JAMMER_DEFAULTS, wattsToDisplayDbw } from '../../features/scenarios/jammer-settings'
 import { jammerPowerUnit, setJammerPowerUnit } from '../../features/scenarios/jammer-power-unit'
 import { scenarioPlatformLabel } from '../../features/scenarios/scenario-basic'
 
@@ -47,15 +47,53 @@ const editor = ref<Jammer | null>(null)
 const uiEditor = ref<JammerUiExtension | null>(null)
 const localError = ref('')
 const validationTick = ref(0)
+/** 新增干扰设备刚打开时不立即展示全量校验错误，仅在编辑具体字段或点击确认后再校验。 */
+const revealValidation = ref(false)
+const touchedFields = ref<Set<string>>(new Set())
+const openedJammer = ref<Jammer | null>(null)
+const TRACKED_TOP_FIELDS = [
+  'id', 'platformId', 'defaultPower', 'eirpDbw', 'antennaGainDbi', 'detectionRange', 'detectionMinimumRange',
+  'jammingRange', 'releaseRange', 'frequency', 'bandwidth', 'type',
+  'radarFrequency', 'radarBandwidth', 'radarPower', 'noiseFigureDb', 'gtDbk', 'txLossDb', 'sweepDutyCycle',
+] as const
+function syncTouchedFields(): void {
+  if (revealValidation.value || !editor.value || !openedJammer.value) return
+  const current = editor.value
+  const initial = openedJammer.value
+  let changed = false
+  const next = new Set(touchedFields.value)
+  for (const key of TRACKED_TOP_FIELDS) {
+    if (!Object.is(current[key], initial[key]) && !next.has(key)) {
+      next.add(key)
+      changed = true
+    }
+  }
+  const currentBands = current.weaponBands ?? []
+  const initialBands = initial.weaponBands ?? []
+  for (let i = 0; i < currentBands.length; i += 1) {
+    const cur = currentBands[i]!
+    const init = initialBands[i]
+    for (const field of ['mode', 'frequency', 'bandwidth', 'spotBandwidthMHz', 'sweepDutyCycle'] as const) {
+      const path = `weaponBands[${i}].${field}`
+      if ((!init || !Object.is(cur[field], init[field])) && !next.has(path)) {
+        next.add(path)
+        changed = true
+      }
+    }
+  }
+  if (changed) touchedFields.value = next
+}
 watch([editor, uiEditor], () => {
   validationTick.value += 1
   localError.value = ''
+  syncTouchedFields()
 }, { deep: true, flush: 'sync' })
 const issues = computed(() => {
   void validationTick.value
   return editor.value && uiEditor.value ? props.validate?.(editor.value, uiEditor.value) ?? [] : []
 })
-const fieldError = (path: string) => fieldValidationMessage(issues.value, path)
+const shouldShowError = (path: string) => revealValidation.value || touchedFields.value.has(path)
+const fieldError = (path: string) => shouldShowError(path) ? fieldValidationMessage(issues.value, path) : ''
 const jammerPlatforms = computed(() => props.platforms.filter(platform => isJammerPlatformType(platform.type)))
 const legacyPlatformId = computed(() => editor.value?.platformId
   && !jammerPlatforms.value.some(platform => platform.id === editor.value?.platformId) ? editor.value.platformId : '')
@@ -295,12 +333,15 @@ function setCalcField(key: (typeof calcFields)[number]['key'], value: number | n
 }
 /** 必填数值项在界面先行拦截，避免清空后仍能确认。 */
 function requiredNumberError(field: 'eirpDbw' | 'antennaGainDbi', label: string): string {
+  if (!shouldShowError(field)) return ''
   return editor.value === null || (editor.value[field] !== undefined && Number.isFinite(editor.value[field])) ? '' : `请填写${label}。`
 }
 function bandFieldError(index: number, field: 'frequency' | 'bandwidth' | 'spotBandwidthMHz' | 'sweepDutyCycle', label: string): string {
-  const direct = fieldError(`weaponBands[${index}].${field}`)
+  const path = `weaponBands[${index}].${field}`
+  const direct = fieldError(path)
     || (index === 0 && (field === 'frequency' || field === 'bandwidth') ? fieldError(field) : '')
   if (direct) return direct
+  if (!shouldShowError(path)) return ''
   const band = weaponBands.value[index]
   if (!band || !Number.isFinite(band[field])) return `请填写${label}。`
   if (field === 'spotBandwidthMHz' && band.mode === 'SPOT' && band.spotBandwidthMHz <= 0) return '瞄准带宽必须大于 0 MHz。'
@@ -326,6 +367,7 @@ function alignFrequency(index: number, linkId: string | undefined): void {
 /** 确认干扰设备及界面扩展的临时副本；处理中、锁定时禁止提交。 */
 function apply(): void {
   if (props.pending || props.locked || editor.value === null || uiEditor.value === null) return
+  revealValidation.value = true
   const powerReady = typeof editor.value.defaultPower === 'number' && Number.isFinite(editor.value.defaultPower) && editor.value.defaultPower > 0
   if (!powerReady) {
     localError.value = '干扰功率必须大于 0 W。'
@@ -398,7 +440,11 @@ function setPlannedFrame(field: 'plannedStartFrame' | 'plannedStopFrame', value:
 
 watch(() => props.modelValue, (visible) => {
   if (!visible) return
-  editor.value = props.jammer === null ? null : readJammerParameters(structuredClone(toRaw(props.jammer)))
+  revealValidation.value = props.editing
+  touchedFields.value = new Set()
+  const nextEditor = props.jammer === null ? null : readJammerParameters(structuredClone(toRaw(props.jammer)))
+  openedJammer.value = nextEditor === null ? null : structuredClone(nextEditor)
+  editor.value = nextEditor
   uiEditor.value = props.uiExtension === null ? null : structuredClone(toRaw(props.uiExtension))
   alignedLinkIds.value = {}
   customSpotBandwidths.value = {}
@@ -442,7 +488,10 @@ watch(() => props.modelValue, (visible) => {
         <div class="link-editor-grid">
           <el-form-item required label="探测范围（km）" :error="fieldError('detectionRange')">
             <el-input-number v-model="detectionRangeKm" controls-position="right" data-testid="jammer-range" />
-            <small :class="{ 'field-hint--hidden': !!fieldError('detectionRange') }" class="field-hint">范围 1～100 km；须大于侦测最小距离。</small>
+            <small :class="{ 'field-hint--hidden': !!fieldError('detectionRange') }" class="field-hint">
+              <span v-if="Number.isFinite(editor.detectionRange) && editor.detectionRange > 0">约 {{ Number((editor.detectionRange / METERS_PER_NAUTICAL_MILE).toFixed(2)) }} 海里。</span>
+              范围 1～100 km；须大于侦测最小距离。
+            </small>
           </el-form-item>
           <el-form-item required label="侦测最小距离（km）" :error="fieldError('detectionMinimumRange')">
             <el-input-number v-model="detectionMinimumRangeKm" :min="validate ? undefined : 0" :step="0.1" controls-position="right" data-testid="jammer-detection-minimum-range" />
@@ -548,7 +597,7 @@ watch(() => props.modelValue, (visible) => {
                   @input="index === 0 && emit('bandwidth-input', $event)" />
                 <div v-if="band.mode === 'BARRAGE'" class="jammer-bandwidth-presets" role="group" aria-label="宽带压制快捷带宽">
                   <el-button
-                    v-for="preset in BARRAGE_BANDWIDTH_OPTIONS_MHZ"
+                    v-for="preset in BARRAGE_BANDWIDTH_PRESETS_MHZ"
                     :key="preset"
                     size="small"
                     :type="band.bandwidth === preset ? 'primary' : 'default'"

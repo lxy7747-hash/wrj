@@ -30,12 +30,17 @@ const emit = defineEmits<{
   'update:dialogVisible': [visible: boolean]
 }>()
 const settings = computed(() => readLinkSettings({ platforms: props.platforms, linkSettings: props.modelValue }))
-const satellites = [{ value: 'TIANTONG', label: '天通卫星' }, { value: 'SHENTONG', label: '神通卫星' }] as const
+const satellites = [{ value: 'TIANTONG', label: '天通卫星' }] as const
 
-/** 单选本场景使用的卫星；type 为天通或神通，同步两个底层开关且不删除卫星实体。 */
-function selectSatellite(type: SatelliteType): void {
-  if (props.disabled || !props.platforms.some(p => p.type === 'COMMUNICATION_SATELLITE' && p.satelliteType === type)) return
-  emit('update:modelValue', { ...settings.value, enabledSatellites: { TIANTONG: type === 'TIANTONG', SHENTONG: type === 'SHENTONG' } })
+/** 选择或停用本场景的通信卫星（当前仅保留天通卫星）；同步底层开关且不删除卫星实体。 */
+function selectSatellite(type?: SatelliteType | ''): void {
+  if (props.disabled) return
+  if (!type) {
+    emit('update:modelValue', { ...settings.value, enabledSatellites: { TIANTONG: false } })
+    return
+  }
+  if (!props.platforms.some(p => p.type === 'COMMUNICATION_SATELLITE' && p.satelliteType === type)) return
+  emit('update:modelValue', { ...settings.value, enabledSatellites: { TIANTONG: true } })
 }
 
 /** 保存冷却秒数；清空值保留为非法数值供整体校验阻断，避免静默改回默认值。 */
@@ -96,25 +101,17 @@ const thresholdRows = computed(() => thresholdFields.map(field => ({
 const manualThresholds = ref<Partial<Record<ThresholdKey, boolean>>>({})
 
 function isThresholdEnabled(key: ThresholdKey): boolean {
-  if (manualThresholds.value[key] === true) return true
-  const current = linkCalc.value[key]
-  if (!Number.isFinite(current) || current !== LINK_CALC_DEFAULTS[key]) return true
-  return Boolean(props.fieldMessage?.(`linkCalc.${key}`))
+  return manualThresholds.value[key] !== false || linkCalc.value[key] !== LINK_CALC_DEFAULTS[key]
+    || Boolean(props.fieldMessage?.(`linkCalc.${key}`))
 }
 
-const enabledThresholdCount = computed(() => thresholdFields.filter(field => isThresholdEnabled(field.key)).length)
+const customThresholdCount = computed(() => thresholdFields.filter(({ key }) => linkCalc.value[key] !== LINK_CALC_DEFAULTS[key]).length)
 
 function toggleThreshold(key: ThresholdKey, enabled: string | number | boolean): void {
   if (props.disabled) return
-  if (enabled === true) {
-    manualThresholds.value = { ...manualThresholds.value, [key]: true }
-  } else {
-    const next = { ...manualThresholds.value }
-    delete next[key]
-    manualThresholds.value = next
-    if (linkCalc.value[key] !== LINK_CALC_DEFAULTS[key] || !Number.isFinite(linkCalc.value[key])) {
-      updateLinkCalc({ [key]: LINK_CALC_DEFAULTS[key] })
-    }
+  manualThresholds.value[key] = enabled === true
+  if (enabled !== true && linkCalc.value[key] !== LINK_CALC_DEFAULTS[key]) {
+    updateLinkCalc({ [key]: LINK_CALC_DEFAULTS[key] })
   }
 }
 
@@ -486,8 +483,8 @@ defineExpose({ revealField })
         <h4 id="link-global-base-title" class="link-settings__card-title">基础与全局参数</h4>
         <div class="link-settings__base-grid">
           <el-form-item label="本场景选用卫星" :error="fieldMessage?.('enabledSatellites') ?? ''">
-            <el-select :model-value="settings.enabledSatellites.TIANTONG ? 'TIANTONG' : settings.enabledSatellites.SHENTONG ? 'SHENTONG' : undefined"
-              placeholder="请先在节点配置中配置卫星" aria-label="本场景选用卫星" data-testid="link-relay-satellite" style="width: 100%" @change="selectSatellite">
+            <el-select :model-value="settings.enabledSatellites.TIANTONG ? 'TIANTONG' : undefined" clearable
+              placeholder="请先在节点配置中配置天通卫星" aria-label="本场景选用卫星" data-testid="link-relay-satellite" style="width: 100%" @change="selectSatellite">
               <el-option v-for="satellite in satellites" :key="satellite.value" :value="satellite.value" :label="satellite.label"
                 :disabled="!platforms.some(p => p.type === 'COMMUNICATION_SATELLITE' && p.satelliteType === satellite.value)" />
             </el-select>
@@ -517,15 +514,15 @@ defineExpose({ revealField })
       <details class="link-settings__disclosure scenario-advanced" data-testid="link-strategy-advanced" :open="expanded.strategy"
         @toggle="toggleSection('strategy', $event)">
         <summary>
-          <span>选路稳定性与标定参数</span>
-          <el-tag class="link-settings__summary-status" size="small" :type="enabledThresholdCount > 0 ? 'primary' : 'info'" effect="plain">
-            {{ enabledThresholdCount > 0 ? `已启用 ${enabledThresholdCount} 项标定` : '默认参数' }}
+          <span>链路质量门限与切换策略</span>
+          <el-tag class="link-settings__summary-status" size="small" :type="customThresholdCount > 0 ? 'primary' : 'info'" effect="plain">
+            {{ customThresholdCount > 0 ? `已自定义 ${customThresholdCount} 项门限` : '默认参数' }}
           </el-tag>
         </summary>
         <div v-if="expanded.strategy" class="link-settings__disclosure-body link-settings__strategy-body">
-          <section class="link-settings__subgroup" aria-label="设备失效标定门限">
+          <section class="link-settings__subgroup" aria-label="误码率（BER）判定门限">
             <div class="link-settings__subgroup-head">
-              <span class="link-settings__subgroup-title">设备失效标定门限</span>
+              <span class="link-settings__subgroup-title">误码率（BER）判定门限</span>
               <small class="link-settings__hint">误码率（BER）越小通信质量越好；关闭开关时使用默认值（满足 紧急 ≥ 告警 ≥ 质量）</small>
             </div>
             <div class="link-settings__ber-scale" :class="{ 'is-invalid': !thresholdScale.ordered }" data-testid="link-calc-ber-scale">
@@ -594,8 +591,8 @@ defineExpose({ revealField })
             </div>
           </section>
 
-          <section class="link-settings__subgroup" aria-label="防抖与稳定性">
-            <div class="link-settings__subgroup-title">防抖与稳定性</div>
+          <section class="link-settings__subgroup" aria-label="切换防抖与稳定性">
+            <div class="link-settings__subgroup-title">切换防抖与稳定性</div>
             <div class="link-settings__rule-grid">
               <el-form-item label="防乒乓滞回时间（秒）" :error="fieldMessage?.('switchCooldownS') ?? ''">
                 <el-input-number :model-value="settings.switchCooldownS" :min="fieldMessage ? undefined : 0" :step="1" controls-position="right"

@@ -263,10 +263,14 @@ watch(templateMaintenanceVisible, (visible) => {
       :show-close="!templatePending"
       @update:model-value="!$event && (templateEdit = null)"
     >
-      <el-form v-if="templateEdit" label-position="top" data-testid="template-source-dialog" @submit.prevent="saveTemplateSource">
-        <el-form-item v-if="templateEdit.target" label="目标模板">
-          <span>{{ templateEdit.target.name }} · 版本 {{ templateEdit.target.version }}</span>
-        </el-form-item>
+      <el-form v-if="templateEdit" class="template-source-form" label-position="top" data-testid="template-source-dialog" @submit.prevent="saveTemplateSource">
+        <div v-if="templateEdit.target" class="template-target-card">
+          <span class="template-target-card__label">目标模板</span>
+          <div class="template-target-card__main">
+            <strong>{{ templateEdit.target.name }}</strong>
+            <span class="template-target-card__version">版本 {{ templateEdit.target.version }}</span>
+          </div>
+        </div>
         <el-form-item label="场景来源" required>
           <el-select
             v-model="templateEdit.sourceKey"
@@ -288,9 +292,9 @@ watch(templateMaintenanceVisible, (visible) => {
           {{ canReadScenes ? '暂无已保存场景。' : '当前账号无场景列表访问权限。' }}
         </p>
         <el-form-item v-if="!templateEdit.target" label="模板名称" required>
-          <el-input v-model="templateEdit.name" :disabled="templatePending" data-testid="template-source-name" />
+          <el-input v-model="templateEdit.name" placeholder="请输入模板名称" :disabled="templatePending" data-testid="template-source-name" />
         </el-form-item>
-        <p v-else class="maintenance-note">更新会以所选场景替换模板内容，并生成新版本。</p>
+        <p v-else class="maintenance-note maintenance-note--callout">更新会以所选场景替换模板内容，并生成新版本。</p>
         <el-alert v-if="templateState === 'ERROR' && templateResultMessage" type="error" :closable="false" :title="templateResultMessage" />
       </el-form>
       <template #footer>
@@ -309,7 +313,13 @@ watch(templateMaintenanceVisible, (visible) => {
 
     <el-dialog :model-value="templateExport !== null" :title="templateExport?.title ?? '导出预览'" width="min(760px, calc(100vw - 2rem))" append-to-body
       @update:model-value="!$event && (templateExport = null)">
-      <pre v-if="templateExport" class="template-json" data-testid="template-export-preview" tabindex="0" aria-label="模板 JSON 预览">{{ templateExport.json }}</pre>
+      <div v-if="templateExport" class="template-export-shell">
+        <div class="template-export-bar">
+          <code class="template-export-filename">{{ templateExport.filename }}</code>
+          <span class="template-export-meta">JSON 快照预览</span>
+        </div>
+        <pre class="template-json" data-testid="template-export-preview" tabindex="0" aria-label="模板 JSON 预览">{{ templateExport.json }}</pre>
+      </div>
       <template #footer>
         <el-button data-testid="close-template-export" @click="templateExport = null">关闭</el-button>
         <el-button type="primary" data-testid="download-template-json" @click="downloadTemplateJson">下载 JSON</el-button>
@@ -346,6 +356,7 @@ watch(templateMaintenanceVisible, (visible) => {
 <style scoped>
 .admin-page {
   display: grid;
+  align-content: start;
   min-width: 0;
   gap: var(--space-4, 1rem);
   padding-top: var(--space-3, 0.75rem) !important;
@@ -353,10 +364,80 @@ watch(templateMaintenanceVisible, (visible) => {
 
 .template-maintenance-page { align-content: start; }
 
+.template-source-form {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.template-target-card {
+  display: grid;
+  gap: 0.3rem;
+  margin-bottom: 0.75rem;
+  padding: 0.7rem 0.9rem;
+  border: 1px solid color-mix(in srgb, var(--console-border, var(--el-border-color)) 85%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--console-surface-muted, rgba(13, 27, 42, 0.55)) 75%, transparent);
+}
+
+.template-target-card__label {
+  color: var(--console-text-muted, var(--el-text-color-secondary));
+  font-size: 12px;
+}
+
+.template-target-card__main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.template-target-card__version {
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  background: rgba(14, 116, 144, 0.2);
+  color: #7dd3fc;
+  font-size: 12px;
+}
+
 .maintenance-note {
   margin: 0 0 0.85rem;
   color: var(--el-text-color-secondary);
   font-size: 13px;
+}
+
+.maintenance-note--callout {
+  padding: 0.65rem 0.85rem;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--console-cyan, #44d2ff) 25%, var(--console-border, var(--el-border-color)));
+  background: color-mix(in srgb, var(--console-cyan, #44d2ff) 7%, transparent);
+}
+
+.template-export-shell {
+  border: 1px solid var(--console-border, var(--el-border-color));
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.template-export-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.55rem 0.9rem;
+  border-bottom: 1px solid var(--console-border, var(--el-border-color));
+  background: color-mix(in srgb, var(--console-surface-muted, rgba(13, 27, 42, 0.6)) 85%, transparent);
+}
+
+.template-export-filename {
+  font-family: Consolas, "SFMono-Regular", monospace;
+  font-size: 12.5px;
+  color: var(--console-cyan, #44d2ff);
+}
+
+.template-export-meta {
+  font-size: 12px;
+  color: var(--console-text-muted, var(--el-text-color-secondary));
 }
 
 .template-json {
@@ -364,10 +445,9 @@ watch(templateMaintenanceVisible, (visible) => {
   margin: 0;
   overflow: auto;
   padding: 0.9rem;
-  border: 1px solid var(--el-border-color);
-  border-radius: 6px;
   background: var(--el-fill-color-light);
   color: var(--el-text-color-primary);
+  font-family: Consolas, "SFMono-Regular", monospace;
   font-size: 12px;
   line-height: 1.55;
 }

@@ -25,6 +25,26 @@ function preview(json = mappingBody, eol = '\n'): string {
 }
 
 describe('生成验收证据索引', () => {
+  it('使用入口 TXT 的 UTC 起止时刻；按块区分真实更新周期和场景步长快照', () => {
+    const manifest = { entry: 'setup.txt', executionStatus: {
+      emitted: ['scenario.startTime', 'scenario.duration'].map(fieldPath => ({ fieldPath, detail: '已生成' })),
+      retainedSnapshot: [{ fieldPath: 'scenario.timeStep', detail: '配置值' }], dependencyUnconfirmed: [],
+    } }
+    const source = ['// ===== setup.txt =====', 'start_date dec 31 2026', 'start_time 23:59:50', 'end_time 0.5 min',
+      '// ===== lines.txt =====', 'mover TEST', '// update_interval 99 sec', 'update_interval 0.5 sec', 'end_mover',
+      'processor other', 'update_interval 3 sec', 'end_processor', 'processor link_calc TEST', 'update_interval 4 sec', 'end_processor',
+      preview(JSON.stringify(manifest, null, 2))].join('\n')
+    const rows = readScriptAcceptanceReview(source)!
+    expect(rows.map(row => [row.label, row.detail, row.location?.fileName])).toEqual([
+      ['仿真开始时刻', '2026-12-31 23:59:50 UTC', 'setup.txt'],
+      ['仿真结束时刻', '2027-01-01 00:00:20 UTC（总时长 0.5 分钟）', 'setup.txt'],
+      ['平台运动更新步长', '0.5 秒', 'lines.txt'], ['链路计算周期', '4 秒', 'lines.txt'],
+      ['场景配置时间步长', '配置值', 'mapping.json'],
+    ])
+    for (const incomplete of ['// start_time 23:59:50', 'start_time 12:00:00\nstart_time 13:00:00']) {
+      expect(readScriptAcceptanceReview(source.replace('start_time 23:59:50', incomplete))?.[1]?.label).not.toBe('仿真结束时刻')
+    }
+  })
   it('仅索引正确的状态数组，保留重复路径的精确独立行号，兼容 CRLF', () => {
     const review = readScriptAcceptanceReview(preview(mappingBody, '\r\n'))!
     expect(review.map(({ status: entryStatus, group }) => [entryStatus, group])).toEqual([

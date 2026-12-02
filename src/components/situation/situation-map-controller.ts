@@ -25,7 +25,7 @@ import {
 } from '../../features/situation/file-message-links'
 import type { LiveMessageFlowLane } from '../../features/situation/live-message-flows'
 import type { EngineLinkHover } from '../../features/situation/engine-link-hover'
-import type { SituationMapLink } from '../../features/situation/engine-link-statuses'
+import { engineSegmentDisplayStatus, inferEngineSegmentMedium, type SituationMapLink } from '../../features/situation/engine-link-statuses'
 import type { ConfiguredLinkSwitchState } from '../../features/situation/engine-route-highlights'
 export type { SituationMapLink } from '../../features/situation/engine-link-statuses'
 export type { ConfiguredLinkSwitchState } from '../../features/situation/engine-route-highlights'
@@ -416,7 +416,11 @@ export function createSituationMapController(options: SituationMapControllerOpti
       livePathCache.clear()
       return
     }
-    liveFlowLayer.update(collectLiveFlowPaths(currentNodes, liveMessageFlows, livePathCache), liveFlowPlaying)
+    const allowedHops = visibleLiveFlowHops(configuredLinks, configuredLinkStatuses, currentNodes)
+    const alignedFlows = liveMessageFlows.filter(lane =>
+      allowedHops.has(JSON.stringify([lane.type, ...[lane.sourcePlatformId, lane.targetPlatformId].sort()])),
+    )
+    liveFlowLayer.update(collectLiveFlowPaths(currentNodes, alignedFlows, livePathCache), liveFlowPlaying)
   }
 
   /**
@@ -465,7 +469,7 @@ export function createSituationMapController(options: SituationMapControllerOpti
       renderBusinessLayers()
       options.onSelectConfiguredLink?.(...selection)
     }, configuredLinkStatuses, configuredLinkSwitches, options.selectNearbyLinks,
-    options.separateLinkDirections ? map?.getZoom() ?? MAP_CONFIG.defaults.zoom : undefined)
+    options.separateLinkDirections ? map?.getZoom() ?? MAP_CONFIG.defaults.zoom : undefined, engineFrame)
   }
 
   /** 根据当前联动目标重绘节点、链路和干扰范围的唯一高亮态。 */
@@ -702,8 +706,10 @@ export function createSituationMapController(options: SituationMapControllerOpti
       const sourceChanged = Boolean(configuredLinks) !== Boolean(links)
       if (sourceChanged) clearJammerVisualMemory(jammerVisualMemory)
       configuredLinks = links
-      if (!currentFrame) renderBusinessLayers()
-      if (sourceChanged) renderSceneLiveFlows()
+      if (!currentFrame) {
+        renderBusinessLayers()
+        renderSceneLiveFlows()
+      }
     },
     setFocusLinks(links): void {
       focusLinks = links
@@ -711,7 +717,10 @@ export function createSituationMapController(options: SituationMapControllerOpti
     setConfiguredLinkStatuses(statuses): void {
       if (!map) return
       configuredLinkStatuses = statuses
-      if (!currentFrame) renderBusinessLayers()
+      if (!currentFrame) {
+        renderBusinessLayers()
+        renderSceneLiveFlows()
+      }
     },
     setConfiguredLinkSwitches(switches): void {
       if (!map) return
@@ -1912,6 +1921,7 @@ function mapQualityBadge(forward?: UiLinkStatus, reverse?: UiLinkStatus, paired?
   const combined = combineDirectionStatuses(forward, reverse)
   if (combined !== 'DOWN' && combined !== 'DEGRADED') return undefined
   const variant = combined === 'DOWN' ? 'down' : 'degraded'
+  if (paired && forward === 'DOWN' && reverse === 'DOWN') return { text: '双向中断', variant }
   if (!paired || forward === reverse) return { text: LINK_STATUS_LABELS[combined], variant }
   const parts = [
     forward === 'DOWN' || forward === 'DEGRADED' ? `前向${LINK_STATUS_LABELS[forward]}` : '',
@@ -1970,7 +1980,7 @@ function configuredConnectionPath(
   platforms: ReadonlyMap<string, SituationMapNode>,
   hopEdges = expandConfiguredHopEdges(allLinks, platforms),
   layout?: { zoom: number; lanes: ReadonlyMap<string, string[]> },
-): { legs: { key: string; points: L.LatLngTuple[]; separated?: true }[]; nodeNames: string[] } | null {
+): { legs: { key: string; points: L.LatLngTuple[]; fromId: string; toId: string; separated?: true }[]; nodeNames: string[] } | null {
   const source = platforms.get(link.sourcePlatformId)
   const target = platforms.get(link.targetPlatformId)
   if (!source || !target) return null
@@ -1983,12 +1993,16 @@ function configuredConnectionPath(
       return {
         key: JSON.stringify([link.type, ...endpoints, link.direction]),
         points: sampleSeparatedConnectionCurve(from, to, midpointOffset, layout.zoom, nodes),
+        fromId: from.platformId,
+        toId: to.platformId,
         separated: true as const,
       }
     }
     return {
       key: JSON.stringify([link.type, ...endpoints]),
       points: sampleConnectionCurve(from, to, connectionCurveOffset(from, to, link.type, hopEdges), nodes),
+      fromId: from.platformId,
+      toId: to.platformId,
     }
   }
   const relay = link.relayPlatformId ? platforms.get(link.relayPlatformId) : undefined
@@ -2016,13 +2030,13 @@ function mapRouteChange(link: Link, reverse: Link | undefined, switches?: Readon
   const back = reverse && changed(reverse.id)
   const state = forward ?? back
   if (!state) return undefined
-  if (!reverse || forward === back) return { state, text: `已${labels[state]}` }
+  if (!reverse || forward === back) return { state, text: state === 'BEFORE' ? '旧路径 · 已切出' : '已切入' }
   const text = [forward && `前向${labels[forward]}`, back && `返向${labels[back]}`].filter(Boolean).join(' · ')
   return { state: forward && back ? 'MIXED' as const : state, text }
 }
 
 function renderConfiguredLinks(group: L.LayerGroup, nodes: SituationMapNode[], configuredLinks: SituationMapLink[], selectedId: string, onSelect: (link: Link, reverse?: Link) => void,
-  statuses?: ReadonlyMap<string, UiLinkStatus>, switches?: ReadonlyMap<string, ConfiguredLinkSwitchState>, keyboardOnlyMarker?: boolean, directionZoom?: number): void {
+  statuses?: ReadonlyMap<string, UiLinkStatus>, switches?: ReadonlyMap<string, ConfiguredLinkSwitchState>, keyboardOnlyMarker?: boolean, directionZoom?: number, engineFrame?: EngineFrameSnapshot | null): void {
   const platforms = new Map(nodes.map(node => [node.platformId, node]))
   const matches = directionZoom === undefined ? undefined : matchingConfiguredDirections(configuredLinks)
   const merged = new Set(matches?.values())
@@ -2040,10 +2054,11 @@ function renderConfiguredLinks(group: L.LayerGroup, nodes: SituationMapNode[], c
     const enabled = link.enabled !== false || (reverse !== undefined && reverse.enabled !== false)
     const switching = mapRouteChange(link, reverse, switches)
     const selected = selectedId === link.id || selectedId === reverse?.id
-    // 共用段优先显示选中和切换高亮，其次显示启用链路及正常样式。
+    // 共用段优先显示选中和正常切入/正常在用链路，避免单条受扰中断或已切出的旧路径把正常共用干线染红。
     const hasAbnormalStatus = status !== undefined && status !== 'UP'
-    let priority = !enabled ? 0 : hasAbnormalStatus ? 1 : 2
-    if (switching) priority = 3
+    const isSwitchedOutOnly = switching?.state === 'BEFORE'
+    let priority = !enabled ? 0 : (hasAbnormalStatus || isSwitchedOutOnly) ? 1 : 2
+    if (switching && !isSwitchedOutOnly && !hasAbnormalStatus) priority = 3
     if (selected) priority = 4
     for (const { key } of path.legs) {
       const owner = owners.get(key)
@@ -2058,18 +2073,56 @@ function renderConfiguredLinks(group: L.LayerGroup, nodes: SituationMapNode[], c
     if (!lastLeg) return []
     const points = legs.flatMap((leg, index) => index === 0 ? leg.points : leg.points.slice(1))
     const shared = legs.some(leg => owners.get(leg.key)?.shared)
-    const style = status === 'DOWN' ? DOWN_LINK_STYLE : status && status !== 'UP' ? UNAVAILABLE_LINK_STYLE : LINK_TYPE_STYLES[link.type]
-    const linkName = `${reverse ? '前向 / 返向' : link.id} · ${LINK_TYPE_LABELS[link.type]}`
+    const styleForStatus = (value?: UiLinkStatus) => value === 'DOWN'
+      ? DOWN_LINK_STYLE
+      : value && value !== 'UP'
+        ? UNAVAILABLE_LINK_STYLE
+        : LINK_TYPE_STYLES[link.type]
+    const style = styleForStatus(status)
+    const linkName = `${reverse ? '前向 / 返向' : (link.displayLabel ?? link.id)} · ${LINK_TYPE_LABELS[link.type]}`
     const routeLabel = path.nodeNames.join(reverse ? ' ↔ ' : ' → ')
-    const statusLabel = reverse && forwardStatus !== reverseStatus
-      ? `前向：${forwardStatus ? LINK_STATUS_LABELS[forwardStatus] : '暂无数据'} · 返向：${reverseStatus ? LINK_STATUS_LABELS[reverseStatus] : '暂无数据'}`
+    const forwardOut = switches?.get(link.id) === 'BEFORE'
+    const reverseOut = !!reverse && switches?.get(reverse.id) === 'BEFORE'
+    const oldPath = forwardOut && (!reverse || reverseOut)
+    const directionLabel = (out: boolean, value?: UiLinkStatus) => out ? '已切出' : value ? LINK_STATUS_LABELS[value] : '暂无数据'
+    const statusLabel = oldPath ? '旧路径 · 已切出' : reverse && (forwardStatus !== reverseStatus || forwardOut !== reverseOut)
+      ? `前向：${directionLabel(forwardOut, forwardStatus)} · 返向：${directionLabel(reverseOut, reverseStatus)}`
       : status ? `质量判定：${LINK_STATUS_LABELS[status]}` : '暂无运行数据'
-    const qualityBadge = mapQualityBadge(forwardStatus, reverseStatus, Boolean(reverse))
+    const qualityBadge = mapQualityBadge(forwardOut ? undefined : forwardStatus, reverseOut ? undefined : reverseStatus, Boolean(reverse))
     const badge: ConnectionDrawing['badge'] = qualityBadge
       ? { ...qualityBadge, text: [qualityBadge.text, switching?.text].filter(Boolean).join(' · ') }
       : switching && { text: switching.text, variant: switching.state === 'BEFORE' ? 'switch-before' : 'switch-after' }
     const fullPath = link.hover?.path
     const hoverSegments = [...(link.hover?.segments ?? []), ...(reverse?.hover?.segments ?? [])]
+    const legStatusOf = (leg: (typeof legs)[number]): UiLinkStatus | undefined => {
+      if (legs.length <= 1 || !status || status === 'UP') return status
+      const resolveDirectionalLeg = (
+        fromId: string,
+        toId: string,
+        dirLink: SituationMapLink,
+        fallback: UiLinkStatus | undefined,
+      ): UiLinkStatus | undefined => {
+        const hoverMatched = (dirLink.hover?.segments ?? []).filter((seg): seg is NonNullable<typeof seg> => Boolean(
+          seg && seg.sourcePlatformId === fromId && seg.targetPlatformId === toId,
+        ))
+        const frameMatched = hoverMatched.length > 0 ? hoverMatched : (engineFrame?.links ?? []).filter(seg => {
+          if (seg.sourcePlatformId !== fromId || seg.targetPlatformId !== toId) return false
+          if (seg.linkIds.includes(dirLink.id) || seg.linkId === dirLink.id) return true
+          const medium = inferEngineSegmentMedium(seg.sourcePort, seg.targetPort)
+          if (!medium || medium.type !== dirLink.type) return false
+          return dirLink.type !== 'DATALINK' || !medium.band || medium.band === (dirLink.band ?? 'C')
+        })
+        if (!frameMatched.length) return fallback
+        const resolved = frameMatched.map(seg => engineSegmentDisplayStatus(seg))
+        if (resolved.includes('DOWN')) return 'DOWN'
+        if (resolved.includes('DEGRADED')) return 'DEGRADED'
+        if (resolved.every(value => value === 'UP')) return 'UP'
+        return fallback
+      }
+      const legFwd = resolveDirectionalLeg(leg.fromId, leg.toId, link, forwardStatus)
+      const legRev = reverse ? resolveDirectionalLeg(leg.toId, leg.fromId, reverse, reverseStatus) : undefined
+      return combineDirectionStatuses(legFwd, legRev) ?? status
+    }
     const hoverJamming = summarizeHoverJammingLines(hoverSegments.length ? hoverSegments : undefined, (platformId, engineName) => {
       if (platformId && platforms.has(platformId)) return platforms.get(platformId)!.name
       if (engineName) {
@@ -2083,41 +2136,72 @@ function renderConfiguredLinks(group: L.LayerGroup, nodes: SituationMapNode[], c
       }
       return platformId ?? '干扰源'
     })
+    const baseTooltip = oldPath ? [linkName, routeLabel, statusLabel, '点击查看最后一次链路质量'].join('\n') : reverse ? [
+      linkName,
+      routeLabel,
+      statusLabel,
+      hoverJamming.jammingLoss ? `干扰损耗：${hoverJamming.jammingLoss}` : '',
+      hoverJamming.jammingSource ? `干扰源：${hoverJamming.jammingSource}` : '',
+      '点击查看前向 / 返向详情',
+    ].filter(Boolean).join('\n')
+      : linkHoverText(linkName, fullPath?.platformIds.map(id => platforms.get(id)?.name ?? id).join(' → ') ?? routeLabel, {
+      ...fullPath?.quality,
+      direction: link.direction,
+      segmentMargin: segmentHoverMetric(link.hover?.segments, path.nodeNames, 'marginDb', ' dB'),
+      segmentDelay: segmentHoverMetric(link.hover?.segments, path.nodeNames, 'delayMs', ' ms'),
+      distanceM: fullPath ? fullPath.distanceM : link.distanceM,
+      ...hoverJamming,
+    })
+    const baseName = `${shared ? '共用连线 · ' : ''}${linkName} · ${routeLabel}；配置${!enabled ? '停用' : '启用'}；${statusLabel}${switching && !oldPath ? `；最近一次切换：${switching.text}` : ''}`
+    const baseClassName = [
+      'situation-map-configured-link',
+      reverse || legs.some(leg => leg.separated) ? 'situation-map-configured-link--directional' : '',
+    ].filter(Boolean).join(' ')
+    const selectHandler = () => {
+      if (!reverse) { onSelect(link); return }
+      if (linkStatusSeverity(reverseStatus) > linkStatusSeverity(forwardStatus)) onSelect(reverse, link)
+      else onSelect(link, reverse)
+    }
+    const legStatuses = legs.map(legStatusOf)
+    const hasSplitHopStyles = legs.length > 1 && new Set(legStatuses.map(value => value === 'DOWN' ? 'DOWN' : value && value !== 'UP' ? 'WARN' : 'OK')).size > 1
+    if (hasSplitHopStyles) {
+      let badgeLegIndex = legs.length - 1
+      for (let i = legs.length - 1; i >= 0; i -= 1) {
+        if (legStatuses[i] !== undefined && legStatuses[i] !== 'UP') {
+          badgeLegIndex = i
+          break
+        }
+      }
+      return legs.map((leg, index) => ({
+        id: `configured:${link.id}:leg-${index}`,
+        points: leg.points,
+        hitPoint: leg.points[Math.floor(leg.points.length / 2)]!,
+        tooltipText: baseTooltip,
+        name: baseName,
+        style: {
+          ...styleForStatus(legStatuses[index]),
+          weight: selected || switching?.state === 'AFTER' ? 5 : 3,
+          opacity: !enabled ? 0.35 : switching?.state === 'BEFORE' ? 0.55 : 0.85,
+          className: baseClassName,
+        },
+        badge: index === badgeLegIndex ? badge : undefined,
+        hitClass: 'situation-map-configured-link-hit',
+        select: selectHandler,
+      }))
+    }
     return [{
       id: `configured:${link.id}`, points, hitPoint: lastLeg.points[Math.floor(lastLeg.points.length / 2)]!,
-      tooltipText: reverse ? [
-        linkName,
-        routeLabel,
-        statusLabel,
-        hoverJamming.jammingLoss ? `干扰损耗：${hoverJamming.jammingLoss}` : '',
-        hoverJamming.jammingSource ? `干扰源：${hoverJamming.jammingSource}` : '',
-        '点击查看前向 / 返向详情',
-      ].filter(Boolean).join('\n')
-        : linkHoverText(linkName, fullPath?.platformIds.map(id => platforms.get(id)?.name ?? id).join(' → ') ?? routeLabel, {
-        ...fullPath?.quality,
-        direction: link.direction,
-        segmentMargin: segmentHoverMetric(link.hover?.segments, path.nodeNames, 'marginDb', ' dB'),
-        segmentDelay: segmentHoverMetric(link.hover?.segments, path.nodeNames, 'delayMs', ' ms'),
-        distanceM: fullPath ? fullPath.distanceM : link.distanceM,
-        ...hoverJamming,
-      }),
-      name: `${shared ? '共用连线 · ' : ''}${linkName} · ${routeLabel}；配置${!enabled ? '停用' : '启用'}；${statusLabel}${switching ? `；最近一次切换：${switching.text}` : ''}`,
+      tooltipText: baseTooltip,
+      name: baseName,
       style: {
         ...style,
         weight: selected || switching?.state === 'AFTER' ? 5 : 3,
         opacity: !enabled ? 0.35 : switching?.state === 'BEFORE' ? 0.55 : 0.85,
-        className: [
-          'situation-map-configured-link',
-          reverse || legs.some(leg => leg.separated) ? 'situation-map-configured-link--directional' : '',
-        ].filter(Boolean).join(' '),
+        className: baseClassName,
       },
       badge,
       hitClass: 'situation-map-configured-link-hit',
-      select: () => {
-        if (!reverse) { onSelect(link); return }
-        if (linkStatusSeverity(reverseStatus) > linkStatusSeverity(forwardStatus)) onSelect(reverse, link)
-        else onSelect(link, reverse)
-      },
+      select: selectHandler,
     }]
   }), keyboardOnlyMarker)
 }
@@ -2214,6 +2298,40 @@ function renderMessageLinks(group: L.LayerGroup, nodes: SituationMapNode[], link
   renderFlowSpecs(flowGroup, flowSpecs)
 }
 
+/** 仅允许在当前地图可见且未中断的跳段上叠加流向动画，避免无连线区域凭空播放流星。 */
+function visibleLiveFlowHops(
+  links: readonly SituationMapLink[],
+  statuses: ReadonlyMap<string, UiLinkStatus> | undefined,
+  nodes: readonly SituationMapNode[],
+): Set<string> {
+  const hops = new Set<string>()
+  const nodeIds = new Set(nodes.map(node => node.platformId))
+  for (const link of links) {
+    if (link.enabled === false) continue
+    if (!nodeIds.has(link.sourcePlatformId) || !nodeIds.has(link.targetPlatformId)) continue
+    const overallStatus = statuses?.get(link.id)
+    const relayId = link.relayPlatformId
+    const legs: ReadonlyArray<readonly [string, string]> = relayId && nodeIds.has(relayId)
+      && relayId !== link.sourcePlatformId && relayId !== link.targetPlatformId
+      ? [[link.sourcePlatformId, relayId], [relayId, link.targetPlatformId]]
+      : [[link.sourcePlatformId, link.targetPlatformId]]
+    for (const [fromId, toId] of legs) {
+      if (overallStatus === 'DOWN') {
+        const matched = (link.hover?.segments ?? []).filter((seg): seg is NonNullable<typeof seg> => Boolean(
+          seg && seg.sourcePlatformId === fromId && seg.targetPlatformId === toId,
+        ))
+        const legUsable = matched.length > 0 && matched.every(seg => {
+          const s = engineSegmentDisplayStatus(seg)
+          return s === 'UP' || s === 'DEGRADED'
+        })
+        if (!legUsable) continue
+      }
+      hops.add(JSON.stringify([link.type, ...[fromId, toId].sort()]))
+    }
+  }
+  return hops
+}
+
 /** 仅从本次仿真已配对的跳段生成动画路径，同一对节点的曲线一起计算。 */
 function collectLiveFlowPaths(
   nodes: SituationMapNode[],
@@ -2261,7 +2379,7 @@ function renderFileLinks(group: L.LayerGroup, nodes: SituationMapNode[], links: 
   const drawableLinks = links.filter(link => {
     if (link.type !== 'SAT') return true
     const types = [platforms.get(link.sourcePlatformId)?.type, platforms.get(link.targetPlatformId)?.type]
-    return types.some(type => type === 'TIAN_TONG_SAT' || type === 'SHEN_TONG_SAT')
+    return types.some(type => type === 'TIAN_TONG_SAT')
       && types.some(type => type === 'MISSION_UAV_PLATFORM' || type === 'REAR_COMM_PLATFORM' || type === 'COMMAND_VEHICLE_PLATFORM')
   })
   renderConnections(group, drawableLinks.flatMap(link => {

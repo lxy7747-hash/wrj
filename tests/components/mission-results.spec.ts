@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus'
 import MissionResults from '../../src/components/situation/MissionResults.vue'
+import { APP_CONFIG } from '../../src/config/app.config'
 import { useAuthStore } from '../../src/stores/auth'
 
 const jsonResponse = (data: unknown, status = 200) =>
@@ -16,7 +17,7 @@ afterEach(() => {
 })
 
 describe('MissionResults 运行结果清理界面', () => {
-  it('支持打开清理弹窗删除当前结果与清空全部，并自动切换路由与刷新', async () => {
+  it.each(['report', 'replay'] as const)('%s 清理当前结果后切换记录，清空后留在运行结果空态', async view => {
     const pinia = createPinia()
     setActivePinia(pinia)
     const auth = useAuthStore()
@@ -63,20 +64,22 @@ describe('MissionResults 运行结果清理界面', () => {
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
     const successToast = vi.spyOn(ElMessage, 'success').mockImplementation(() => undefined as never)
 
+    const path = view === 'replay' ? '/replays' : '/reports'
     const router = createRouter({
       history: createMemoryHistory(),
-      routes: [{ path: '/reports', component: { template: '<div />' } }],
+      routes: [{ path, component: { template: '<div />' } }],
     })
-    await router.push('/reports?resultId=RESULT-11111111-1111-4111-8111-111111111111')
+    await router.push(path + '?resultId=RESULT-11111111-1111-4111-8111-111111111111')
 
     const wrapper = mount(MissionResults, {
       attachTo: document.body,
-      props: { view: 'report' },
+      props: { view },
       global: { plugins: [pinia, router, ElementPlus] },
     })
 
     try {
       await flushPromises()
+      expect(wrapper.text().includes('查看报告／下载')).toBe(view === 'replay' && APP_CONFIG.showReports)
       const cleanupBtn = wrapper.get('[data-testid="mission-results-cleanup"]')
       await cleanupBtn.trigger('click')
       await flushPromises()
@@ -96,7 +99,7 @@ describe('MissionResults 运行结果清理界面', () => {
       clearAll.click()
       await flushPromises()
 
-      expect(router.currentRoute.value.query.resultId).toBeUndefined()
+      expect(router.currentRoute.value.fullPath).toBe(path)
       expect(successToast).toHaveBeenLastCalledWith('已清理 1 条运行结果')
       expect(wrapper.text()).toContain('暂无已完成的运行结果')
     } finally {

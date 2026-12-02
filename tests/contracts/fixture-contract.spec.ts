@@ -225,7 +225,7 @@ describe('deterministic fixture contract', () => {
     }
   })
 
-  it('新建、PUT、导入和模板写入合同要求显式卫星子类型', () => {
+  it('新建、PUT、导入和模板写入合同只接受显式天通卫星', () => {
     const schema = asObject(buildDeterministicFixtureSchema(openApi))
     const ajv = new Ajv2020({ allErrors: true, strict: false })
     addFormats(ajv)
@@ -239,7 +239,7 @@ describe('deterministic fixture contract', () => {
         const request = name === 'ScenarioImportRequest' ? { items: [config] }
           : name === 'TemplateMutationRequest' ? { config, name: '卫星合同测试' }
             : { config, uiExtensions: { jammers: [], sensors: [] }, expectedRevision: 0 }
-        expect(validate(request), `${name}: ${satelliteType}`).toBe(satelliteType === 'TIANTONG' || satelliteType === 'SHENTONG')
+        expect(validate(request), `${name}: ${satelliteType}`).toBe(satelliteType === 'TIANTONG')
       }
     }
   })

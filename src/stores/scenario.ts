@@ -17,7 +17,7 @@ import type {
   ValidationIssue,
   ValidationResult,
 } from '../contracts/domain-models'
-import { restoreRequiredMotionFields, dropRetiredScenarioFields, dropRetiredUiExtensionFields, inspectScenarioConfig, inspectScenarioUiExtensions, parseJsonText } from '../features/scenarios/scenario-validation'
+import { restoreRequiredMotionFields, dropRetiredScenarioFields, dropRetiredShentongPlatforms, dropRetiredUiExtensionFields, inspectScenarioConfig, inspectScenarioUiExtensions, parseJsonText } from '../features/scenarios/scenario-validation'
 import { parseScenarioSnapshot } from '../features/scenarios/scenario-snapshot'
 import { createEmptyScenarioDraft, withScenarioBasicDefaults } from '../features/scenarios/scenario-basic'
 import { configuredScenarioOutput } from '../config/app.config.js'
@@ -997,7 +997,10 @@ export const useScenarioStore = defineStore('scenario', {
       for (let copy = 1; existingNames.has(name); copy++) {
         name = `${originalName} 副本${copy === 1 ? '' : ` ${copy}`}`
       }
-      return this.createTemplate(name, request.config, request.uiExtensions)
+      const config = dropRetiredScenarioFields(structuredClone(request.config))
+      const uiExtensions = request.uiExtensions === undefined ? undefined : structuredClone(request.uiExtensions)
+      dropRetiredShentongPlatforms(config, uiExtensions)
+      return this.createTemplate(name, config, uiExtensions)
     },
 
     /**

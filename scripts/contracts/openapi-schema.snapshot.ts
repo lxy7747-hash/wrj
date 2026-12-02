@@ -1986,7 +1986,6 @@ export const OPENAPI_SCHEMA_SNAPSHOT: Readonly<Record<string, unknown>> = Object
             "dataRateMbps": {
               "enum": [
                 0.016,
-                16,
                 null
               ]
             }
@@ -2064,6 +2063,7 @@ export const OPENAPI_SCHEMA_SNAPSHOT: Readonly<Record<string, unknown>> = Object
                 0.0128,
                 0.0256,
                 0.0512,
+                1,
                 2,
                 4,
                 8,
@@ -2742,6 +2742,10 @@ export const OPENAPI_SCHEMA_SNAPSHOT: Readonly<Record<string, unknown>> = Object
         "type": "boolean",
         "default": true
       },
+      "atmosphereEnabled": {
+        "type": "boolean",
+        "default": true
+      },
       "atmosphereModel": {
         "type": "string",
         "enum": [
@@ -2895,7 +2899,12 @@ export const OPENAPI_SCHEMA_SNAPSHOT: Readonly<Record<string, unknown>> = Object
         "then": {
           "required": [
             "satelliteType"
-          ]
+          ],
+          "properties": {
+            "satelliteType": {
+              "const": "TIANTONG"
+            }
+          }
         }
       }
     ]
@@ -3070,7 +3079,7 @@ export const OPENAPI_SCHEMA_SNAPSHOT: Readonly<Record<string, unknown>> = Object
           "TIANTONG",
           "SHENTONG"
         ],
-        "description": "仅通信卫星使用；旧场景允许缺省。"
+        "description": "仅通信卫星使用。读取旧场景允许神通卫星或省略该字段，新写入仅接受天通卫星。"
       },
       "faction": {
         "type": "string",
@@ -4191,14 +4200,10 @@ export const OPENAPI_SCHEMA_SNAPSHOT: Readonly<Record<string, unknown>> = Object
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "TIANTONG",
-          "SHENTONG"
+          "TIANTONG"
         ],
         "properties": {
           "TIANTONG": {
-            "type": "boolean"
-          },
-          "SHENTONG": {
             "type": "boolean"
           }
         }
@@ -4803,15 +4808,6 @@ export const OPENAPI_SCHEMA_SNAPSHOT: Readonly<Record<string, unknown>> = Object
                 "$ref": "#/components/schemas/PortParameters"
               }
             }
-          },
-          "SHEN_TONG_SAT": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "sat_link": {
-                "$ref": "#/components/schemas/PortParameters"
-              }
-            }
           }
         }
       },
@@ -4886,15 +4882,6 @@ export const OPENAPI_SCHEMA_SNAPSHOT: Readonly<Record<string, unknown>> = Object
             }
           },
           "TIAN_TONG_SAT": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "sat_link": {
-                "$ref": "#/components/schemas/CommPortDefinition"
-              }
-            }
-          },
-          "SHEN_TONG_SAT": {
             "type": "object",
             "additionalProperties": false,
             "properties": {
@@ -12390,9 +12377,63 @@ export const OPENAPI_SCHEMA_SNAPSHOT: Readonly<Record<string, unknown>> = Object
                     "number",
                     "null"
                   ]
+                },
+                "powerW": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "antennaGainDbi": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "bandwidthMHz": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "spotBandwidthMHz": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "sweepDutyCycle": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "engineMode": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               }
             }
+          },
+          "bandwidthMHz": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "peakGainDb": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "noiseFigureDb": {
+            "type": [
+              "number",
+              "null"
+            ]
           }
         }
       }
@@ -12659,6 +12700,18 @@ export const OPENAPI_SCHEMA_SNAPSHOT: Readonly<Record<string, unknown>> = Object
                 "string",
                 "null"
               ]
+            },
+            "spotBandwidthMHz": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "sweepDutyCycle": {
+              "type": [
+                "number",
+                "null"
+              ]
             }
           }
         }
@@ -12694,6 +12747,24 @@ export const OPENAPI_SCHEMA_SNAPSHOT: Readonly<Record<string, unknown>> = Object
       "engineMode": {
         "type": [
           "string",
+          "null"
+        ]
+      },
+      "bandwidthMHz": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "spotBandwidthMHz": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "sweepDutyCycle": {
+        "type": [
+          "number",
           "null"
         ]
       }

@@ -113,16 +113,35 @@ describe('统一运行质量投影与展示', () => {
     expect(cardValues()).toEqual(['发送节点 → 接收节点', '-7.50', '1.2e-4', '20.00', '12500.00'])
     expect(detail('质量测量时刻')).toBe('1分5.5秒')
     expect(detail('误码率(BER)')).toBe(cardValues()[2])
-    expect(detail('发射辐射功率')).toBe('20.00 dBW')
+    expect(detail('等效全向辐射功率（dBW）')).toBe('20')
     expect(wrapper!.text()).not.toContain('接收功率')
     expect(detail('路径损耗')).toBe('107.00 dB')
     expect(detail('干信比(GXB)')).toBe('-7.50 dB')
-    expect(detail('传输距离')).toBe('12.50 km')
-    expect(detail('计算输入速率')).toBe('1.60 Mbit/s')
+    expect(detail('链路段传输距离（km）')).toBe('12.5')
+    expect(detail('链路速率（Mbit/s）')).toBe('1.6')
     expect(detail('模型版本')).toBe('engine-model')
     expect(detail('调制方式')).toBe('QPSK')
     for (const label of ['信噪比 SNR', '规范状态', '界面状态', '稳定帧数']) expect(detail(label)).toBe('暂无数据')
     expect(wrapper!.get('[data-testid="link-detail-runtime"]').attributes('data-frame-id')).toBe('10')
+  })
+
+  it('旧路径详情区分最后一次上报与切出状态，缺报时不补测量值', async () => {
+    wrapper = mount(LinkQualityDialog, { props: { modelValue: true, link: null, configuredLink: configured,
+      oldPathQuality: { switchStatus: 'DOWN', lastReport: {
+        source: 'ENGINE_FRAME', linkId: configured.id, frameId: 8, simulationTime: 8, status: 'DEGRADED',
+        ber: 1.2e-4, gxbDb: null, receivedPowerDbm: null, distanceM: null, relayBypassed: false,
+      } },
+    }, global: { plugins: [pinia, ElementPlus], stubs: { ElDialog: dialogStub } } })
+    const summary = () => wrapper!.get('[data-testid="link-detail-old-path"]').text()
+    expect(summary()).toContain('最后一次链路质量：劣化')
+    expect(summary()).toContain('帧 8')
+    expect(summary()).toContain('1.2e-4')
+    expect(summary()).toContain('切出记录中的状态：中断')
+    await wrapper.setProps({ oldPathQuality: {} })
+    expect(summary()).toContain('暂无测量记录')
+    expect(summary()).not.toContain('1.2e-4')
+    await wrapper.setProps({ oldPathQuality: undefined })
+    expect(wrapper.find('[data-testid="link-detail-old-path"]').exists()).toBe(false)
   })
 
   it('引擎分段详情展示同一来源帧号和仿真时刻，且错误优先于上游正常状态', async () => {
@@ -165,7 +184,7 @@ describe('统一运行质量投影与展示', () => {
     }] })).toBe(true)
     await flushPromises()
     expect(cardValues().slice(1)).toEqual(Array(4).fill('暂无数据'))
-    for (const label of ['误码率(BER)', '发射辐射功率', '干信比(GXB)', '路径损耗', '模型版本', '调制方式']) expect(detail(label)).toBe('暂无数据')
+    for (const label of ['误码率(BER)', '等效全向辐射功率（dBW）', '干信比(GXB)', '路径损耗', '模型版本', '调制方式']) expect(detail(label)).toBe('暂无数据')
   })
 
   it('非法新帧使两处旧值消失，后续合法帧恢复，重复和迟到帧不回写', async () => {

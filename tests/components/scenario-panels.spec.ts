@@ -84,9 +84,8 @@ describe('场景拆分面板', () => {
     wrapper.unmount()
   })
 
-  it('链路设置可选择卫星，运行锁阻止修改', async () => {
+  it('链路设置可选择或停用天通卫星，运行锁阻止修改', async () => {
     const config = structuredClone(fixtureSource.scenario) as ScenarioConfig
-    config.platforms.push({ ...structuredClone(config.platforms.find(p => p.satelliteType === 'TIANTONG')!), id: 'SAT-ST', satelliteType: 'SHENTONG' })
     const baseline = readLinkSettings(config)
     const wrapper = mount(LinkSettingsPanel, {
       props: { modelValue: baseline, platforms: config.platforms, disabled: false, typeOptions: [
@@ -106,11 +105,12 @@ describe('场景拆分面板', () => {
     expect(wrapper.find('[aria-label="本场景选用卫星"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('本场景选用卫星')
     expect(wrapper.text()).not.toContain('中继卫星选择')
-    expect(baseline.enabledSatellites).toEqual({ TIANTONG: true, SHENTONG: false })
+    expect(baseline.enabledSatellites).toEqual({ TIANTONG: true })
     expect(wrapper.get('[data-testid="link-settings-dialog"]').findAll('[data-testid^="link-type-enabled-"]')).toHaveLength(0)
     expect(wrapper.get('[data-testid="link-settings"]').findAll('[data-testid^="link-type-enabled-"]')).toHaveLength(0)
     const satelliteSelect = wrapper.findAllComponents({ name: 'ElSelect' }).find(c => c.attributes('data-testid') === 'link-relay-satellite')!
     expect(satelliteSelect.props('modelValue')).toBe('TIANTONG')
+    expect(satelliteSelect.props('clearable')).toBe(true)
     await wrapper.get('[data-testid="link-strategy-advanced"] > summary').trigger('click')
     await vi.waitFor(() => expect(wrapper.find('[data-testid="link-switch-consistency"]').exists()).toBe(true))
     // 不恢复旧的链路类型开关；保留置顶的三个设备失效标定门限（紧急/告警/质量）开关和一致性校验开关。
@@ -118,14 +118,16 @@ describe('场景拆分面板', () => {
       'link-calc-enable-emergencyThreshold', 'link-calc-enable-warningThreshold',
       'link-calc-enable-valueThresholdBer', 'link-switch-consistency',
     ])
-    satelliteSelect.vm.$emit('change', 'SHENTONG')
+    satelliteSelect.vm.$emit('change', '')
     const changed = wrapper.emitted('update:modelValue')!.at(-1)![0] as ScenarioLinkSettings
     expect(changed.enabledSatellites.TIANTONG).toBe(false)
     expect(baseline.enabledSatellites.TIANTONG).toBe(true)
     await typedWrapper.setProps({ modelValue: changed })
-    expect(changed.enabledSatellites).toEqual({ TIANTONG: false, SHENTONG: true })
-    expect(satelliteSelect.props('modelValue')).toBe('SHENTONG')
-    expect(wrapper.findAllComponents({ name: 'ElInputNumber' })[0]!.props('modelValue')).toBe(5)
+    expect(changed.enabledSatellites).toEqual({ TIANTONG: false })
+    expect(satelliteSelect.props('modelValue')).toBeUndefined()
+    const cooldownInput = () => wrapper.findAllComponents({ name: 'ElInputNumber' })
+      .find(item => item.attributes('data-testid') === 'link-switch-cooldown')!
+    expect(cooldownInput().props('modelValue')).toBe(5)
     await wrapper.get('[data-testid="close-link-settings"]').trigger('click')
     expect(wrapper.emitted('update:dialogVisible')!.at(-1)).toEqual([false])
     await typedWrapper.setProps({ dialogVisible: false })
@@ -137,7 +139,7 @@ describe('场景拆分面板', () => {
     await typedWrapper.setProps({ disabled: true, dialogVisible: true })
     const count = wrapper.emitted('update:modelValue')!.length
     wrapper.findAllComponents({ name: 'ElSelect' }).find(c => c.attributes('data-testid') === 'link-relay-satellite')!.vm.$emit('change', 'TIANTONG')
-    wrapper.findAllComponents({ name: 'ElInputNumber' })[0]!.vm.$emit('update:modelValue', 20)
+    cooldownInput().vm.$emit('update:modelValue', 20)
     expect(wrapper.emitted('update:modelValue')).toHaveLength(count)
     expect(config.linkSettings).toBeUndefined()
     wrapper.unmount()
@@ -285,7 +287,7 @@ describe('场景拆分面板', () => {
     wrapper.unmount()
   })
 
-  it('切换通信卫星先选后验，名称和子类型只在确认后报错，原对象不被修改', async () => {
+  it('切换为通信卫星时默认天通，名称在确认时校验，原对象不被修改', async () => {
     const platform = structuredClone(fixtureSource.scenario.platforms[3]) as Platform
     platform.waypoints = []
     platform.name = ''
@@ -294,7 +296,7 @@ describe('场景拆分面板', () => {
         modelValue: true, platform, editing: true, error: '', pending: false, locked: false,
         businessTypeOptions: [{ value: 'AIRBORNE_MISSION_CLUSTER', label: '空中无人作业集群' }],
         supportingTypeOptions: [{ value: 'COMMUNICATION_SATELLITE', label: '通信卫星' }],
-        satelliteTypeOptions: [{ value: 'TIANTONG', label: '天通卫星' }, { value: 'SHENTONG', label: '神通卫星' }],
+        satelliteTypeOptions: [{ value: 'TIANTONG', label: '天通卫星' }],
         businessTypeCounts: { REAR_COMMAND_NODE: 1, FORWARD_RELAY_NODE: 1, GROUND_CLUSTER_COMMAND_NODE: 1, AIRBORNE_MISSION_CLUSTER: 3 },
         businessTypeLimits: { REAR_COMMAND_NODE: 1, FORWARD_RELAY_NODE: 1, GROUND_CLUSTER_COMMAND_NODE: 1, AIRBORNE_MISSION_CLUSTER: 47 },
         deploymentDomainLabels: { ground: '地面', air: '空中', space: '空间' },
@@ -306,23 +308,15 @@ describe('场景拆分面板', () => {
     type.vm.$emit('change', 'COMMUNICATION_SATELLITE')
     await flushPromises()
     const satellite = wrapper.findAllComponents({ name: 'ElSelect' }).find(item => item.attributes('data-testid') === 'platform-satellite-type')!
-    expect(satellite.props('modelValue')).toBeUndefined()
+    expect(satellite.props('modelValue')).toBe('TIANTONG')
     expect(wrapper.text()).not.toContain('请填写名称。')
-    expect(wrapper.text()).not.toContain('请选择天通卫星或神通卫星。')
     await wrapper.get('[data-testid="apply-platform"]').trigger('click')
     expect(wrapper.emitted('apply')).toBeUndefined()
-    await vi.waitFor(() => {
-      expect(wrapper.text()).toContain('请填写名称。')
-      expect(wrapper.text()).toContain('请选择天通卫星或神通卫星。')
-    })
+    await vi.waitFor(() => expect(wrapper.text()).toContain('请填写名称。'))
     await wrapper.get('[data-testid="platform-name"]').setValue('测试节点')
     await wrapper.get('[data-testid="apply-platform"]').trigger('click')
-    expect(wrapper.emitted('apply')).toBeUndefined()
-    satellite.vm.$emit('update:modelValue', 'SHENTONG')
-    await flushPromises()
-    await wrapper.get('[data-testid="apply-platform"]').trigger('click')
     expect(wrapper.emitted('apply')).toHaveLength(1)
-    expect(wrapper.emitted('apply')![0]![0]).toMatchObject({ name: '测试节点', satelliteType: 'SHENTONG' })
+    expect(wrapper.emitted('apply')![0]![0]).toMatchObject({ name: '测试节点', satelliteType: 'TIANTONG' })
     expect(platform.name).toBe('')
     expect(platform.satelliteType).toBeUndefined()
     const dialogWrapper = wrapper as unknown as VueWrapper<{ $props: { modelValue: boolean } }>
@@ -333,9 +327,9 @@ describe('场景拆分面板', () => {
     wrapper.unmount()
   })
 
-  it.each(['TIANTONG', 'SHENTONG'] as const)('新增 %s 卫星不显示初始位置，确认时写入 GEO 定点且原对象不被修改', async satelliteType => {
+  it('新增天通卫星不显示初始位置，确认时写入 GEO 定点且原对象不被修改', async () => {
     const platform = structuredClone(fixtureSource.scenario.platforms.find(p => p.type === 'COMMUNICATION_SATELLITE')!) as Platform
-    platform.satelliteType = satelliteType
+    platform.satelliteType = 'TIANTONG'
     platform.initialPosition = { longitude: 120, latitude: 25, altitude: 550000 }
     const original = structuredClone(platform)
     const wrapper = mount(PlatformEditorDialog, {
@@ -343,7 +337,7 @@ describe('场景拆分面板', () => {
         modelValue: true, platform, editing: false, error: '', pending: false, locked: false,
         businessTypeOptions: [{ value: 'AIRBORNE_MISSION_CLUSTER', label: '空中无人作业集群' }],
         supportingTypeOptions: [{ value: 'COMMUNICATION_SATELLITE', label: '通信卫星' }],
-        satelliteTypeOptions: [{ value: 'TIANTONG', label: '天通卫星' }, { value: 'SHENTONG', label: '神通卫星' }],
+        satelliteTypeOptions: [{ value: 'TIANTONG', label: '天通卫星' }],
         businessTypeCounts: { REAR_COMMAND_NODE: 1, FORWARD_RELAY_NODE: 1, GROUND_CLUSTER_COMMAND_NODE: 1, AIRBORNE_MISSION_CLUSTER: 3 },
         businessTypeLimits: { REAR_COMMAND_NODE: 1, FORWARD_RELAY_NODE: 1, GROUND_CLUSTER_COMMAND_NODE: 1, AIRBORNE_MISSION_CLUSTER: 47 },
         deploymentDomainLabels: { ground: '地面', air: '空中', space: '空间' },
@@ -359,7 +353,7 @@ describe('场景拆分面板', () => {
     expect(wrapper.find('[data-testid="add-waypoint"]').exists()).toBe(false)
     await wrapper.get('[data-testid="apply-platform"]').trigger('click')
     expect(wrapper.emitted('apply')![0]![0]).toMatchObject({
-      satelliteType, category: 'space', waypoints: [],
+      satelliteType: 'TIANTONG', category: 'space', waypoints: [],
       initialPosition: { longitude: 120, latitude: 0, altitude: 35_786_000 },
     })
     expect(platform).toEqual(original)

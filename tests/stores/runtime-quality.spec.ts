@@ -59,6 +59,19 @@ function prepare(activeScope = scope()) {
 describe('运行质量 Store', () => {
   beforeEach(() => setActivePinia(createPinia()))
 
+  it('旧链路缺报时保留最后一次有效质量及原帧时刻，新的引擎轮次清空旧值', () => {
+    const store = prepare()
+    const base = { ...adaptEngineFrameSnapshot(engineSample).data!, runId: scope().runId }
+    const segment = { ...base.links[0]!, linkIds: ['L-001'], status: 'DOWN' as const, error: null }
+    const measured = { ...base, frameId: 5, simulationTime: 5, links: [segment] }
+    expect(store.acceptEngineFrame(store.epoch, measured)).toBe(true)
+    expect(store.acceptEngineFrame(store.epoch, { ...measured, frameId: 6, simulationTime: 6, links: [] })).toBe(true)
+    expect(store.engineConfiguredStatuses.has('L-001')).toBe(false)
+    expect(store.lastReportedQuality.get('L-001')).toMatchObject({ status: 'DOWN', frameId: 5, simulationTime: 5, ber: segment.quality.ber })
+    expect(store.acceptEngineFrame(store.epoch, { ...measured, engineEpoch: base.engineEpoch + 1, frameId: 0, simulationTime: 0, links: [] })).toBe(true)
+    expect(store.lastReportedQuality.size).toBe(0)
+  })
+
   it('只有整条热链质量的帧也有数据，下一帧缺项时清空热链质量', () => {
     const store = prepare()
     const frame = adaptEngineFrameSnapshot({ frame_id: 5, link_calc: {
@@ -207,7 +220,7 @@ describe('运行质量 Store', () => {
       state: 'SUCCESS', importedDataset: { source: { kind: 'FILE_IMPORT', frameIdKind: 'PROVIDED' } },
       snapshot: { frameId: 7, simulationTime: 5, source: 'FILE_IMPORT', frameIdKind: 'PROVIDED', data: { links: [{
         linkId: 'L-001', sourcePortId: null, destinationPortId: null,
-        quality: { snrDb: 12, interferencePowerDbm: -89, gxbDb: 8 },
+        quality: { snrDb: 12, interferencePowerDbm: -89, gxbDb: 8, inputTrace: { frequencyGHz: 2.2, bandwidthMHz: 40, eirpDbw: null } },
       }] } },
     })
     expect(store.acceptDataset(store.epoch, importedDataset({ source: { kind: 'FILE_IMPORT', fileName: 'quality.json', sha256: 'b'.repeat(64), importedAt: '2026-10-31T01:02:00Z', frameIdKind: 'IMPORT_SEQUENCE' } }))).toBe(true)

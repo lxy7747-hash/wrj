@@ -214,7 +214,7 @@ describe('装备参数库', () => {
 
   it.each([
     { type: '微波通信设备', values: [80] },
-    { type: '卫星通信设备', values: [0.016, 16] },
+    { type: '卫星通信设备', values: [0.016] },
     { type: '数传通信设备', values: [0.0064, 0.0128, 0.0256, 0.0512, 1, 2, 4, 8, 16] },
   ])('$type 数据速率使用受控下拉，选择后保存并按单位回显，清空仍保存为 null', async ({ type, values }) => {
     let record: EquipmentParameter = { ...EQUIPMENT, type, dataRateMbps: null, ...(type === '激光通信设备' ? { modulation: 'OOK' } : {}) }

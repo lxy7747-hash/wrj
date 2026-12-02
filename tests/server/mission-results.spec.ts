@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { REPORT_EVENT_CSV } from '../fixtures/local-report-csv'
 import { POSITION_CSV } from '../fixtures/local-replay'
+import { createTemplateScenario } from '../fixtures/template-scenario'
 import type { AfsimEventLog } from '../../src/features/data-exchange/afsim-event-log'
 import { fileReceptionScenarioId, playbackFileSource } from '../../src/features/situation/file-reception'
 import type { ScenarioDraft, AccessControlConfig, Report, LocalReportFilter, LocalReportFilterResult, LocalSwitchEvent } from '../../src/contracts/domain-models'
@@ -9,12 +10,12 @@ import type { MissionResultParameterComparison, MissionResultRecord, MissionResu
 import { snapshotMissionResultParameters, isMissionResultSnapshot } from '../../src/features/results/mission-result'
 const { mkdtemp, mkdir, readFile, writeFile, rm, readdir } = await import('node:fs/' + 'promises')
 const { tmpdir } = await import('node:' + 'os')
-const { join } = await import('node:' + 'path')
+const { dirname, join } = await import('node:' + 'path')
 const { once } = await import('node:' + 'events')
 const { setImmediate: yieldToReads } = await import('node:timers/' + 'promises')
 const { createHash } = await import('node:' + 'crypto')
 const { default: request } = await import('super' + 'test')
-const { LocalMissionResults } = await import('../../server/local/' + 'mission-results.js')
+const { LocalMissionResults, previousRunComparison } = await import('../../server/local/' + 'mission-results.js')
 const { ContinuousTimeSeriesWriter } = await import('../../server/local/' + 'continuous-time-series.js')
 const { createEngineFrameArchive } = await import('../../server/local/' + 'engine-frame-archive.js')
 const { createRunQualityStore } = await import('../../server/local/' + 'run-quality.js')
@@ -46,6 +47,42 @@ async function setup() {
 }
 
 describe('真实仿真结果闭环', () => {
+  it('完成时冻结上一次运行的参数差异，新运行不会改变已发布的对比', async () => {
+    const { root, entry, draft, results } = await setup()
+    const capture = async (duration: number, second: number) => {
+      draft.config.scenario.duration = duration
+      const completedAt = new Date(Date.parse(start) + second * 1000).toISOString()
+      await results.capture(entry, draft, start, completedAt, () => true, { taskId: 'TASK-PAIR', runId: 'RUN-' + second })
+      return (await results.list())[0]!
+    }
+    const first = await capture(1900, 1), second = await capture(1901, 2), third = await capture(1910, 3)
+    const reopened = new LocalMissionResults(join(root, 'results'))
+    expect((await reopened.get(first.resultId))?.previousComparison).toBeNull()
+    expect((await reopened.getReportView(second.resultId))?.previousComparison).toMatchObject({
+      reference: { resultId: first.resultId }, rows: [['仿真总时长', '1900 秒', '1901 秒']],
+    })
+    expect((await reopened.get(third.resultId))?.previousComparison).toMatchObject({
+      reference: { resultId: second.resultId }, rows: [['仿真总时长', '1901 秒', '1910 秒']],
+    })
+  })
+  it('旧报告只回看本场景的前次完成结果，不用当前配置补写旧时长', async () => {
+    const { entry, draft, results } = await setup()
+    await results.capture(entry, draft, start, end)
+    const record = (await results.list())[0]!
+    const snapshot = (await results.get(record.resultId))!
+    const earlier = { ...record, resultId: 'RESULT-00000000-0000-0000-0000-000000000011', completedAt: start }
+    const later = { ...record, resultId: 'RESULT-00000000-0000-0000-0000-000000000012', completedAt: '2026-09-24T01:00:00Z' }
+    const other = { ...earlier, resultId: 'RESULT-00000000-0000-0000-0000-000000000013', scenarioId: 'SCN-OTHER', completedAt: end }
+    const parameters = { ...snapshot.parameters! }
+    delete parameters.durationS
+    const get = vi.fn(async () => ({ ...snapshot, record: earlier, parameters }))
+    const history = { list: async () => [later, record, other, earlier], get }
+    const comparison = await previousRunComparison(history, { record, parameters: { ...parameters, durationS: 1901 } })
+    expect(comparison).toEqual({ reference: earlier, rows: [['仿真总时长', '未记录', '1901 秒']] })
+    expect(get.mock.calls).toEqual([[earlier.resultId, false]])
+    expect(await previousRunComparison(history, { record: earlier, parameters })).toBeNull()
+  })
+
   it('新运行保存当时的地图，后续修改节点名称不会改变该回放', async () => {
     const { entry, draft, results } = await setup()
     const firstName = draft.config.platforms[0]!.name
@@ -576,39 +613,62 @@ describe('真实仿真结果闭环', () => {
 
   it.skipIf(!env.MISSION_SMOKE_EXECUTABLE)('实际引擎 → 结果 → 回放/报告 → 浏览器附件接口', async () => {
     const { root, draft, results } = await setup()
-    const c = draft.config
-    c.platforms = c.platforms.filter(p => ['CMD-01', 'AIR-01'].includes(p.id))
-    c.links = [{ ...c.links[0]!, id: 'L-A', sourcePlatformId: 'CMD-01', targetPlatformId: 'AIR-01', enabled: true }]
-    for (const p of c.platforms) { p.waypoints = []; p.linkIds = ['L-A']; p.jammerIds = []; p.sensorIds = [] }
-    c.jammers = []; c.sensors = []
-    c.informationDemand = [{ ...c.informationDemand[0]!, linkId: 'L-A', sourcePlatformId: 'CMD-01', destinationPlatformIds: ['AIR-01'], direction: 'FORWARD', enabled: false }]
-    c.scenario.duration = 3; c.output.writeInterval = 1; c.output.directory = 'custom/results'; c.output.eventsEnabled = true
-    c.output.linkQualityEnabled = false; c.output.linkSwitchEnabled = false
-    delete c.linkSettings
-    draft.uiExtensions = { jammers: [], sensors: [] }
+    // LinkCalc 会在初始化时校验平台清单，沿用完整模板做三秒冒烟。
+    const { config: c, uiExtensions } = createTemplateScenario()
+    c.scenario.id = draft.config.scenario.id
+    c.scenario.duration = 3
+    for (const platform of c.platforms) delete platform.returnPlan
+    const executable = env.MISSION_SMOKE_EXECUTABLE!
+    const pluginIni = join(dirname(executable), 'CalcConfig.ini')
+    let linkEngineWsUrl: string | undefined
+    if ((await import('node:' + 'fs')).existsSync(pluginIni)) {
+      // 带 LinkCalc 的引擎会等待客户端接入；读取冒烟引擎自己的配置，避免连接正在使用的服务。
+      const ini: string = await readFile(pluginIni, 'latin1')
+      const settings = Object.fromEntries(Array.from(ini.matchAll(/^[ \t]*(wsip|wsport|wspath)[ \t]*=[ \t]*([^\s#;]+)/gm), ([, key, value]) => [key, value]))
+      expect(settings, '实机冒烟需要本机测试引擎的 WebSocket 配置').toMatchObject({
+        wsip: expect.stringMatching(/^(127\.0\.0\.1|localhost|0\.0\.0\.0)$/),
+        wsport: expect.stringMatching(/^\d+$/), wspath: expect.stringMatching(/^\//),
+      })
+      const probe = (await import('node:' + 'net')).createServer()
+      probe.listen(Number(settings.wsport), '127.0.0.1')
+      await once(probe, 'listening')
+      probe.close()
+      await once(probe, 'close')
+      linkEngineWsUrl = `ws://127.0.0.1:${settings.wsport}${settings.wspath}`
+    }
+    const { EngineSnapshotClient } = await import('../../server/local/' + 'engine-snapshot-client.js')
     const server = createMockServer({ port: 0, missionResults: results,
-      missionExecution: new LocalMissionRunner(env.MISSION_SMOKE_EXECUTABLE!, join(root, 'runs'), results),
+      missionExecution: new LocalMissionRunner(executable, join(root, 'runs'), results),
+      linkEngineWsUrl,
+      createEngineSnapshotClient: (url: string, publish: ConstructorParameters<typeof EngineSnapshotClient>[1], diagnose: ConstructorParameters<typeof EngineSnapshotClient>[3]) =>
+        new EngineSnapshotClient(url, publish, undefined, diagnose),
       exportLocalReport: (report: unknown, format: string, actor: string, source: unknown) => exportLocalReport(join(root, 'exports'), report, format, actor, source),
     })
     cleanup.push(() => server.close())
     if (!server.httpServer.listening) await once(server.httpServer, 'listening')
     const api = request(server.httpServer)
-    const saved = (await api.put('/api/v1/scenarios/SCN-001').set(headers).send({ config: c, uiExtensions: draft.uiExtensions, expectedRevision: draft.revision }).expect(200)).body.data
+    const saved = (await api.put('/api/v1/scenarios/SCN-001').set(headers).send({ config: c, uiExtensions, expectedRevision: draft.revision }).expect(200)).body.data
     const created = (await api.post('/api/v1/simulations').set(headers).send({ taskId: 'TASK-001', scenarioId: 'SCN-001' }).expect(201)).body.data
     const started = (await api.post(`/api/v1/simulations/${created.runId}/commands`).set(headers).send({ command: 'START', mode: 'INTERACTIVE_SINGLE' }).expect(200)).body.data
     await expect.poll(async () => (await api.get(`/api/v1/simulations/${created.runId}`).set(headers)).body.data.uiStatus, { timeout: 10000 }).not.toBe('RUNNING')
     const finished = (await api.get(`/api/v1/simulations/${created.runId}`).set(headers)).body.data
     const directory = join(root, 'runs', (await readdir(join(root, 'runs')))[0])
+    const consoleLog = await readFile(join(directory, 'mission-console.log'), 'utf8')
+    expect(finished, consoleLog.slice(-4000)).toMatchObject({ uiStatus: 'COMPLETED' })
+    expect(JSON.parse(await readFile(join(directory, 'execution.json'), 'utf8'))).toMatchObject({ code: 0, pid: started.canonical.processId })
     const mapping = JSON.parse(await readFile(join(directory, 'mapping.json'), 'utf8'))
     const parsed = await readAfsimLogFile(join(directory, mapping.output.resolvedDirectory, 'scenario_events.csv'))
-    expect(finished, JSON.stringify({ finished, issues: parsed.issues })).toMatchObject({ uiStatus: 'COMPLETED' })
+    expect(parsed.issues.filter((issue: { severity: string }) => issue.severity === 'ERROR')).toEqual([])
     const records = (await api.get('/api/v1/mission-results').set(headers).expect(200)).body.data
     expect(records).toHaveLength(1)
     expect(records[0]).toMatchObject({ revision: saved.revision, startedAt: started.startedAt })
     const snapshot = (await api.get(`/api/v1/mission-results/${records[0].resultId}`).set(headers).expect(200)).body.data
-    expect(parsed.nodes.map((node: { name: string }) => node.name).sort()).toEqual(['mission_uav_01', 'rear_comm_vehicle'])
-    expect(snapshot.replay.initial.nodes.map((node: { platformId: string }) => node.platformId).sort()).toEqual(['AIR-01', 'CMD-01'])
-    expect(snapshot.report.localEvidence.nodes.map((node: { platformId: string }) => node.platformId).sort()).toEqual(['AIR-01', 'CMD-01'])
+    expect(parsed.nodes.map((node: { name: string }) => node.name).sort()).toEqual([
+      'command_vehicle', 'jammer_airborne_01', 'jammer_station_01', 'mission_uav_01', 'mission_uav_02', 'mission_uav_03', 'rear_comm_vehicle', 'tiantong_sat',
+    ])
+    const expectedIds = c.platforms.map(p => p.id).sort()
+    expect(snapshot.replay.initial.nodes.map((node: { platformId: string }) => node.platformId).sort()).toEqual(expectedIds)
+    expect(snapshot.report.localEvidence.nodes.map((node: { platformId: string }) => node.platformId).sort()).toEqual(expectedIds)
     expect(snapshot.replay.tracks.length).toBeGreaterThan(0)
     expect(snapshot.report.localEvidence.simulationComplete).toBe(true)
     expect(snapshot.report.localEvidence.positionFile.sha256).toBe(snapshot.replay.sha256)
@@ -617,7 +677,7 @@ describe('真实仿真结果闭环', () => {
     expect(download.text).toContain(records[0].resultId)
     expect(download.text).toContain(snapshot.replay.sha256)
     const csv = await api.post(exportUrl).set(headers).send({ reportId: snapshot.report.reportId, format: 'CSV' }).expect(200)
-    expect(csv.text).toContain('CMD-01')
+    expect(csv.text).toContain('rear_comm_vehicle')
   })
 
   it('report 视图响应省略 replay 并预载空筛选；磁盘结果变更时立即失效缓存并校验完整性', async () => {

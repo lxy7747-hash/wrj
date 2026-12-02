@@ -35,7 +35,7 @@ export function engineNames(platforms: readonly Platform[]): Map<string, string>
       case 'AIRBORNE_JAMMER_PLATFORM': names.set(platform.id, numbered('jammer_airborne', ++airborne)); break
       case 'REAR_COMMAND_NODE': names.set(platform.id, 'rear_comm_vehicle'); break
       case 'GROUND_CLUSTER_COMMAND_NODE': names.set(platform.id, 'command_vehicle'); break
-      case 'COMMUNICATION_SATELLITE': names.set(platform.id, platform.satelliteType === 'TIANTONG' ? 'tiantong_sat' : 'shentong_sat'); break
+      case 'COMMUNICATION_SATELLITE': names.set(platform.id, 'tiantong_sat'); break
     }
   }
   return names
@@ -52,7 +52,6 @@ const TYPE_FILE_BY_PLATFORM: Record<TemplatePlatformType, string> = {
   COMMAND_VEHICLE_PLATFORM: 'comm_platform_COMMAND_VEHICLE.txt',
   REAR_COMM_PLATFORM: 'comm_platform_REAR.txt',
   TIAN_TONG_SAT: 'comm_platform_SAT.txt',
-  SHEN_TONG_SAT: 'comm_platform_SAT.txt',
 }
 /** 每个模板平台类型实际输出的端口（顺序与模板 port_params 一致；fiber_link 由 fiber() 固定输出）。 */
 const OUTPUT_PORTS: Record<TemplatePlatformType, readonly string[]> = {
@@ -60,7 +59,6 @@ const OUTPUT_PORTS: Record<TemplatePlatformType, readonly string[]> = {
   COMMAND_VEHICLE_PLATFORM: ['c_band_uplink', 'c_band_downlink', 'l_band_uplink', 'l_band_downlink', 'fiber_link'],
   REAR_COMM_PLATFORM: ['sat_link_a', 'sat_link_b', 'microwave_link', 'fiber_link'],
   TIAN_TONG_SAT: ['sat_link'],
-  SHEN_TONG_SAT: ['sat_link'],
 }
 /** 生成错误提示用中文平台/端口名，避免把模板英文标识直接暴露给用户。 */
 const GENERATION_PLATFORM_LABELS: Record<TemplatePlatformType, string> = {
@@ -68,7 +66,6 @@ const GENERATION_PLATFORM_LABELS: Record<TemplatePlatformType, string> = {
   COMMAND_VEHICLE_PLATFORM: '集群指挥车',
   REAR_COMM_PLATFORM: '后方通信车',
   TIAN_TONG_SAT: '天通卫星',
-  SHEN_TONG_SAT: '神通卫星',
 }
 const GENERATION_PORT_LABELS: Record<string, string> = {
   sat_link: '卫通',
@@ -185,7 +182,7 @@ function antenna(type: TemplatePlatformType, port: string): TemplateAntennaName 
   return type === 'REAR_COMM_PLATFORM' && port === 'microwave_link' ? 'OMNI_ANTENNA' : type === 'REAR_COMM_PLATFORM' ? 'SAT_GROUND_MOBILE_ANTENNA' : 'SAT_SPACE_BEAM_ANTENNA'
 }
 function unit(type: TemplatePlatformType, port: string): 'bit/s' | 'kbits/sec' | 'mbits/sec' {
-  if (port === 'fiber_link' || (type !== 'MISSION_UAV_PLATFORM' && type !== 'REAR_COMM_PLATFORM' && type !== 'TIAN_TONG_SAT' && type !== 'SHEN_TONG_SAT')) return 'bit/s'
+  if (port === 'fiber_link' || (type !== 'MISSION_UAV_PLATFORM' && type !== 'REAR_COMM_PLATFORM' && type !== 'TIAN_TONG_SAT')) return 'bit/s'
   if (type === 'TIAN_TONG_SAT') return 'kbits/sec'
   if (type === 'MISSION_UAV_PLATFORM' && (port.startsWith('c_') || port.startsWith('l_'))) return 'bit/s'
   return 'mbits/sec'
@@ -598,82 +595,9 @@ function commandProcessor(values: RouteDefaults, interval = 5): string[] {
     end_on_message
   end_processor`.split('\n')
 }
-function satellite(kind: 'TIAN_TONG_SAT' | 'SHEN_TONG_SAT', value: PortParameters, start: string): string[] {
+function satellite(kind: 'TIAN_TONG_SAT', value: PortParameters, start: string): string[] {
   const radioUnit = unit(kind, 'sat_link')
-  return [`platform_type ${kind} WSF_PLATFORM`, '  radar_signature SAT_SIG', '  mover WSF_SPACE_MOVER', '    update_interval 1 sec', '    oblate_earth true', '    orbital_state', `      epoch_date_time ${start}`, '      semi_major_axis 42164 km', '      eccentricity 0.0', '      inclination 0 deg', '      raan 120 deg', '      argument_of_periapsis 0 deg', '      mean_anomaly 0 deg', '    end_orbital_state', '  end_mover', '  comm sat_link WSF_RADIO_TRANSCEIVER', '    on', '    network_name COM_MESH_NET', '    add medium UAV_MESH_MEDIUM', '      channels 4', '      mode "default"', `        transfer_rate ${rate(value.transferRate, radioUnit)} ${radioUnit}`, '      end_mode', '    end_medium', '    transmitter', `      frequency ${n(value.txFrequency / 1000)} GHz`, `      bandwidth ${n(value.txBandwidth)} MHz`, `      power ${n(value.txPower)} W`, '      polarization vertical', '      antenna_pattern SAT_SPACE_BEAM_ANTENNA', '      attenuation_model none', '      end_attenuation_model', '    end_transmitter', '    receiver', `      frequency ${n(value.rxFrequency / 1000)} GHz`, `      bandwidth ${n(value.rxBandwidth)} MHz`, '      polarization vertical', '      antenna_pattern SAT_SPACE_BEAM_ANTENNA', `      noise_figure ${n(value.noiseFigureDb)} dB`, '      detection_threshold -1000 dB', '    end_receiver', '    internal_link script_proc', '  end_comm', '  processor script_proc WSF_SCRIPT_PROCESSOR', ...(kind === 'SHEN_TONG_SAT' ? `    on_message
-      type kForwardSituation
-          script
-            writeln(PLATFORM.Name() + " RECV " + MESSAGE.Type() + " from " + MESSAGE.Originator());
-            string nxts = PLATFORM.AuxDataString("kForwardSituation_next_platform_name");
-            if (nxts != "") {
-              Array<string> nexts = nxts.Split("|");
-              Array<string> outs  = PLATFORM.AuxDataString("kForwardSituation_out_port_name").Split("|");
-              Array<string> ins   = PLATFORM.AuxDataString("kForwardSituation_next_in_port_name").Split("|");
-              Array<string> dsts  = PLATFORM.AuxDataString("kForwardSituation_dst_platform_name").Split("|");
-              string dest = MESSAGE.AuxDataString("destination");
-              foreach (int i : string nxt in nexts) {
-                if (dsts[i] == dest) {
-                  PLATFORM.Comm(outs[i]).SendMessage(MESSAGE, nxt, ins[i]);
-                }
-              }
-            }
-          end_script
-      type kForwardTarget
-        script
-          writeln(PLATFORM.Name() + " RECV " + MESSAGE.Type() + " from " + MESSAGE.Originator());
-          string nxts = PLATFORM.AuxDataString("kForwardTarget_next_platform_name");
-          if (nxts != "") {
-            Array<string> nexts = nxts.Split("|");
-            Array<string> outs  = PLATFORM.AuxDataString("kForwardTarget_out_port_name").Split("|");
-            Array<string> ins   = PLATFORM.AuxDataString("kForwardTarget_next_in_port_name").Split("|");
-            Array<string> dsts  = PLATFORM.AuxDataString("kForwardTarget_dst_platform_name").Split("|");
-            string dest2 = MESSAGE.AuxDataString("destination");
-            foreach (int i : string nxt in nexts) {
-              if (dsts[i] == dest2) {
-                PLATFORM.Comm(outs[i]).SendMessage(MESSAGE, nxt, ins[i]);
-              }
-            }
-          }
-        end_script
-      type kReturnReconVideo
-        script
-          writeln(PLATFORM.Name() + " RECV " + MESSAGE.Type() + " from " + MESSAGE.Originator());
-          string nxts = PLATFORM.AuxDataString("kReturnReconVideo_next_platform_name");
-          if (nxts != "") {
-            Array<string> nexts = nxts.Split("|");
-            Array<string> outs  = PLATFORM.AuxDataString("kReturnReconVideo_out_port_name").Split("|");
-            Array<string> ins   = PLATFORM.AuxDataString("kReturnReconVideo_next_in_port_name").Split("|");
-            Array<string> dsts  = PLATFORM.AuxDataString("kReturnReconVideo_dst_platform_name").Split("|");
-            string dest3 = MESSAGE.AuxDataString("destination");
-            foreach (int i : string nxt in nexts) {
-              if (dsts[i] == dest3) {
-                PLATFORM.Comm(outs[i]).SendMessage(MESSAGE, nxt, ins[i]);
-              }
-            }
-          }
-        end_script
-      type kReturnReconStatus
-        script
-          writeln(PLATFORM.Name() + " RECV " + MESSAGE.Type() + " from " + MESSAGE.Originator());
-          string nxts = PLATFORM.AuxDataString("kReturnReconStatus_next_platform_name");
-          if (nxts != "") {
-            Array<string> nexts = nxts.Split("|");
-            Array<string> outs  = PLATFORM.AuxDataString("kReturnReconStatus_out_port_name").Split("|");
-            Array<string> ins   = PLATFORM.AuxDataString("kReturnReconStatus_next_in_port_name").Split("|");
-            Array<string> dsts  = PLATFORM.AuxDataString("kReturnReconStatus_dst_platform_name").Split("|");
-            string dest4 = MESSAGE.AuxDataString("destination");
-            foreach (int i : string nxt in nexts) {
-              if (dsts[i] == dest4) {
-                PLATFORM.Comm(outs[i]).SendMessage(MESSAGE, nxt, ins[i]);
-              }
-            }
-          }
-        end_script
-      default
-        script
-          writeln(PLATFORM.Name() + " RECV " + MESSAGE.Type() + " from " + MESSAGE.Originator());
-        end_script
-    end_on_message`.split('\n') : []), '  end_processor', 'end_platform_type']
+  return [`platform_type ${kind} WSF_PLATFORM`, '  radar_signature SAT_SIG', '  mover WSF_SPACE_MOVER', '    update_interval 1 sec', '    oblate_earth true', '    orbital_state', `      epoch_date_time ${start}`, '      semi_major_axis 42164 km', '      eccentricity 0.0', '      inclination 0 deg', '      raan 120 deg', '      argument_of_periapsis 0 deg', '      mean_anomaly 0 deg', '    end_orbital_state', '  end_mover', '  comm sat_link WSF_RADIO_TRANSCEIVER', '    on', '    network_name COM_MESH_NET', '    add medium UAV_MESH_MEDIUM', '      channels 4', '      mode "default"', `        transfer_rate ${rate(value.transferRate, radioUnit)} ${radioUnit}`, '      end_mode', '    end_medium', '    transmitter', `      frequency ${n(value.txFrequency / 1000)} GHz`, `      bandwidth ${n(value.txBandwidth)} MHz`, `      power ${n(value.txPower)} W`, '      polarization vertical', '      antenna_pattern SAT_SPACE_BEAM_ANTENNA', '      attenuation_model none', '      end_attenuation_model', '    end_transmitter', '    receiver', `      frequency ${n(value.rxFrequency / 1000)} GHz`, `      bandwidth ${n(value.rxBandwidth)} MHz`, '      polarization vertical', '      antenna_pattern SAT_SPACE_BEAM_ANTENNA', `      noise_figure ${n(value.noiseFigureDb)} dB`, '      detection_threshold -1000 dB', '    end_receiver', '    internal_link script_proc', '  end_comm', '  processor script_proc WSF_SCRIPT_PROCESSOR', '  end_processor', 'end_platform_type']
 }
 function jammerType(airborne: boolean, jammer: Jammer | undefined, localRuntime: boolean): string[] {
   const defaults = airborne ? { frequency: 2400, bandwidth: 20, power: 100 } : { frequency: 2400, bandwidth: 50, power: 200 }
@@ -691,7 +615,7 @@ function devices(config: ScenarioDraft['config']): { items: Device[]; warnings: 
     const relay = link.relayPlatformId === undefined || link.relayPlatformId === null ? undefined : config.platforms.find(item => item.id === link.relayPlatformId)
     const relayType = relay && templatePlatformType(relay)
     const relayDeviceId = relay === undefined ? null
-      : relayType === 'TIAN_TONG_SAT' || relayType === 'SHEN_TONG_SAT' ? 'sat_link'
+      : relayType === 'TIAN_TONG_SAT' ? 'sat_link'
         : mapping.source.portName
     if (relay !== undefined && !relayType) throw new MissionGenerationError(`links[${index}].relayPlatformId`, '中继实体没有新模板通信端口。')
     items.push({ linkId: link.id, linkType: link.type, direction: link.direction, source: { platformId: link.sourcePlatformId, deviceId: mapping.source.portName, platformType: mapping.source.platformType }, target: { platformId: link.targetPlatformId, deviceId: mapping.target.portName, platformType: mapping.target.platformType }, relayPlatformId: link.relayPlatformId ?? null, relayDeviceId })
@@ -1074,10 +998,10 @@ function jammerValues(config: ScenarioDraft['config'], uiExtensions: ScenarioDra
     const bands = readJammerBands(value)
     const extension = uiExtensions.jammers.find(item => item.jammerId === value.id)
     const airborne = config.platforms.find(item => item.id === value.platformId)?.type === 'AIRBORNE_JAMMER_PLATFORM'
-    // 未配置的链路计算字段取新版 jammer_param 基准（地面 G_T -12/eirp 0/增益 20；机载 G_T -10/eirp 0/增益 25）。
+    // 未配置的链路计算字段取默认基准（地面 G_T -12/eirp 10/增益 0；机载 G_T -10/eirp 10/增益 0）。
     const templateDefaults = airborne
-      ? { gtDbk: -10, eirpDbw: 0, antennaGainDbi: 25 }
-      : { gtDbk: -12, eirpDbw: 0, antennaGainDbi: 20 }
+      ? { gtDbk: -10, eirpDbw: 10, antennaGainDbi: 0 }
+      : { gtDbk: -12, eirpDbw: 10, antennaGainDbi: 0 }
     return {
       radarFrequency: value.radarFrequency,
       radarBandwidth: value.radarBandwidth,
@@ -1142,7 +1066,7 @@ function calculator(
 ): string {
   const settings = readLinkSettings(config); const calc = readLinkCalcSettings(settings.linkCalc); const environment = readNaturalEnvironment(config.scenario.environment)
   const trafficDistance = buildTrafficDistancePayload(calc.trafficDistance)
-  const natural = { rain: { enabled: environment.rainEnabled, rain_rate_mm_hr: environment.rainRateMmPerHour, rain_altitude_limit_m: environment.rainAltitudeLimitM, rain_attenuation_db: environment.rainAttenuationDb }, cloud: { enabled: environment.cloudEnabled, cloud_altitude_min_m: environment.cloudAltitudeMinM, cloud_altitude_max_m: environment.cloudAltitudeMaxM, cloud_water_density_g_m3: environment.cloudWaterDensityGM3 }, atmosphere: { enabled: true, model: environment.atmosphereModel, simplified_attenuation_db_per_km: environment.simplifiedAttenuationDbPerKm }, misc_loss_db: { polarization_mismatch_db: environment.polarizationMismatchDb, pointing_error_db: environment.pointingErrorDb }, sea_state: { enabled: config.scenario.environment.multipathEnabled, sea_state_level: environment.seaState, low_altitude_threshold_m: environment.seaLowAltitudeThresholdM, path_over_sea_threshold_km: environment.seaPathOverSeaThresholdKm, mode: environment.seaModel, sea_polygon: (environment.seaPolygon ?? []).map(point => ({ lat: point.latitude, lon: point.longitude })), polarization: environment.seaPolarization, sea_water_temp_c: environment.seaWaterTempC, sea_surface_roughness_m: environment.seaSurfaceRoughnessM } }
+  const natural = { rain: { enabled: environment.rainEnabled, rain_rate_mm_hr: environment.rainRateMmPerHour, rain_altitude_limit_m: environment.rainAltitudeLimitM, rain_attenuation_db: environment.rainAttenuationDb }, cloud: { enabled: environment.cloudEnabled, cloud_altitude_min_m: environment.cloudAltitudeMinM, cloud_altitude_max_m: environment.cloudAltitudeMaxM, cloud_water_density_g_m3: environment.cloudWaterDensityGM3 }, atmosphere: { enabled: environment.atmosphereEnabled, model: environment.atmosphereModel, simplified_attenuation_db_per_km: environment.simplifiedAttenuationDbPerKm }, misc_loss_db: { polarization_mismatch_db: environment.polarizationMismatchDb, pointing_error_db: environment.pointingErrorDb }, sea_state: { enabled: config.scenario.environment.multipathEnabled, sea_state_level: environment.seaState, low_altitude_threshold_m: environment.seaLowAltitudeThresholdM, path_over_sea_threshold_km: environment.seaPathOverSeaThresholdKm, mode: environment.seaModel, sea_polygon: (environment.seaPolygon ?? []).map(point => ({ lat: point.latitude, lon: point.longitude })), polarization: environment.seaPolarization, sea_water_temp_c: environment.seaWaterTempC, sea_surface_roughness_m: environment.seaSurfaceRoughnessM } }
   const jammerParamMode = (mode: string) => mode === 'BARRAGE' ? 'broadband' : mode === 'SPOT' ? 'spot' : 'sweep'
   const jams = { jammers: jammers.map(item => ({
     platform_name: item.platformId, weapon_name: item.weaponId, jammer_type: item.weaponId === 'alq99_jammer' ? 'airborne' : 'ground',
@@ -1249,7 +1173,7 @@ export function localAuxRoutes(routes: RouteInputs): Map<string, Map<string, Aux
       const byType = result.get(hop.platform) ?? new Map<string, AuxEntry>()
       result.set(hop.platform, byType)
       const keys = [`${record.traffice_type}_${hops.at(-1)!.platform}`]
-      if (hop.platform === 'tiantong_sat' || hop.platform === 'shentong_sat') keys.push(record.traffice_type)
+      if (hop.platform === 'tiantong_sat') keys.push(record.traffice_type)
       for (const key of keys) {
         const entry = byType.get(key) ?? emptyAux()
         byType.set(key, entry)
@@ -1374,7 +1298,7 @@ function typeTexts(config: ScenarioDraft['config'], relays: readonly string[], j
     'comm_platform_MISSION_UAV.txt': common('MISSION_UAV_PLATFORM', 'DRONE_SIG', 'WSF_AIR_MOVER', radioPorts('MISSION_UAV_PLATFORM').flatMap(port => radio('MISSION_UAV_PLATFORM', port, portValue('MISSION_UAV_PLATFORM', port))), [...delayProcessors(), ...missionProcessor({ relayNames: [...relays], rt_video_nexts: video.next, rt_video_outs: video.out, rt_video_ins: video.in, rt_video_dsts: video.dst, rt_video_size: Number(video.size[0] ?? 0), rt_status_nexts: status.next, rt_status_outs: status.out, rt_status_ins: status.in, rt_status_dsts: status.dst, rt_status_size: Number(status.size[0] ?? 0) }, interval)]),
     'comm_platform_COMMAND_VEHICLE.txt': common('COMMAND_VEHICLE_PLATFORM', 'COMMAND_VEHICLE_SIG', 'WSF_SURFACE_MOVER', radioPorts('COMMAND_VEHICLE_PLATFORM').flatMap(port => radio('COMMAND_VEHICLE_PLATFORM', port, portValue('COMMAND_VEHICLE_PLATFORM', port))).concat(fiber(portValue('COMMAND_VEHICLE_PLATFORM', 'fiber_link').transferRate)), [...delayProcessors(), ...commandProcessor(command)]),
     'comm_platform_REAR.txt': common('REAR_COMM_PLATFORM', 'COMMAND_VEHICLE_SIG', 'WSF_GROUND_MOVER', radioPorts('REAR_COMM_PLATFORM').flatMap(port => radio('REAR_COMM_PLATFORM', port, portValue('REAR_COMM_PLATFORM', port))).concat(fiber(portValue('REAR_COMM_PLATFORM', 'fiber_link').transferRate)), rearProcessor(rear, interval).concat(calc ? calc.split('\n') : [])),
-    'comm_platform_SAT.txt': ['include_once comm_PerDefinition.txt', '', ...satellite('TIAN_TONG_SAT', portValue('TIAN_TONG_SAT', 'sat_link'), start), '', ...satellite('SHEN_TONG_SAT', portValue('SHEN_TONG_SAT', 'sat_link'), start), ''].join('\n'),
+    'comm_platform_SAT.txt': ['include_once comm_PerDefinition.txt', '', ...satellite('TIAN_TONG_SAT', portValue('TIAN_TONG_SAT', 'sat_link'), start), ''].join('\n'),
     'comm_platform_JAMMER.txt': ['include_once comm_PerDefinition.txt', '', ...jammerType(false, jammers.find(item => item.weaponId === 'prophet_jammer'), localRuntime), ...jammerType(true, jammers.find(item => item.weaponId === 'alq99_jammer'), localRuntime)].join('\n'),
   }
 }
@@ -1399,7 +1323,7 @@ function route(platform: Platform, airborne = false): string[] {
   lines.push('  end_route')
   return lines
 }
-function platformType(platform: Platform): string { if (platform.type === 'REAR_COMMAND_NODE') return 'REAR_COMM_PLATFORM'; if (platform.type === 'GROUND_CLUSTER_COMMAND_NODE') return 'COMMAND_VEHICLE_PLATFORM'; if (platform.type === 'AIRBORNE_MISSION_CLUSTER' || platform.type === 'FORWARD_RELAY_NODE') return 'MISSION_UAV_PLATFORM'; if (platform.type === 'COMMUNICATION_SATELLITE') return platform.satelliteType === 'SHENTONG' ? 'SHEN_TONG_SAT' : 'TIAN_TONG_SAT'; return platform.type === 'AIRBORNE_JAMMER_PLATFORM' ? 'AIRBORNE_JAMMER_PLATFORM' : 'GROUND_JAMMER_STATION' }
+function platformType(platform: Platform): string { if (platform.type === 'REAR_COMMAND_NODE') return 'REAR_COMM_PLATFORM'; if (platform.type === 'GROUND_CLUSTER_COMMAND_NODE') return 'COMMAND_VEHICLE_PLATFORM'; if (platform.type === 'AIRBORNE_MISSION_CLUSTER' || platform.type === 'FORWARD_RELAY_NODE') return 'MISSION_UAV_PLATFORM'; if (platform.type === 'COMMUNICATION_SATELLITE') return 'TIAN_TONG_SAT'; return platform.type === 'AIRBORNE_JAMMER_PLATFORM' ? 'AIRBORNE_JAMMER_PLATFORM' : 'GROUND_JAMMER_STATION' }
 /** 写入校验只允许这三类平台携带巡逻航路，状态清单须使用同一判据。 */
 function writesLoiter(platform: Platform): boolean { return platform.type === 'AIRBORNE_MISSION_CLUSTER' || platform.type === 'FORWARD_RELAY_NODE' || platform.type === 'AIRBORNE_JAMMER_PLATFORM' }
 function instances(config: ScenarioDraft['config']): string {
@@ -1595,14 +1519,14 @@ function templateInstanceNames(): Map<string, string> {
   const result = new Map<string, string>()
   for (const line of TEMPLATE_1112_FILES['comm_platform_INS.txt'].split(/\r?\n/u)) {
     const match = /^platform (\S+) (\S+)$/u.exec(line)
-    if (match !== null) result.set(match[1]!, match[2]!)
+    if (match !== null && match[1] !== 'shentong_sat') result.set(match[1]!, match[2]!)
   }
   if (result.size === 0) throw new MissionGenerationError('template.comm_platform_INS.txt', '未解析到任何模板平台实例。')
   return result
 }
 
 const TEMPLATE_INSTANCE_ORDER = [
-  'rear_comm_vehicle', 'command_vehicle', 'tiantong_sat', 'shentong_sat',
+  'rear_comm_vehicle', 'command_vehicle', 'tiantong_sat',
   'mission_uav_01', 'mission_uav_02', 'mission_uav_03', 'jammer_station_01', 'jammer_airborne_01',
 ] as const
 

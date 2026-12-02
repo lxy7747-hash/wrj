@@ -47,7 +47,14 @@ function sortScenariosByCreatedAt(scenes: readonly ScenarioDraft[], order: Creat
 }
 
 const createdAtSortOrder = ref<CreatedAtSortOrder>('descending')
-const displayedScenes = computed(() => sortScenariosByCreatedAt(store.scenes, createdAtSortOrder.value))
+const searchKeyword = ref('')
+const displayedScenes = computed(() => {
+  const sorted = sortScenariosByCreatedAt(store.scenes, createdAtSortOrder.value)
+  const keyword = searchKeyword.value.trim().toLowerCase()
+  if (!keyword) return sorted
+  return sorted.filter(scene => scene.config.scenario.name.toLowerCase().includes(keyword))
+})
+const lockedSceneCount = computed(() => store.scenes.filter(scene => scene.locked).length)
 const tableDefaultSort = computed(() => ({ prop: 'createdAt', order: createdAtSortOrder.value }))
 
 function handleSortChange({ prop, order }: { prop?: string | null; order?: CreatedAtSortOrder | null }): void {
@@ -246,7 +253,7 @@ async function importJson(event: Event): Promise<void> {
     const name = store.draft?.config.scenario.name ?? ''
     let migrationNotes: string[] = []
     try { migrationNotes = store.draft ? scenarioImportMigrationNotes(JSON.parse(text), store.draft) : [] } catch { migrationNotes = [] }
-    if (migrationNotes.length > 0) ElMessage.info(`旧版配置已补齐运动字段：${migrationNotes.join('；')}`)
+    if (migrationNotes.length > 0) ElMessage.info(migrationNotes.join('；'))
     const result = await generateImportedScript()
     if (!active || !result) return
     if (result.ok) ElMessage.success(`已导入场景“${name}”。`)
@@ -292,42 +299,102 @@ onMounted(() => { void refreshScenes() })
 <template>
   <ScenarioEditor v-if="editing" managed @saved="showList" @back="showList" />
   <section v-else class="page scene-list" aria-label="场景配置" data-testid="scene-list">
-    <header class="scene-list__toolbar">
-      <h2>场景列表</h2>
-      <el-button v-if="canWrite" type="danger" plain :disabled="busy || !selectedScenes.length" data-testid="scene-bulk-delete" @click="remove(selectedScenes, true)">批量删除</el-button>
-      <el-button :disabled="busy" @click="refreshScenes">刷新</el-button>
-      <el-button :disabled="busy || !canWrite" data-testid="scene-import-json" @click="jsonFile?.click()">导入 JSON 文件</el-button>
-      <input ref="jsonFile" type="file" accept=".json,application/json" hidden aria-label="选择场景 JSON 文件" data-testid="scene-import-file" @change="importJson">
-      <el-button :disabled="busy || !canWrite" data-testid="scene-from-template" @click="chooseTemplate">从模板创建</el-button>
-      <el-button type="primary" :disabled="busy || !canWrite" data-testid="scene-create" @click="create">新建场景</el-button>
-    </header>
-    <MissionRecovery :refresh-key="store.listMessage" @resolved="refreshScenes" />
-    <el-alert v-if="store.listState === 'ERROR'" type="error" :closable="false" :title="store.listMessage" show-icon />
-    <el-alert v-if="importError" type="error" :title="`场景 JSON 导入失败：${importError}`" show-icon data-testid="scene-import-error" @close="importError = ''" />
-    <p v-if="store.listState === 'LOADING'" role="status">正在加载场景列表…</p>
-    <el-empty v-else-if="store.listState === 'EMPTY'" description="暂无场景，请新建场景或从模板创建。" />
-    <el-table v-else :data="displayedScenes" stripe row-key="config.scenario.id" :default-sort="tableDefaultSort" data-testid="scene-table" @selection-change="selectedScenes = $event" @sort-change="handleSortChange">
-      <el-table-column v-if="canWrite" type="selection" width="48" :selectable="canSelectForDeletion" />
-      <el-table-column type="index" label="序号" width="70" />
-      <el-table-column prop="config.scenario.name" label="场景名称" min-width="220" />
-      <el-table-column prop="createdAt" label="创建时间" width="190" sortable="custom" :sort-orders="['descending', 'ascending']"><template #default="{ row }">{{ row.createdAt ? formatDateTime(row.createdAt) : '暂无数据' }}</template></el-table-column>
-      <el-table-column prop="revision" label="修订" width="90" />
-      <el-table-column label="节点 / 链路" width="140"><template #default="{ row }">{{ row.config.platforms.length }} / {{ row.config.links.length }}</template></el-table-column>
-      <el-table-column label="状态" width="130"><template #default="{ row }"><el-tag :type="row.locked ? 'warning' : 'success'">{{ row.locked ? '运行中 · 已锁定' : '已保存' }}</el-tag></template></el-table-column>
-      <el-table-column label="操作" width="310" fixed="right"><template #default="{ row }">
-        <el-button link type="primary" :disabled="sceneSelectionDisabled" :data-testid="`scene-select-${row.config.scenario.id}`" @click="selectScene(row)">选用场景</el-button>
-        <el-button link type="primary" :disabled="busy" :data-testid="`scene-edit-${row.config.scenario.id}`" @click="open(row)">{{ row.locked ? '查看' : '编辑' }}</el-button>
-        <el-button link type="primary" :disabled="busy || !canWrite" :data-testid="`scene-copy-${row.config.scenario.id}`" @click="open(row, true)">复制</el-button>
-        <el-button link type="primary" :disabled="busy" :data-testid="`scene-export-${row.config.scenario.id}`" @click="exportJson(row)">导出</el-button>
-        <el-button link type="danger" :disabled="busy || row.locked || !canWrite" :data-testid="`scene-delete-${row.config.scenario.id}`" @click="remove([row])">删除</el-button>
-      </template></el-table-column>
-    </el-table>
+    <div class="console-panel console-section scene-list-card">
+      <header class="scene-list__header">
+        <div class="scene-list__heading">
+          <h2>场景列表</h2>
+          <div class="summary-strip" aria-label="场景摘要">
+            <span class="console-chip"><b>{{ store.scenes.length }}</b> 场景总数</span>
+            <span v-if="lockedSceneCount > 0" class="console-chip summary-chip--locked"><b>{{ lockedSceneCount }}</b> 运行中</span>
+          </div>
+        </div>
+        <div class="scene-list__actions">
+          <el-button :disabled="busy" @click="refreshScenes">刷新</el-button>
+          <el-button :disabled="busy || !canWrite" data-testid="scene-import-json" @click="jsonFile?.click()">导入 JSON 文件</el-button>
+          <input ref="jsonFile" type="file" accept=".json,application/json" hidden aria-label="选择场景 JSON 文件" data-testid="scene-import-file" @change="importJson">
+          <el-button :disabled="busy || !canWrite" data-testid="scene-from-template" @click="chooseTemplate">从模板创建</el-button>
+          <el-button type="primary" :disabled="busy || !canWrite" data-testid="scene-create" @click="create">新建场景</el-button>
+        </div>
+      </header>
+
+      <div class="scene-list__toolbar">
+        <div class="scene-list__search-group">
+          <el-input
+            v-model="searchKeyword"
+            clearable
+            placeholder="搜索场景名称"
+            aria-label="搜索场景名称"
+            class="scene-search-input"
+          />
+          <span class="scene-list__meta">
+            <template v-if="selectedScenes.length > 0">
+              已选中 <b>{{ selectedScenes.length }}</b> 个场景
+            </template>
+            <template v-else-if="searchKeyword.trim()">
+              匹配 {{ displayedScenes.length }} / {{ store.scenes.length }} 个场景
+            </template>
+            <template v-else>
+              按创建时间{{ createdAtSortOrder === 'ascending' ? '升序' : '降序' }}排列
+            </template>
+          </span>
+        </div>
+        <div v-if="canWrite" class="scene-list__bulk">
+          <el-button type="danger" :plain="!selectedScenes.length" :disabled="busy || !selectedScenes.length" data-testid="scene-bulk-delete" @click="remove(selectedScenes, true)">批量删除</el-button>
+        </div>
+      </div>
+
+      <MissionRecovery :refresh-key="store.listMessage" @resolved="refreshScenes" />
+      <el-alert v-if="store.listState === 'ERROR'" type="error" :closable="false" :title="store.listMessage" show-icon />
+      <el-alert v-if="importError" type="error" :title="`场景 JSON 导入失败：${importError}`" show-icon data-testid="scene-import-error" @close="importError = ''" />
+      <div v-if="store.listState === 'LOADING'" class="scene-status-box" role="status">
+        <span class="scene-status-dot" aria-hidden="true" />
+        <span>正在加载场景列表…</span>
+      </div>
+      <div v-else-if="store.listState === 'EMPTY'" class="scene-empty-box">
+        <el-empty description="暂无场景，请新建场景或从模板创建。" />
+      </div>
+      <div v-else class="console-table-frame scene-table-frame">
+        <el-table :data="displayedScenes" stripe row-key="config.scenario.id" :default-sort="tableDefaultSort" empty-text="暂无匹配场景" data-testid="scene-table" @selection-change="selectedScenes = $event" @sort-change="handleSortChange">
+          <el-table-column v-if="canWrite" type="selection" width="48" align="center" :selectable="canSelectForDeletion" />
+          <el-table-column type="index" label="序号" width="64" align="center" />
+          <el-table-column prop="config.scenario.name" label="场景名称" min-width="220" show-overflow-tooltip>
+            <template #default="{ row }"><span class="scene-name-cell">{{ row.config.scenario.name }}</span></template>
+          </el-table-column>
+          <el-table-column prop="createdAt" label="创建时间" width="184" sortable="custom" :sort-orders="['descending', 'ascending']">
+            <template #default="{ row }">
+              <span :class="row.createdAt ? 'scene-time-cell' : 'scene-muted-cell'">{{ row.createdAt ? formatDateTime(row.createdAt) : '暂无数据' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="revision" label="修订" width="88" align="center">
+            <template #default="{ row }"><span class="scene-rev-pill">{{ row.revision }}</span></template>
+          </el-table-column>
+          <el-table-column label="节点 / 链路" width="136" align="center">
+            <template #default="{ row }"><span class="scene-metrics-cell">{{ row.config.platforms.length }} / {{ row.config.links.length }}</span></template>
+          </el-table-column>
+          <el-table-column label="状态" width="136" align="center">
+            <template #default="{ row }"><el-tag :type="row.locked ? 'warning' : 'success'">{{ row.locked ? '运行中 · 已锁定' : '已保存' }}</el-tag></template>
+          </el-table-column>
+          <el-table-column label="操作" width="300" fixed="right" align="center">
+            <template #default="{ row }">
+              <div class="scene-row-actions">
+                <el-button link type="primary" :disabled="sceneSelectionDisabled" :data-testid="`scene-select-${row.config.scenario.id}`" @click="selectScene(row)">选用场景</el-button>
+                <el-button link type="primary" :disabled="busy" :data-testid="`scene-edit-${row.config.scenario.id}`" @click="open(row)">{{ row.locked ? '查看' : '编辑' }}</el-button>
+                <el-button link type="primary" :disabled="busy || !canWrite" :data-testid="`scene-copy-${row.config.scenario.id}`" @click="open(row, true)">复制</el-button>
+                <el-button link type="primary" :disabled="busy" :data-testid="`scene-export-${row.config.scenario.id}`" @click="exportJson(row)">导出</el-button>
+                <el-button link type="danger" :disabled="busy || row.locked || !canWrite" :data-testid="`scene-delete-${row.config.scenario.id}`" @click="remove([row])">删除</el-button>
+              </div>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+    </div>
+
     <el-dialog v-model="templateDialog" class="scenario-dialog" title="从模板创建场景" width="min(480px, calc(100vw - 2rem))" :close-on-click-modal="!selecting" :show-close="!selecting">
       <el-form label-position="top">
-        <el-form-item label="场景模板"><el-select v-model="templateId" :loading="store.templateState === 'LOADING'" :disabled="selecting" placeholder="请选择场景模板" data-testid="scene-template-select">
+        <el-form-item label="场景模板"><el-select v-model="templateId" style="width: 100%" :loading="store.templateState === 'LOADING'" :disabled="selecting" placeholder="请选择场景模板" data-testid="scene-template-select">
           <el-option v-for="item in store.templates" :key="item.templateId" :label="item.name" :value="item.templateId" />
         </el-select></el-form-item>
-        <el-form-item label="新场景名称"><el-input v-model="templateName" :disabled="selecting" data-testid="scene-template-name" /></el-form-item>
+        <el-form-item label="新场景名称"><el-input v-model="templateName" placeholder="请输入新场景名称" :disabled="selecting" data-testid="scene-template-name" /></el-form-item>
       </el-form>
       <el-alert v-if="store.templateState === 'ERROR'" type="error" :title="store.templateResultMessage" :closable="false" />
       <el-empty v-else-if="store.templateState === 'EMPTY'" description="暂无场景模板" />
@@ -337,7 +404,203 @@ onMounted(() => { void refreshScenes() })
 </template>
 
 <style scoped>
-.scene-list { display: grid; gap: 16px; align-content: start; }
-.scene-list__toolbar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
-.scene-list__toolbar h2 { margin: 0 auto 0 0; font-size: 20px; }
+.scene-list {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  gap: var(--space-3, 0.75rem);
+}
+
+.scene-list-card {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  gap: var(--space-3, 0.75rem);
+  padding: var(--space-4, 1rem);
+  box-shadow: none;
+}
+
+.scene-list__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3, 0.75rem);
+  padding-bottom: var(--space-3, 0.75rem);
+  border-bottom: 1px solid color-mix(in srgb, var(--console-border, #1e3448) 85%, transparent);
+}
+
+.scene-list__heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3, 0.75rem);
+  min-width: 0;
+}
+
+.scene-list__heading h2 {
+  margin: 0;
+  color: var(--console-text, var(--el-text-color-primary));
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2, 0.5rem);
+}
+
+.summary-strip .console-chip {
+  min-height: 1.7rem;
+  padding: 0 var(--space-2, 0.5rem);
+  color: var(--console-text-muted, var(--el-text-color-secondary));
+  font-weight: 500;
+  font-size: var(--console-font-size-min, 12px);
+}
+
+.summary-strip b {
+  color: var(--console-cyan, #44d2ff);
+  font-family: Consolas, "SFMono-Regular", monospace;
+  font-size: 0.875rem;
+}
+
+.summary-strip .summary-chip--locked {
+  border-color: color-mix(in srgb, #fbbf24 55%, var(--console-border, #1e3448));
+}
+
+.summary-chip--locked b {
+  color: #fbbf24;
+}
+
+.scene-list__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2, 0.5rem);
+}
+
+.scene-list__actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.scene-list__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem 1rem;
+  padding: 0.65rem 0.9rem;
+  border: 1px solid color-mix(in srgb, var(--console-border, var(--el-border-color)) 82%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--console-surface-muted, rgba(13, 27, 42, 0.55)) 72%, transparent);
+}
+
+.scene-list__search-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.scene-search-input {
+  width: 280px;
+  max-width: 100%;
+}
+
+.scene-list__meta {
+  color: var(--console-text-muted, var(--el-text-color-secondary));
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.scene-list__meta b {
+  color: var(--console-cyan, #44d2ff);
+  font-family: Consolas, "SFMono-Regular", monospace;
+}
+
+.scene-list__bulk {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.scene-status-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  min-height: 120px;
+  border: 1px dashed color-mix(in srgb, var(--console-border, var(--el-border-color)) 85%, transparent);
+  border-radius: 8px;
+  color: var(--console-text-muted, var(--el-text-color-secondary));
+  font-size: 13px;
+}
+
+.scene-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--console-cyan, #44d2ff);
+  box-shadow: 0 0 8px var(--console-cyan, #44d2ff);
+}
+
+.scene-empty-box {
+  padding: 1rem 0;
+  border: 1px solid color-mix(in srgb, var(--console-border, var(--el-border-color)) 75%, transparent);
+  border-radius: 8px;
+}
+
+.scene-table-frame {
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 8px;
+}
+
+.scene-name-cell {
+  font-weight: 500;
+  color: var(--console-text, var(--el-text-color-primary));
+}
+
+.scene-time-cell,
+.scene-metrics-cell {
+  font-family: Consolas, "SFMono-Regular", monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 12.5px;
+}
+
+.scene-muted-cell {
+  color: var(--console-text-muted, var(--el-text-color-secondary));
+  font-size: 12.5px;
+}
+
+.scene-rev-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2rem;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  background: rgba(14, 116, 144, 0.2);
+  color: #7dd3fc;
+  font-family: Consolas, "SFMono-Regular", monospace;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.scene-row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.65rem;
+}
+
+.scene-row-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
 </style>

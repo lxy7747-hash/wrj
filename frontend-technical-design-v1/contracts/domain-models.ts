@@ -52,8 +52,8 @@ export type BusinessInformationNodeType =
 /** Configurable supporting entities; they never count toward the 50 business nodes. */
 export type SupportingEntityType = 'COMMUNICATION_SATELLITE' | 'GROUND_JAMMER_DETECTION_STATION' | 'AIRBORNE_JAMMER_PLATFORM';
 export type PlatformType = BusinessInformationNodeType | SupportingEntityType;
-/** 通信卫星的业务子类型；不增加信息节点分类数量。 */
-export type SatelliteType = 'TIANTONG' | 'SHENTONG';
+/** 通信卫星的业务子类型；当前仅保留天通卫星，不增加信息节点分类数量。 */
+export type SatelliteType = 'TIANTONG';
 /** 平台所属阵营（蓝/红/中立）；旧场景缺省时按平台类型推断，不自动回写。 */
 export type Faction = 'BLUE' | 'RED' | 'NEUTRAL';
 export type DeploymentDomain = 'ground' | 'air' | 'space';
@@ -95,13 +95,12 @@ export interface LinkParameterSource {
   /** 仅 MASTER_DATA 枚举条目使用；未选择时不回退为任意默认项。 */
   entryKey?: string;
 }
-/** 新模板中通信设备按五类平台、端口及天线图统一配置。 */
+/** 新模板中通信设备按四类平台、端口及天线图统一配置。 */
 export type TemplatePlatformType =
   | 'MISSION_UAV_PLATFORM'
   | 'COMMAND_VEHICLE_PLATFORM'
   | 'REAR_COMM_PLATFORM'
-  | 'TIAN_TONG_SAT'
-  | 'SHEN_TONG_SAT';
+  | 'TIAN_TONG_SAT';
 export type TemplateAntennaName =
   | 'OMNI_ANTENNA'
   | 'MICRO_UAV_OMNI_ANTENNA'
@@ -155,6 +154,7 @@ export interface Environment {
   /** 固定雨衰兜底值，仅雨强为 0 时生效。 */
   rainAttenuationDb?: Decibels;
   cloudEnabled?: boolean;
+  atmosphereEnabled?: boolean;
   atmosphereModel?: 'itu' | 'simplified' | 'auto';
   /** 简化大气衰减率；大于 0 时优先于 ITU 模型。 */
   simplifiedAttenuationDbPerKm?: number;
@@ -267,6 +267,21 @@ export interface ScenarioLinkSettings {
 export interface HotLinkSettings {
   forward: Identifier[][]; reverse: Identifier[][];
 }
+/** 链路最大传输距离配置（单位 km），对应 link_calc 的 traffic_distance；旧场景缺省按模板默认值补齐。 */
+export interface TrafficDistanceSettings {
+  /** C/L 波段数传：前出中继 ↔ 作业无人机，默认 60 km。 */
+  relayUavKm: number;
+  /** C/L 波段数传：前出中继 ↔ 前出中继，默认 200 km。 */
+  relayRelayKm: number;
+  /** C/L 波段数传：前出中继 ↔ 指挥车，默认 240 km。 */
+  relayCommandKm: number;
+  /** C/L 波段数传：作业无人机 ↔ 指挥车，默认 240 km。 */
+  uavCommandKm: number;
+  /** 微波链路最大传输距离，默认 200 km。 */
+  microwaveKm: number;
+  /** 激光链路最大传输距离，默认 40 km。 */
+  laserKm: number;
+}
 /** 信道编码增益（dB）：-1 关闭，0 无编码，5.0/6.5 卷积码，3.5 RS 码，8.0 Turbo 码。 */
 export type ChannelEncodingScheme = -1 | 0 | 5 | 6.5 | 3.5 | 8;
 export interface LinkCalcSettings {
@@ -276,6 +291,8 @@ export interface LinkCalcSettings {
   /** 干扰圈半径，单位 km（0～100）。 */
   jammingRangeKm: number;
   channelEncodingScheme: ChannelEncodingScheme;
+  /** 链路最大传输距离（km）；缺省时按模板默认值（60/200/240/240、微波 200、激光 40）生成。 */
+  trafficDistance?: TrafficDistanceSettings;
 }
 export interface JammerBandParam {
   frequency: Megahertz;
@@ -598,7 +615,8 @@ export interface EngineLinkSegment {
   /** delay 保留上游原值，单位未确认，不用于时长统计。 */
   quality: { gxbDb: number | null; ber: number | null; rxPowerDbw: number | null; rxPowerDbm: number | null; delay?: number | null; marginDb?: number | null; delayMs?: number | null };
   inputTrace: { eirpDbw: number | null; gtDbk: number | null; dataRateMbps: number | null; frequencyGHz: number | null;
-    jammers: { jammerName: string | null; platformId: string | null; distanceM: number | null; eirpDbw: number | null; lossDb: number | null; frequencyGHz?: number | null }[] };
+    bandwidthMHz?: number | null; peakGainDb?: number | null; noiseFigureDb?: number | null;
+    jammers: EngineTraceJammer[] };
 }
 export interface EnginePathNode { platformName: string | null; platformId: string | null; inPort: string | null; outPort: string | null }
 export interface EngineRoute {
@@ -612,11 +630,18 @@ export interface EngineRouteSwitch extends EngineRoute {
 }
 export interface EngineRouteAlarm { pathId: string | null; linkId: string | null; message: string | null }
 export interface EngineFrameEvent { type: string | null; pathId: string | null; newPathId?: string | null; oldPathId?: string | null; uavNames: string[]; jammerNames: string[]; uavIds: string[]; jammerIds: string[] }
-export interface EngineJammerBand {
+export interface EngineBandParameters {
+  bandwidthMHz?: number | null; spotBandwidthMHz?: number | null; sweepDutyCycle?: number | null;
+}
+export interface EngineTraceJammer extends EngineBandParameters {
+  jammerName: string | null; platformId: string | null; distanceM: number | null; eirpDbw: number | null; lossDb: number | null;
+  frequencyGHz?: number | null; powerW?: number | null; antennaGainDbi?: number | null; engineMode?: string | null;
+}
+export interface EngineJammerBand extends EngineBandParameters {
   frequencyGHz: number | null; bandwidthMHz: number | null;
   mode: 'BARRAGE' | 'SPOT' | 'SWEEP' | null; engineMode: string | null;
 }
-export interface EngineJammer {
+export interface EngineJammer extends EngineBandParameters {
   name: string | null; platformId: string | null; detectStatus: string | null; deviceStatus: string | null;
   powerW: number | null; frequencyHz: number | null; rangeM: number | null;
   antennaGainDbi?: number | null; eirpDbw?: number | null;

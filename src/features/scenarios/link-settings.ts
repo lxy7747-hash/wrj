@@ -2,12 +2,22 @@ import type { Link, Platform, ScenarioConfig, ScenarioLinkSettings } from '../..
 
 export const RETIRED_LINK_SETTINGS_KEYS = ['switchRules', 'priority'] as const
 
-/** 只移除旧场景里的废弃设置，保留已经选定的前向和返向热链。 */
+/** 只移除旧场景里的废弃设置（含已下线的神通卫星开关），保留已经选定的前向和返向热链。 */
 export function withoutRetiredLinkSettings<T extends Pick<ScenarioConfig, 'linkSettings'>>(config: T): T {
   const settings = config.linkSettings
-  if (!settings || !RETIRED_LINK_SETTINGS_KEYS.some(key => Object.hasOwn(settings, key))) return config
+  const hasRetiredTop = Boolean(settings && RETIRED_LINK_SETTINGS_KEYS.some(key => Object.hasOwn(settings, key)))
+  const enabledSatellites = settings && typeof settings.enabledSatellites === 'object' && settings.enabledSatellites !== null && !Array.isArray(settings.enabledSatellites)
+    ? settings.enabledSatellites as Record<string, unknown>
+    : undefined
+  const hasRetiredSatellite = Boolean(enabledSatellites && Object.hasOwn(enabledSatellites, 'SHENTONG'))
+  if (!settings || (!hasRetiredTop && !hasRetiredSatellite)) return config
   const linkSettings = { ...settings }
   for (const key of RETIRED_LINK_SETTINGS_KEYS) Reflect.deleteProperty(linkSettings, key)
+  if (hasRetiredSatellite && enabledSatellites) {
+    const nextSatellites = { ...enabledSatellites }
+    Reflect.deleteProperty(nextSatellites, 'SHENTONG')
+    linkSettings.enabledSatellites = nextSatellites as ScenarioLinkSettings['enabledSatellites']
+  }
   return { ...config, linkSettings }
 }
 
@@ -36,28 +46,24 @@ export const LINK_DECISION_DEFAULTS = {
  */
 export function readLinkSettings(config: Pick<ScenarioConfig, 'platforms' | 'linkSettings'>): ScenarioLinkSettings {
   const stored = withoutRetiredLinkSettings(config).linkSettings
+  const storedSatellites = stored?.enabledSatellites
+  const hasTiantong = config.platforms.some((p) => p.type === 'COMMUNICATION_SATELLITE' && p.satelliteType === 'TIANTONG')
   const settings: ScenarioLinkSettings = stored !== undefined ? {
     ...stored,
     ...(stored.enabledTypes === undefined ? {} : { enabledTypes: { ...stored.enabledTypes } }),
-    enabledSatellites: { ...stored.enabledSatellites },
+    enabledSatellites: {
+      TIANTONG: storedSatellites && typeof storedSatellites.TIANTONG === 'boolean'
+        ? storedSatellites.TIANTONG
+        : (storedSatellites?.TIANTONG as boolean),
+    },
     ...(stored.linkCalc === undefined ? {} : { linkCalc: { ...stored.linkCalc } }),
     ...(stored.hotLinks === undefined ? {} : { hotLinks: { ...stored.hotLinks,
       forward: stored.hotLinks.forward.map(chain => [...chain]), reverse: stored.hotLinks.reverse.map(chain => [...chain]) } }),
   } : {
     enabledSatellites: {
-      TIANTONG: config.platforms.some((p) => p.type === 'COMMUNICATION_SATELLITE' && p.satelliteType === 'TIANTONG'),
-      // 单选默认天通；没有对应实体时不自动创建或启用卫星。
-      SHENTONG: false,
+      TIANTONG: hasTiantong,
     },
     ...LINK_DECISION_DEFAULTS,
-  }
-  // 旧双选/均未选收敛为默认天通；仅转换合法布尔值的副本，非法输入仍交给校验阻断。
-  const { TIANTONG, SHENTONG } = settings.enabledSatellites
-  if (typeof TIANTONG === 'boolean' && TIANTONG === SHENTONG) {
-    settings.enabledSatellites = {
-      TIANTONG: config.platforms.some(p => p.type === 'COMMUNICATION_SATELLITE' && p.satelliteType === 'TIANTONG'),
-      SHENTONG: false,
-    }
   }
   return { messageIntervalS: 5, ...settings }
 }
@@ -90,11 +96,11 @@ export function isConfiguredLinkEnabled(link: Link, settings: ScenarioLinkSettin
  * @param platforms 节点，用于查找端点或历史中继关联的卫星。
  * @returns null 表示参与，否则返回链路停用或未选中的卫星名称。
  */
-export function getLinkExclusionReason(link: Link, settings: ScenarioLinkSettings, platforms: readonly Platform[]): '链路停用' | '天通卫星' | '神通卫星' | null {
+export function getLinkExclusionReason(link: Link, settings: ScenarioLinkSettings, platforms: readonly Platform[]): '链路停用' | '天通卫星' | null {
   if (!readLinkEnabled(link, settings)) return '链路停用'
   const satellite = platforms.find(p => p.type === 'COMMUNICATION_SATELLITE'
     && [link.sourcePlatformId, link.targetPlatformId, link.relayPlatformId].includes(p.id)
     && p.satelliteType !== undefined && !settings.enabledSatellites[p.satelliteType])
-  if (satellite) return satellite.satelliteType === 'TIANTONG' ? '天通卫星' : '神通卫星'
+  if (satellite) return '天通卫星'
   return null
 }

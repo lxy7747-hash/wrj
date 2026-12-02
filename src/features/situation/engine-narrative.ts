@@ -15,6 +15,7 @@ import { LINK_CALC_DEFAULTS, readTrafficDistanceSettings } from '../scenarios/li
 import type { EngineSwitchEntry } from './engine-route-highlights'
 import type { FileDeviceEvent } from './file-device-events'
 import { formatCommunicationPortLabel } from './file-message-links'
+import { formatEngineSegmentError, isBeyondLineOfSightError } from './engine-link-statuses'
 import type { SituationMapNode } from './initial-nodes'
 import type { DetectionRange, InterferenceRange } from './interference-ranges'
 
@@ -132,7 +133,7 @@ const JAM_MODE_LABELS: Record<string, string> = {
   sweep: '扫频干扰',
 }
 
-function formatJamMode(mode: string | null | undefined): string | null {
+export function formatJamMode(mode: string | null | undefined): string | null {
   if (!mode) return null
   return JAM_MODE_LABELS[mode] ?? mode
 }
@@ -1577,7 +1578,7 @@ export function summarizeSegmentJammingEvidence(
   })
 
   const isJammed = (jammingDb !== null && jammingDb > 0) || jammers.some(item => item.lossDb !== null && item.lossDb > 0)
-  const isAbnormal = segment.status === 'DEGRADED' || segment.status === 'DOWN'
+  const isAbnormal = segment.status === 'DEGRADED' || segment.status === 'DOWN' || isBeyondLineOfSightError(segment.error)
   const shouldShow = isJammed || isAbnormal
 
   if (!shouldShow) {
@@ -1622,8 +1623,8 @@ export function summarizeSegmentJammingEvidence(
     nonJamFacts.push(`传输距离 ${formatShortNumber(segment.distanceM / 1000, 2)} km`)
   }
   nonJamFacts.push(...metricFacts)
-  if (segment.error) nonJamFacts.push(`引擎提示：${segment.error}`)
-  const title = segment.status === 'DOWN' ? '中断依据（非干扰主导）' : '劣化依据（非干扰主导）'
+  if (segment.error) nonJamFacts.push(`引擎提示：${formatEngineSegmentError(segment.error)}`)
+  const title = (segment.status === 'DOWN' || isBeyondLineOfSightError(segment.error)) ? '中断依据（非干扰主导）' : '劣化依据（非干扰主导）'
   return { isJammed: false, shouldShow: true, title, summary: nonJamFacts.join('，'), linkFrequencyGHz, jammingDb, jammers }
 }
 

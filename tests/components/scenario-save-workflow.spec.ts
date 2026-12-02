@@ -370,9 +370,12 @@ describe('独立脚本预览入口', () => {
       ],
     } }, null, 2).split('\n')
     const sampleSection = ['// ===== sample.txt =====', '  # synthetic <&>  ', '', durationLine, ''].join('\n')
+    const periods = ['platform_type REAR_COMM_PLATFORM WSF_PLATFORM', '  mover WSF_GROUND_MOVER', '    update_interval 1 sec', '  end_mover',
+      '  processor link_calc', '    update_interval 7 sec', '  end_processor', 'end_platform_type']
+    const periodSection = ['// ===== timing.txt =====', ...periods, ''].join('\n')
     const rearSection = ['// ===== comm_platform_REAR.txt =====', ...communicationBlock, ''].join('\n')
     const mappingSection = ['// ===== mapping.json =====', ...mappingLines.map(line => '// ' + line), ''].join('\n')
-    const text = [sampleSection, rearSection, mappingSection].join('\n')
+    const text = [sampleSection, rearSection, periodSection, mappingSection].join('\n')
     t.override.mockImplementation(path => path === '/api/v1/scripts/preview'
       ? success({ ...t.script(), preview: text }) : undefined)
     await t.preview()
@@ -449,6 +452,13 @@ describe('独立脚本预览入口', () => {
 
     await openGroup('时序定义')
     await jumpToSource('timeline', 'sample.txt:3', durationLine, sampleSection)
+    for (const [label, value, fileLine] of [['平台运动更新步长', '1 秒', 3], ['链路计算周期', '7 秒', 6]] as const) {
+      const row = group('timeline').findAll('li').find(item => item.get('strong').text() === label)!
+      expect(row.text()).toContain('后方指挥平台 · ' + value)
+      const button = row.get(sourceSelector).text()
+      expect(button).toBe('timing.txt:' + fileLine)
+      await jumpToSource('timeline', button, periods[fileLine - 1]!, periodSection)
+    }
     expect(groupTab('时序定义').attributes('aria-selected')).toBe('true')
     expect(group('timeline').text()).toContain('样例时序记录')
   })

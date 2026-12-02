@@ -24,7 +24,7 @@ export function isReplayMapConfig(value: unknown, scenarioId: string): value is 
   const polygon = scenario.environment.seaPolygon
   if (polygon !== undefined && !(Array.isArray(polygon) && polygon.every(p => p && Number.isFinite(p.latitude) && Number.isFinite(p.longitude)))) return false
   if (linkSettings !== undefined && (!linkSettings
-    || typeof linkSettings.enabledSatellites?.TIANTONG !== 'boolean' || typeof linkSettings.enabledSatellites?.SHENTONG !== 'boolean'
+    || typeof linkSettings.enabledSatellites?.TIANTONG !== 'boolean'
     || (linkSettings.hotLinks !== undefined && ![linkSettings.hotLinks?.forward, linkSettings.hotLinks?.reverse]
       .every(paths => Array.isArray(paths) && paths.every(Array.isArray))))) return false
   return Array.isArray(platforms) && platforms.every(p => p && typeof p.id === 'string' && p.id.length > 0

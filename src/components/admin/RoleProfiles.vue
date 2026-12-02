@@ -5,7 +5,7 @@ import type { AccessControlConfig, Permission, Role, RoleProfile, User } from '.
 import { isAccessControlConfig, isRoleProfile, MENU_LABELS, OPERATOR_PERMISSION_KEYS, PERMISSION_LABELS } from '../../features/admin/access-control'
 import { apiFetch } from '../../features/shared/api-fetch'
 import { resolveMockOrigin, useAuthStore } from '../../stores/auth'
-import { APP_CONFIG } from '../../config/app.config'
+import { APP_CONFIG, visibleRolePermissions } from '../../config/app.config'
 
 const props = defineProps<{ users: User[] }>()
 const emit = defineEmits<{ saved: [] }>()
@@ -29,13 +29,12 @@ const HIDDEN_MENU_PATHS = new Set(['/blueprint', '/traceability', '/interactions
 const MASTER_DATA_MENU_PATHS = new Set(['/admin?section=equipment-library', '/admin?section=master-data'])
 
 const permissions = computed(() => {
-  const list = editor.value?.baseRole === 'OPERATOR' ? [...OPERATOR_PERMISSION_KEYS] : Object.keys(PERMISSION_LABELS) as Permission[]
-  return APP_CONFIG.systemManagement.showMasterData ? list : list.filter(key => key !== 'MASTER_DATA_MAINTAIN')
+  const list = editor.value?.baseRole === 'OPERATOR' ? OPERATOR_PERMISSION_KEYS : Object.keys(PERMISSION_LABELS) as Permission[]
+  return visibleRolePermissions(list)
 })
-const visiblePermissions = (list: Permission[]) =>
-  APP_CONFIG.systemManagement.showMasterData ? list : list.filter(key => key !== 'MASTER_DATA_MAINTAIN')
 const visibleMenuPaths = (list: string[]) =>
-  list.filter(path => !HIDDEN_MENU_PATHS.has(path) && (APP_CONFIG.systemManagement.showMasterData || !MASTER_DATA_MENU_PATHS.has(path)))
+  list.filter(path => !HIDDEN_MENU_PATHS.has(path) && (path !== '/reports' || APP_CONFIG.showReports)
+    && (APP_CONFIG.systemManagement.showMasterData || !MASTER_DATA_MENU_PATHS.has(path)))
 
 const menus = computed(() => {
   const visibility: Record<string, boolean> = {
@@ -296,7 +295,7 @@ onBeforeUnmount(() => { ++epoch; controller?.abort() })
         <el-table-column label="权限" min-width="210">
           <template #default="{ row }">
             <div class="rp-tag-list">
-              <el-tag v-for="key in visiblePermissions(row.permissions)" :key="key" size="small" type="info" effect="plain">
+              <el-tag v-for="key in visibleRolePermissions(row.permissions)" :key="key" size="small" type="info" effect="plain">
                 {{ PERMISSION_LABELS[key] }}
               </el-tag>
             </div>

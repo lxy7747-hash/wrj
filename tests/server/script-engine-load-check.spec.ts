@@ -66,13 +66,12 @@ describe('脚本包结构预检 → 本机 AFSIM 引擎加载检查', () => {
           'LOAD_CHECK_PLATFORM|rear_comm_vehicle|REAR_COMM_PLATFORM|1|0|0',
           'LOAD_CHECK_PLATFORM|command_vehicle|COMMAND_VEHICLE_PLATFORM|3|0|0',
           'LOAD_CHECK_PLATFORM|tiantong_sat|TIAN_TONG_SAT|0|0|0',
-          'LOAD_CHECK_PLATFORM|shentong_sat|SHEN_TONG_SAT|0|0|0',
           'LOAD_CHECK_PLATFORM|mission_uav_01|MISSION_UAV_PLATFORM|2|0|0',
           'LOAD_CHECK_PLATFORM|mission_uav_02|MISSION_UAV_PLATFORM|2|0|0',
           'LOAD_CHECK_PLATFORM|mission_uav_03|MISSION_UAV_PLATFORM|2|0|0',
           'LOAD_CHECK_PLATFORM|jammer_station_01|GROUND_JAMMER_STATION|0|1|0',
           'LOAD_CHECK_PLATFORM|jammer_airborne_01|AIRBORNE_JAMMER_PLATFORM|0|0|1',
-          'LOAD_CHECK_SUMMARY|9|10|1|1',
+          'LOAD_CHECK_SUMMARY|8|10|1|1',
           'Simulation complete',
         ].join('\n'),
       }
@@ -86,8 +85,8 @@ describe('脚本包结构预检 → 本机 AFSIM 引擎加载检查', () => {
     expect(first.linkCalcSupported).toBe(true)
     expect(first.cached).toBe(false)
     expect(first.engineVersion).toBe('WSF 2.9.0 02-25-2022')
-    expect(first.loaded).toEqual({ platforms: 9, comms: 10, sensors: 1, weapons: 1 })
-    expect(first.platforms).toHaveLength(9)
+    expect(first.loaded).toEqual({ platforms: 8, comms: 10, sensors: 1, weapons: 1 })
+    expect(first.platforms).toHaveLength(8)
     expect(first.errors).toEqual([])
     expect(runner).toHaveBeenCalledTimes(2)
 
@@ -136,13 +135,12 @@ describe('脚本包结构预检 → 本机 AFSIM 引擎加载检查', () => {
           'LOAD_CHECK_PLATFORM|rear_comm_vehicle|REAR_COMM_PLATFORM|1|0|0',
           'LOAD_CHECK_PLATFORM|command_vehicle|COMMAND_VEHICLE_PLATFORM|3|0|0',
           'LOAD_CHECK_PLATFORM|tiantong_sat|TIAN_TONG_SAT|0|0|0',
-          'LOAD_CHECK_PLATFORM|shentong_sat|SHEN_TONG_SAT|0|0|0',
           'LOAD_CHECK_PLATFORM|mission_uav_01|MISSION_UAV_PLATFORM|2|0|0',
           'LOAD_CHECK_PLATFORM|mission_uav_02|MISSION_UAV_PLATFORM|2|0|0',
           'LOAD_CHECK_PLATFORM|mission_uav_03|MISSION_UAV_PLATFORM|2|0|0',
           'LOAD_CHECK_PLATFORM|jammer_station_01|GROUND_JAMMER_STATION|0|1|0',
           'LOAD_CHECK_PLATFORM|jammer_airborne_01|AIRBORNE_JAMMER_PLATFORM|0|0|1',
-          'LOAD_CHECK_SUMMARY|9|10|1|1',
+          'LOAD_CHECK_SUMMARY|8|10|1|1',
           'Simulation complete',
         ].join('\n'),
       }

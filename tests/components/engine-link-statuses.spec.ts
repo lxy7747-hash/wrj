@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import type { EngineFrameSnapshot, EngineLinkSegment, Link } from '../../src/contracts/domain-models'
-import { resolveEngineFrameConfiguredLinks } from '../../src/features/situation/engine-link-statuses'
+import type { EngineFrameSnapshot, EngineLinkSegment, Link, Platform, UiLinkStatus } from '../../src/contracts/domain-models'
+import { createEngineLinkHoverLookup } from '../../src/features/situation/engine-link-hover'
+import { appendUncoveredEngineMapLinks, resolveEngineFrameConfiguredLinks, selectVisibleMapLinks } from '../../src/features/situation/engine-link-statuses'
+import { resolveRetainedOutageStatuses, type EngineSwitchEntry } from '../../src/features/situation/engine-route-highlights'
 
 function makeLink(id: string, sourcePlatformId: string, targetPlatformId: string, relayPlatformId: string | null = null): Link {
   return {
@@ -131,5 +133,128 @@ describe('resolveEngineFrameConfiguredLinks', () => {
     expect(resolved.has('L-DIRECT-SHARED')).toBe(false)
     expect(resolved.has('L-DIRECT-DUP')).toBe(false)
     expect(resolved.get('L-BYPASS-OK')).toMatchObject({ status: 'DEGRADED', relayBypassed: true, gxbDb: 14, ber: 1e-6, receivedPowerDbm: -50, distanceM: 1000 })
+  })
+
+  it('受扰/误码切换切出旧链路后保留其 DOWN/DEGRADED 标红状态，超视距交接不滞留，切回后清除', () => {
+    const makeSwitch = (frameId: number, t: number, target: string, beforeIds: string[], afterIds: string[], reasons: string[]): EngineSwitchEntry => ({
+      frameId,
+      simulationTime: t,
+      route: {
+        pathId: `P-${frameId}-${target}`,
+        direction: 'FORWARD',
+        sourceName: 'rear_comm_vehicle',
+        targetName: target,
+        sourcePlatformId: 'rear_comm_vehicle',
+        targetPlatformId: target,
+        transTypes: [],
+        oldPathId: `OLD-${frameId}-${target}`,
+        oldNodes: [],
+        nodes: [],
+        reasons: [{ linkId: null, reasons }],
+      },
+      resolution: {
+        before: { linkIds: beforeIds, totalHops: beforeIds.length, resolvedHops: beforeIds.length },
+        after: { linkIds: afterIds, totalHops: afterIds.length, resolvedHops: afterIds.length },
+      },
+    })
+
+    const switches: EngineSwitchEntry[] = [
+      // 1152s 超视距交接（bey_switch + ber_switch）：不保留旧 C 波段红线
+      makeSwitch(1152, 1152, 'mission_uav_02', ['c_uav02'], ['sat_uav02'], ['bey_switch', 'ber_switch']),
+      // 1202s 进入干扰圈导致卫星受扰中断（仅 ber_switch）切微波：两架机的卫星链路均应保持 DOWN 标红
+      makeSwitch(1202, 1202, 'mission_uav_02', ['sat_uav02'], ['mw_uav02'], ['ber_switch']),
+      makeSwitch(1202, 1202, 'mission_uav_03', ['sat_uav03'], ['mw_uav03'], ['ber_switch']),
+    ]
+
+    const frameAfterSwitch = { ...makeFrame([]), frameId: 1205, simulationTime: 1205 }
+    const retained = resolveRetainedOutageStatuses(frameAfterSwitch, switches)
+    expect(retained.has('c_uav02')).toBe(false)
+    expect(retained.get('sat_uav02')).toBe('DOWN')
+    expect(retained.get('sat_uav03')).toBe('DOWN')
+
+    // 1300s uav02 微波受扰切回卫星：sat_uav02 清除标红，mw_uav02 标红
+    switches.push(makeSwitch(1300, 1300, 'mission_uav_02', ['mw_uav02'], ['sat_uav02'], ['ber_switch']))
+    const frameBack = { ...makeFrame([]), frameId: 1305, simulationTime: 1305 }
+    const retainedBack = resolveRetainedOutageStatuses(frameBack, switches)
+    expect(retainedBack.has('sat_uav02')).toBe(false)
+    expect(retainedBack.get('mw_uav02')).toBe('DOWN')
+    expect(retainedBack.get('sat_uav03')).toBe('DOWN')
+  })
+
+  it('补齐引擎帧中未被配置链路覆盖的动态路由段（如天通卫星连中继机），并避免与已覆盖跳段重复', () => {
+    const platforms: Platform[] = [
+      { id: 'rear_comm_vehicle', name: '后方指挥节点', type: 'REAR_COMMAND_NODE', category: 'ground', initialPosition: { longitude: 118.5, latitude: 24.8, altitude: 0 }, waypoints: [], linkIds: [], sensorIds: [], jammerIds: [] },
+      { id: 'tiantong_sat', name: '天通卫星', type: 'COMMUNICATION_SATELLITE', satelliteType: 'TIANTONG', category: 'space', initialPosition: { longitude: 120, latitude: 0, altitude: 35786000 }, waypoints: [], linkIds: [], sensorIds: [], jammerIds: [] },
+      { id: 'mission_uav_01', name: '高空前出中继节点', type: 'FORWARD_RELAY_NODE', category: 'air', initialPosition: { longitude: 119.5, latitude: 24.7, altitude: 5000 }, waypoints: [], linkIds: [], sensorIds: [], jammerIds: [] },
+      { id: 'mission_uav_02', name: '任务无人机 02', type: 'AIRBORNE_MISSION_CLUSTER', category: 'air', initialPosition: { longitude: 120.2, latitude: 24.7, altitude: 3000 }, waypoints: [], linkIds: [], sensorIds: [], jammerIds: [] },
+      { id: 'mission_uav_04', name: '任务无人机 04', type: 'AIRBORNE_MISSION_CLUSTER', category: 'air', initialPosition: { longitude: 120.1, latitude: 24.5, altitude: 3000 }, waypoints: [], linkIds: [], sensorIds: [], jammerIds: [] },
+    ]
+    const configuredLinks: Link[] = [
+      { ...makeLink('sat_forward_04', 'rear_comm_vehicle', 'mission_uav_04', 'tiantong_sat'), type: 'SAT', direction: 'FORWARD' },
+      { ...makeLink('sat_return_04', 'mission_uav_04', 'rear_comm_vehicle', 'tiantong_sat'), type: 'SAT', direction: 'REVERSE' },
+      { ...makeLink('mw_forward_02', 'mission_uav_01', 'mission_uav_02', null), type: 'MICROWAVE', direction: 'FORWARD' },
+    ]
+    const frame = makeFrame([
+      makeSegment({ linkId: 'seg-rear-sat', linkIds: ['sat_forward_04'], sourcePlatformId: 'rear_comm_vehicle', sourcePort: 'sat_link_a', targetPlatformId: 'tiantong_sat', targetPort: 'sat_link', status: 'UP', distanceM: 300000, quality: { gxbDb: 20, ber: 0, rxPowerDbw: -80, rxPowerDbm: -50, delay: 1 } }),
+      makeSegment({ linkId: 'seg-sat-uav04', linkIds: ['sat_forward_04'], sourcePlatformId: 'tiantong_sat', sourcePort: 'sat_link', targetPlatformId: 'mission_uav_04', targetPort: 'sat_link', status: 'UP', distanceM: 300000, quality: { gxbDb: 20, ber: 0, rxPowerDbw: -80, rxPowerDbm: -50, delay: 1 } }),
+      makeSegment({ linkId: 'seg-uav04-sat', linkIds: ['sat_return_04'], sourcePlatformId: 'mission_uav_04', sourcePort: 'sat_link', targetPlatformId: 'tiantong_sat', targetPort: 'sat_link', status: 'UP', distanceM: 300000, quality: { gxbDb: 20, ber: 0, rxPowerDbw: -80, rxPowerDbm: -50, delay: 1 } }),
+      makeSegment({ linkId: 'seg-sat-rear-b', linkIds: ['sat_return_04'], sourcePlatformId: 'tiantong_sat', sourcePort: 'sat_link', targetPlatformId: 'rear_comm_vehicle', targetPort: 'sat_link_b', status: 'UP', distanceM: 300000, quality: { gxbDb: 20, ber: 0, rxPowerDbw: -80, rxPowerDbm: -50, delay: 1 } }),
+      // 同向备用端口 sat_link_a：已被 sat_return_04 的 tiantong_sat->rear_comm_vehicle 覆盖，不应重复生成。
+      makeSegment({ linkId: 'seg-sat-rear-a-dup', linkIds: [], sourcePlatformId: 'tiantong_sat', sourcePort: 'sat_link', targetPlatformId: 'rear_comm_vehicle', targetPort: 'sat_link_a', status: 'UP', distanceM: 300000, quality: { gxbDb: 20, ber: 0, rxPowerDbw: -80, rxPowerDbm: -50, delay: 1 } }),
+      // 场景未配置但引擎已连通的天通卫星 -> 中继机段：应作为动态 SAT 链路补齐。
+      makeSegment({ linkId: 'seg-sat-relay', linkIds: [], sourcePlatformId: 'tiantong_sat', sourcePort: 'sat_link', targetPlatformId: 'mission_uav_01', targetPort: 'sat_link', status: 'UP', distanceM: 300000, quality: { gxbDb: 20, ber: 0, rxPowerDbw: -80, rxPowerDbm: -50, delay: 1 } }),
+      makeSegment({ linkId: 'seg-mw-02', linkIds: ['mw_forward_02'], sourcePlatformId: 'mission_uav_01', sourcePort: 'microwave_link', targetPlatformId: 'mission_uav_02', targetPort: 'microwave_link', status: 'UP', distanceM: 79000, quality: { gxbDb: 18, ber: 0, rxPowerDbw: -80, rxPowerDbm: -50, delay: 1 } }),
+    ])
+
+    const config = { platforms, linkSettings: undefined }
+    const engineStatuses = resolveEngineFrameConfiguredLinks(frame, configuredLinks)
+    const baseStatuses = new Map<string, UiLinkStatus>([...engineStatuses.entries()].map(([id, value]) => [id, value.status]))
+    const hoverFor = createEngineLinkHoverLookup(frame)
+    const visibleConfigured = selectVisibleMapLinks(config, configuredLinks, baseStatuses, engineStatuses, hoverFor)
+    const merged = appendUncoveredEngineMapLinks(config, visibleConfigured, baseStatuses, frame, hoverFor)
+
+    expect(merged.links.map(link => link.id)).toEqual(['sat_forward_04', 'sat_return_04', 'mw_forward_02', 'seg-sat-relay'])
+    const dynamicSat = merged.links.find(link => link.id === 'seg-sat-relay')
+    expect(dynamicSat).toMatchObject({
+      type: 'SAT',
+      direction: 'FORWARD',
+      sourcePlatformId: 'tiantong_sat',
+      targetPlatformId: 'mission_uav_01',
+      relayPlatformId: null,
+      displayLabel: '动态链路',
+      distanceM: 300000,
+    })
+    expect(dynamicSat?.hover?.segments[0]?.linkId).toBe('seg-sat-relay')
+    expect(merged.statuses.get('seg-sat-relay')).toBe('UP')
+    expect(merged.links.some(link => link.id === 'seg-sat-rear-a-dup')).toBe(false)
+  })
+
+  it('当全部配置卫星链路因末跳中断未被解析时，仍保留干线后方→天通卫星动态段以完整呈现路径', () => {
+    const platforms: Platform[] = [
+      { id: 'rear_comm_vehicle', name: '后方指挥节点', type: 'REAR_COMMAND_NODE', category: 'ground', initialPosition: { longitude: 118.5, latitude: 24.8, altitude: 0 }, waypoints: [], linkIds: [], sensorIds: [], jammerIds: [] },
+      { id: 'tiantong_sat', name: '天通卫星', type: 'COMMUNICATION_SATELLITE', satelliteType: 'TIANTONG', category: 'space', initialPosition: { longitude: 120, latitude: 0, altitude: 35786000 }, waypoints: [], linkIds: [], sensorIds: [], jammerIds: [] },
+      { id: 'mission_uav_01', name: '高空前出中继节点', type: 'FORWARD_RELAY_NODE', category: 'air', initialPosition: { longitude: 119.5, latitude: 24.7, altitude: 5000 }, waypoints: [], linkIds: [], sensorIds: [], jammerIds: [] },
+    ]
+    const configuredLinks: Link[] = [
+      { ...makeLink('sat_forward_02', 'rear_comm_vehicle', 'mission_uav_02', 'tiantong_sat'), type: 'SAT', direction: 'FORWARD' },
+    ]
+    const frame = makeFrame([
+      makeSegment({ linkId: 'seg-trunk', linkIds: ['sat_forward_02'], sourcePlatformId: 'rear_comm_vehicle', sourcePort: 'sat_link_a', targetPlatformId: 'tiantong_sat', targetPort: 'sat_link', status: 'UP', distanceM: 300000, quality: { gxbDb: 20, ber: 0, rxPowerDbw: -80, rxPowerDbm: -50, delay: 1 } }),
+      makeSegment({ linkId: 'seg-sat-relay', linkIds: [], sourcePlatformId: 'tiantong_sat', sourcePort: 'sat_link', targetPlatformId: 'mission_uav_01', targetPort: 'sat_link', status: 'UP', distanceM: 300000, quality: { gxbDb: 20, ber: 0, rxPowerDbw: -80, rxPowerDbm: -50, delay: 1 } }),
+    ])
+
+    const config = { platforms, linkSettings: undefined }
+    const engineStatuses = resolveEngineFrameConfiguredLinks(frame, configuredLinks)
+    const baseStatuses = new Map<string, UiLinkStatus>([...engineStatuses.entries()].map(([id, value]) => [id, value.status]))
+    const hoverFor = createEngineLinkHoverLookup(frame)
+    const visibleConfigured = selectVisibleMapLinks(config, configuredLinks, baseStatuses, engineStatuses, hoverFor)
+    const merged = appendUncoveredEngineMapLinks(config, visibleConfigured, baseStatuses, frame, hoverFor)
+
+    expect(merged.links.map(link => `${link.sourcePlatformId}->${link.targetPlatformId}`)).toEqual([
+      'rear_comm_vehicle->tiantong_sat',
+      'tiantong_sat->mission_uav_01',
+    ])
+    expect(merged.statuses.get('seg-trunk')).toBe('UP')
+    expect(merged.statuses.get('seg-sat-relay')).toBe('UP')
   })
 })

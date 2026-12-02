@@ -11,7 +11,7 @@ import { qualityReportView } from '../../src/features/reports/quality-report.js'
 import { readAfsimLogFile, readLocalFileDigest } from './afsim-log-reader.js'
 import { readLocalReplay } from './afsim-replay-reader.js'
 import type { MissionResultRecord } from '../../src/features/results/mission-result.js'
-import type { MissionResultParameterComparison } from '../../src/features/results/mission-result.js'
+import type { MissionResultParameterComparison, PreviousRunComparison } from '../../src/features/results/mission-result.js'
 import { reportCurveAxisLabels, writeLocalReportPdf, type LocalReportPdfInput, type ReportFileChart } from './pdf-report.js'
 import { buildReportKeyEvents } from './report-key-events.js'
 import {
@@ -210,6 +210,7 @@ async function writeStatisticsCsvStream(
   source: MissionResultRecord | undefined,
   comparisons: MissionResultParameterComparison[],
   filter?: LocalReportFilter,
+  previous?: PreviousRunComparison | null,
 ): Promise<string> {
   const tables = localReportTables(report.localEvidence, true)
   const berLabel = 'BER'
@@ -229,6 +230,7 @@ async function writeStatisticsCsvStream(
   if (filter) metadata.push(['已应用筛选', [filter.nodeId && `节点=${filter.nodeId}`, filter.linkId && `链路=${filter.linkId}`, filter.stage && `任务阶段=${filter.stage}`,
     (filter.from !== undefined || filter.to !== undefined) && `时间=${filter.from ?? report.localEvidence.startTimeS}～${filter.to ?? report.localEvidence.endTimeS} 秒`].filter(Boolean).join('； ') || '全部'])
   if (source) metadata.unshift(['执行结果编号', source.resultId], ['场景编号', source.scenarioId], ['场景名称', source.scenarioName], ['场景修订', String(source.revision)], ['运行开始', source.startedAt], ['运行完成', source.completedAt])
+  if (previous) metadata.push(['对照运行结果编号', previous.reference.resultId])
   if (source?.executionSource === 'REMOTE_WS') metadata.push(['接收结果说明', '本次 WebSocket 接收已结束；引擎指标来自本次归档，文件事件与轨迹来自所播放的文件，不表示引擎已确认停止。'])
   if (comparisons.some(item => item.record.resultId === source?.resultId && item.parameters.source === 'PROJECT_REFERENCE')) notes.push('参数及任务阶段来自播放前冻结的项目参考配置，未确认引擎实际执行版本；阶段筛选按该参考计划的时间范围统计。')
   if (quality) metadata.push(['质量来源文件', quality.dataset.source.fileName], ['质量来源 SHA-256', quality.dataset.source.sha256])
@@ -238,10 +240,11 @@ async function writeStatisticsCsvStream(
     record.resultId, record.completedAt, `${parameters.scenarioId} · ${parameters.source === 'PROJECT_REFERENCE' ? '项目参考配置，未确认引擎实际执行版本' : '运行配置快照'}`, String(parameters.revision), String(parameters.platformCount), String(parameters.linkCount), String(parameters.jammerCount),
     parameters.links.map(link => `${link.id} ${link.type} ${link.frequencyMHz}MHz/${link.bandwidthMHz}MHz/${link.txPowerW}W`).join('； ') || '无',
     parameters.jammers.map(jammer => `${jammer.id} ${jammer.frequencyMHz}MHz/${jammer.bandwidthMHz}MHz/${jammer.defaultPowerW}W`).join('； ') || '无',
+    parameters.durationS === undefined ? '未记录' : String(parameters.durationS),
   ])
   const parameterSection = source === undefined ? [] : [{ title: '同场景已完成运行参数对比',
-    columns: ['运行结果', '完成时刻', '配置来源', '修订', '节点数', '链路数', '干扰机数', '链路参数（频率/带宽/功率）', '干扰机参数（频率/带宽/默认功率）'],
-    rows: parameterRows.length ? parameterRows : [['当前结果未保存参数快照', '暂无数据', '暂无数据', '暂无数据', '暂无数据', '暂无数据', '暂无数据', '暂无数据', '暂无数据']],
+    columns: ['运行结果', '完成时刻', '配置来源', '修订', '节点数', '链路数', '干扰机数', '链路参数（频率/带宽/功率）', '干扰机参数（频率/带宽/默认功率）', '仿真总时长（秒）'],
+    rows: parameterRows.length ? parameterRows : [['当前结果未保存参数快照', ...Array<string>(9).fill('未记录')]],
   }]
   const engineCsvSections = engineCsv === undefined ? [] : [{ title: '引擎规范 CSV 生成状态', columns: ['文件', '状态', '已写入行数', '跳过行数', '原因'], rows: [
     ...engineCsv.files.map(file => [file.fileName, file.status, String(file.rowCount), String(file.skippedCount), file.reason ?? '无']),
@@ -277,7 +280,7 @@ async function writeStatisticsCsvStream(
       await writeCsvRow([])
     }
     for (const note of notes) await writeCsvRow([note])
-    for (const section of [{ title: '来源与范围', columns: ['项目', '值'], rows: metadata }, ...parameterSection, ...tables]) {
+    for (const section of [{ title: '来源与范围', columns: ['项目', '值'], rows: metadata }, ...comparisonSections(previous), ...parameterSection, ...tables]) {
       await writeSection(section.title, section.columns, section.rows)
     }
     if (engine !== undefined) {
@@ -320,7 +323,12 @@ async function writeStatisticsCsvStream(
   })
 }
 
-function buildReportBrief(report: Report & { localEvidence: LocalReportEvidence }, watermark: string, source: MissionResultRecord | undefined, comparisons: MissionResultParameterComparison[], filter?: LocalReportFilter): LocalReportPdfInput {
+function comparisonSections(previous?: PreviousRunComparison | null): LocalReportPdfInput['sections'] {
+  return previous ? [{ title: '与上次运行的参数对比', columns: ['参数项', '上次运行', '本次运行'],
+    rows: previous.rows.length ? previous.rows : [['已记录参数一致', '—', '—']] }] : []
+}
+
+function buildReportBrief(report: Report & { localEvidence: LocalReportEvidence }, watermark: string, source: MissionResultRecord | undefined, comparisons: MissionResultParameterComparison[], filter?: LocalReportFilter, previous?: PreviousRunComparison | null): LocalReportPdfInput {
   const evidence = report.localEvidence
   const engine = evidence.engineFrameArchive
   const quality = evidence.quality === undefined ? null : qualityReportView(evidence.quality, evidence)
@@ -337,6 +345,7 @@ function buildReportBrief(report: Report & { localEvidence: LocalReportEvidence 
     ['位置文件', evidence.positionFile.fileName], ['位置文件 SHA-256', evidence.positionFile.sha256]]
   if (quality) metadata.push(['质量来源文件', quality.dataset.source.fileName], ['质量来源 SHA-256', quality.dataset.source.sha256])
   if (engine) metadata.push(['引擎帧归档 SHA-256', engine.sourceSha256])
+  if (previous) metadata.push(['对照运行结果编号', previous.reference.resultId])
   const reference = comparisons.find(item => item.record.resultId === source?.resultId && item.parameters.source === 'PROJECT_REFERENCE')?.parameters
   if (reference) metadata.push(['参考场景编号', reference.scenarioId], ['参考场景修订', String(reference.revision)])
 
@@ -359,7 +368,7 @@ function buildReportBrief(report: Report & { localEvidence: LocalReportEvidence 
     notes,
     summary: [{ title: '运行与筛选', columns: ['项目', '值'], rows: metadata },
       { title: '五项评估指标', columns: ['指标', '结果'], rows: metrics.map(metric => [metric.label, metric.display]) }],
-    sections: [keyEvents.table],
+    sections: [...comparisonSections(previous), keyEvents.table],
     charts,
     chartScope: `统计范围 ${range}`,
   }
@@ -387,7 +396,7 @@ async function writeBriefReportHtmlStream(filePath: string, report: LocalReportP
 }
 
 /** 创建独占导出目录，失败仅清理本次文件；不允许客户端提供路径或正文。 */
-export async function exportLocalReport(directory: string, report: Report, format: 'HTML' | 'PDF' | 'CSV', actor: string, source?: MissionResultRecord, comparisons: MissionResultParameterComparison[] = [], filter?: LocalReportFilter): Promise<LocalReportExportResult> {
+export async function exportLocalReport(directory: string, report: Report, format: 'HTML' | 'PDF' | 'CSV', actor: string, source?: MissionResultRecord, comparisons: MissionResultParameterComparison[] = [], filter?: LocalReportFilter, previous?: PreviousRunComparison | null): Promise<LocalReportExportResult> {
   if (!isLocalReport(report) || !['HTML', 'PDF', 'CSV'].includes(format)) throw new Error('不支持的真实报告或导出格式。')
   const verifiedAt = new Date().toISOString()
   const watermark = `本地文件统计 · 二级 · 导出人 ${actor} · ${verifiedAt}`
@@ -398,9 +407,9 @@ export async function exportLocalReport(directory: string, report: Report, forma
   try {
     let sha256: string
     if (format === 'CSV') {
-      sha256 = await writeStatisticsCsvStream(filePath, report, watermark, source, comparisons, filter)
+      sha256 = await writeStatisticsCsvStream(filePath, report, watermark, source, comparisons, filter, previous)
     } else {
-      const brief = buildReportBrief(report, watermark, source, comparisons, filter)
+      const brief = buildReportBrief(report, watermark, source, comparisons, filter, previous)
       sha256 = format === 'PDF' ? await writeLocalReportPdf(filePath, brief) : await writeBriefReportHtmlStream(filePath, brief)
     }
     return { reportId: report.reportId, generated: true, status: 'SUCCESS', format, watermark, verifiedAt, filePath, sha256 }
