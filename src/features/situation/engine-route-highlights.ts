@@ -1,4 +1,4 @@
-import type { EngineFrameSnapshot, EngineLinkSegment, EnginePathNode, EngineRouteSwitch } from '../../contracts/domain-models'
+import type { EngineFrameSnapshot, EngineJammer, EngineLinkSegment, EnginePathNode, EngineRoute, EngineRouteSwitch, UiLinkStatus } from '../../contracts/domain-models'
 
 export type EngineRouteResolution = {
   linkIds: string[]
@@ -9,15 +9,60 @@ export type EngineRouteResolution = {
 export type EngineSwitchHighlights = {
   before: EngineRouteResolution
   after: EngineRouteResolution
+  /** 切出当帧观测到的旧路径逐跳状态（键为 `${sourcePlatformId}->${targetPlatformId}`），用于多跳中继链保留红线时避免把正常馈电段染红。 */
+  beforeHopStatuses?: Record<string, UiLinkStatus>
 }
 
 export const ROUTE_EVIDENCE_FRAME_LIMIT = 200
+/** 无活跃干扰时，受扰/劣化切出的旧链路标红短时保留窗口（秒），与顶部切链浮框口径一致。 */
+export const OUTAGE_LINK_RETENTION_SECONDS = 15
 export type ConfiguredLinkSwitchState = 'BEFORE' | 'AFTER' | 'BOTH'
+
+const UNDETECTED_STATUSES = new Set(['OFF', 'NOT_DETECTED', 'UNDETECTED', 'NO_TARGET', 'NONE', 'IDLE'])
+
+function isJammerDetecting(jammer: EngineJammer): boolean {
+  return jammer.detectStatus === 'DETECTED'
+    || jammer.detections.length > 0
+    || (Boolean(jammer.detectStatus) && !UNDETECTED_STATUSES.has(jammer.detectStatus!))
+}
+
+function isJammerActivelySuppressing(jammer: EngineJammer): boolean {
+  const hasJamOn = jammer.actions.some(action => {
+    const code = action.action?.toUpperCase()
+    return code === 'JAM_ON' || code === 'START'
+  })
+  if (hasJamOn) return true
+  const hasJamOff = jammer.actions.some(action => {
+    const code = action.action?.toUpperCase()
+    return code === 'JAM_OFF' || code === 'STOP'
+  })
+  if (hasJamOff || jammer.deviceStatus !== 'ON') return false
+  return !isJammerDetecting(jammer)
+}
+
+/** 判断当前引擎帧是否仍处于活跃干扰期（活跃压制、链路存在干扰损耗或路由告警）。 */
+export function hasActiveFrameInterference(frame: EngineFrameSnapshot | null | undefined): boolean {
+  if (!frame) return false
+  if (frame.routing.alarms.length > 0) return true
+  if (frame.links.some(segment => (typeof segment.losses.jammingDb === 'number' && Number.isFinite(segment.losses.jammingDb) && segment.losses.jammingDb > 0)
+    || ((segment.status === 'DEGRADED' || segment.status === 'DOWN') && segment.inputTrace.jammers.length > 0))) {
+    return true
+  }
+  if (frame.jammers.some(isJammerActivelySuppressing)) return true
+  return frame.events.some(event => event.type?.trim().toLowerCase() === 'into_jamm')
+}
 export interface EngineSwitchEntry {
   frameId: number
   simulationTime: number
   route: EngineRouteSwitch
   resolution?: EngineSwitchHighlights
+  /** 切换发生当帧与该路由相关的链路段快照，用于跨帧保留触发阈值实测值。 */
+  frameLinks?: readonly EngineLinkSegment[]
+}
+
+/** 稳定标识一条切换记录，供面板选中高亮与地图联动对照。 */
+export function engineSwitchKey(entry: Pick<EngineSwitchEntry, 'frameId' | 'simulationTime' | 'route'>): string {
+  return `${entry.frameId}:${entry.simulationTime}:${entry.route.direction}:${entry.route.pathId}:${entry.route.oldPathId ?? ''}`
 }
 
 /** 有事件帧的解析结果时沿用至下次切换；旧响应只允许在事件当帧解析。 */
@@ -32,20 +77,21 @@ export function latestMapSwitches(frame: EngineFrameSnapshot | null, latest?: En
   return states
 }
 
-/**
- * 引擎因受扰/误码超限（ber_switch / alarm_switch，排除纯超视距交接 bey_switch）切出旧链路后，
- * 后续帧 frame.links 只上报新激活路径，旧链路会从当前帧中消失。
- * 按（方向 + 源/目标平台）保留最近一次因质量/干扰切出的旧链路异常状态（DOWN / DEGRADED），
- * 使断开的链路在地图上继续标红呈现，直到该链路重新切回或在当前帧恢复上报。
- */
-export function resolveRetainedOutageStatuses(
+type RetainedOutageRecord = {
+  linkIds: string[]
+  status: 'DOWN' | 'DEGRADED'
+  simulationTime: number
+  hopStatuses?: Record<string, UiLinkStatus>
+}
+
+function collectRetainedOutages(
   frame: EngineFrameSnapshot | null | undefined,
   switches: readonly EngineSwitchEntry[],
-): Map<string, 'DOWN' | 'DEGRADED'> {
-  const result = new Map<string, 'DOWN' | 'DEGRADED'>()
-  if (!frame || !switches.length) return result
+): RetainedOutageRecord[] {
+  if (!frame || !switches.length) return []
 
-  const byFlow = new Map<string, { linkIds: string[]; status: 'DOWN' | 'DEGRADED' }>()
+  const activeInterference = hasActiveFrameInterference(frame)
+  const byFlow = new Map<string, RetainedOutageRecord>()
 
   for (const entry of switches) {
     if (entry.frameId > frame.frameId || entry.simulationTime > frame.simulationTime) continue
@@ -76,16 +122,59 @@ export function resolveRetainedOutageStatuses(
 
     const brokenBefore = resolved.before.linkIds.filter(id => !afterSet.has(id))
     if (outageStatus && brokenBefore.length > 0) {
-      byFlow.set(flowKey, { linkIds: brokenBefore, status: outageStatus })
+      byFlow.set(flowKey, {
+        linkIds: brokenBefore,
+        status: outageStatus,
+        simulationTime: entry.simulationTime,
+        hopStatuses: resolved.beforeHopStatuses,
+      })
     } else {
       byFlow.delete(flowKey)
     }
   }
 
-  for (const { linkIds, status } of byFlow.values()) {
+  return [...byFlow.values()].filter(({ simulationTime }) => (
+    activeInterference || frame.simulationTime - simulationTime <= OUTAGE_LINK_RETENTION_SECONDS
+  ))
+}
+
+/**
+ * 引擎因受扰/误码超限（ber_switch / alarm_switch，排除纯超视距交接 bey_switch）切出旧链路后，
+ * 后续帧 frame.links 只上报新激活路径，旧链路会从当前帧中消失。
+ * 按（方向 + 源/目标平台）保留最近一次因质量/干扰切出的旧链路异常状态（DOWN / DEGRADED）：
+ * - 在干扰活跃期内，或切出后短时窗口（OUTAGE_LINK_RETENTION_SECONDS）内保持标红呈现；
+ * - 脱离干扰活跃期且超过短时窗口后自动消退，避免已离开干扰区仍永久标红。
+ */
+export function resolveRetainedOutageStatuses(
+  frame: EngineFrameSnapshot | null | undefined,
+  switches: readonly EngineSwitchEntry[],
+): Map<string, 'DOWN' | 'DEGRADED'> {
+  const result = new Map<string, 'DOWN' | 'DEGRADED'>()
+  for (const { linkIds, status } of collectRetainedOutages(frame, switches)) {
     for (const id of linkIds) {
       const existing = result.get(id)
       if (!existing || status === 'DOWN') result.set(id, status)
+    }
+  }
+  return result
+}
+
+/** 提取各保留异常链路在切出当帧记录的逐跳状态，供多跳链路在旧段退出当前帧后继续精确分跳着色。 */
+export function resolveRetainedOutageHopStatuses(
+  frame: EngineFrameSnapshot | null | undefined,
+  switches: readonly EngineSwitchEntry[],
+): Map<string, Record<string, UiLinkStatus>> {
+  const result = new Map<string, Record<string, UiLinkStatus>>()
+  const rank = (value: UiLinkStatus): number => value === 'DOWN' ? 3 : value === 'DEGRADED' ? 2 : 1
+  for (const { linkIds, hopStatuses } of collectRetainedOutages(frame, switches)) {
+    if (!hopStatuses) continue
+    for (const id of linkIds) {
+      const merged = result.get(id) ?? {}
+      for (const [hopKey, hopStatus] of Object.entries(hopStatuses)) {
+        const existing = merged[hopKey]
+        if (!existing || rank(hopStatus) > rank(existing)) merged[hopKey] = hopStatus
+      }
+      result.set(id, merged)
     }
   }
   return result
@@ -161,6 +250,43 @@ function resolveRouteFromEvidence(nodes: EnginePathNode[], evidence: EngineRoute
   return { linkIds, totalHops, resolvedHops }
 }
 
+function resolveRouteHopStatuses(
+  eventFrame: EngineFrameSnapshot | null | undefined,
+  nodes: readonly EnginePathNode[],
+): Record<string, UiLinkStatus> | undefined {
+  if (!eventFrame?.links.length || nodes.length < 2) return undefined
+  const result: Record<string, UiLinkStatus> = {}
+  for (let i = 1; i < nodes.length; i += 1) {
+    const source = nodes[i - 1]!
+    const target = nodes[i]!
+    if (!source.platformId || !target.platformId) continue
+    const exactPortMatches = source.outPort && target.inPort
+      ? eventFrame.links.filter(seg =>
+          seg.sourcePlatformId === source.platformId
+          && seg.targetPlatformId === target.platformId
+          && seg.sourcePort === source.outPort
+          && seg.targetPort === target.inPort,
+        )
+      : []
+    const candidates = exactPortMatches.length > 0
+      ? exactPortMatches
+      : eventFrame.links.filter(seg =>
+          seg.sourcePlatformId === source.platformId
+          && seg.targetPlatformId === target.platformId,
+        )
+    const statuses = candidates
+      .filter(seg => !seg.error && (seg.status === 'UP' || seg.status === 'DEGRADED' || seg.status === 'DOWN'))
+      .map(seg => seg.status as UiLinkStatus)
+    if (!statuses.length) continue
+    result[`${source.platformId}->${target.platformId}`] = statuses.includes('DOWN')
+      ? 'DOWN'
+      : statuses.includes('DEGRADED')
+        ? 'DEGRADED'
+        : 'UP'
+  }
+  return Object.keys(result).length > 0 ? result : undefined
+}
+
 /** 历史证据由近及远，找到所需跳段即停止。显式歧义（null）同样终止该跳的回查。 */
 export function resolveSwitchFromPriorFrames(
   eventFrame: EngineFrameSnapshot | null | undefined, oldNodes: EnginePathNode[], newNodes: EnginePathNode[],
@@ -185,7 +311,12 @@ export function resolveSwitchFromPriorFrames(
       if (!missing.size) break
     }
   }
-  return { before: resolveRouteFromEvidence(oldNodes, evidence), after: resolveRouteFromEvidence(newNodes, evidence) }
+  const beforeHopStatuses = resolveRouteHopStatuses(eventFrame, oldNodes)
+  return {
+    before: resolveRouteFromEvidence(oldNodes, evidence),
+    after: resolveRouteFromEvidence(newNodes, evidence),
+    ...(beforeHopStatuses ? { beforeHopStatuses } : {}),
+  }
 }
 
 export function resolveEngineSwitchHighlightsWithEvidence(
@@ -204,4 +335,111 @@ export function resolveEngineRouteLinksWithEvidence(
   eventFrame: EngineFrameSnapshot | null | undefined, nodes: EnginePathNode[], priorEvidence: readonly EngineRouteEvidenceFrame[] = [],
 ): EngineRouteResolution {
   return resolveEngineSwitchHighlightsWithEvidence(eventFrame, nodes, [], priorEvidence).before
+}
+
+export interface ActiveEngineRoute {
+  key: string
+  /** 当前最新生效的路由（若从未切换则等于初始热链）。 */
+  currentRoute: EngineRoute
+  /** 仿真初始热链（仅凭切换记录推导出且无对应 initRouting 时为 null）。 */
+  initialRoute: EngineRoute | null
+  /** 无 initRouting 时保留首次切换前的旧跳点作为初始路径参考。 */
+  fallbackInitialNodes: EnginePathNode[]
+  /** 累计切换次数。 */
+  switchCount: number
+  /** 最近一次切换的仿真时刻（秒）。 */
+  lastSwitchTime: number | null
+  /** 最近一次对应的切换条目，供地图高亮联动。 */
+  lastSwitchEntry: EngineSwitchEntry | null
+}
+
+function hasOverlappingTransTypes(a: readonly string[], b: readonly string[]): boolean {
+  if (!a.length || !b.length) return true
+  const setA = new Set(a.filter(Boolean))
+  return b.some(item => setA.has(item))
+}
+
+/**
+ * 将引擎的初始热链与历史切换记录按时间顺序叠加，推导每条业务当前的生效路由。
+ * 匹配优先级：1) oldPathId 命中当前 pathId（支持连续多次链式切换）；2) pathId 命中（去重同帧）；
+ * 3) 同方向、同起止节点且承载业务有交集；4) 未命中初始热链时由切换记录补齐。
+ */
+export function deriveActiveEngineRoutes(
+  initRouting: readonly EngineRoute[] | null | undefined,
+  switches: readonly EngineSwitchEntry[],
+): ActiveEngineRoute[] {
+  const entries: ActiveEngineRoute[] = (initRouting ?? []).map((route, index) => ({
+    key: route.pathId || `init:${index}:${route.direction}:${route.sourcePlatformId ?? ''}->${route.targetPlatformId ?? ''}`,
+    currentRoute: route,
+    initialRoute: route,
+    fallbackInitialNodes: [],
+    switchCount: 0,
+    lastSwitchTime: null,
+    lastSwitchEntry: null,
+  }))
+
+  const chronological = switches
+    .map((entry, index) => ({ entry, index }))
+    .sort((a, b) => (a.entry.simulationTime - b.entry.simulationTime)
+      || (a.entry.frameId - b.entry.frameId)
+      || (a.index - b.index))
+    .map(item => item.entry)
+
+  for (const sw of chronological) {
+    const route = sw.route
+    let target = route.oldPathId
+      ? entries.find(item => item.currentRoute.pathId === route.oldPathId)
+      : undefined
+    if (!target && route.pathId) {
+      target = entries.find(item => item.currentRoute.pathId === route.pathId)
+    }
+    if (!target && route.sourcePlatformId && route.targetPlatformId) {
+      target = entries.find(item =>
+        item.currentRoute.direction === route.direction
+        && item.currentRoute.sourcePlatformId === route.sourcePlatformId
+        && item.currentRoute.targetPlatformId === route.targetPlatformId
+        && hasOverlappingTransTypes(item.currentRoute.transTypes, route.transTypes),
+      )
+    }
+
+    if (target) {
+      const sameEvent = target.lastSwitchEntry
+        && target.lastSwitchEntry.frameId === sw.frameId
+        && target.currentRoute.pathId === route.pathId
+      target.currentRoute = {
+        ...route,
+        transTypes: route.transTypes.length ? route.transTypes : target.currentRoute.transTypes,
+      }
+      if (!sameEvent) {
+        target.switchCount += 1
+        target.lastSwitchTime = sw.simulationTime
+        target.lastSwitchEntry = sw
+      }
+    } else {
+      entries.push({
+        key: route.pathId || engineSwitchKey(sw),
+        currentRoute: route,
+        initialRoute: null,
+        fallbackInitialNodes: route.oldNodes,
+        switchCount: 1,
+        lastSwitchTime: sw.simulationTime,
+        lastSwitchEntry: sw,
+      })
+    }
+  }
+
+  // 已发生切换的路由排在前面（按最近切换时刻倒序），未切换的初始热链按原顺序排在后面。
+  return entries
+    .map((entry, index) => ({ entry, index }))
+    .sort((a, b) => {
+      const aSwitched = a.entry.switchCount > 0 ? 1 : 0
+      const bSwitched = b.entry.switchCount > 0 ? 1 : 0
+      if (aSwitched !== bSwitched) return bSwitched - aSwitched
+      if (aSwitched && bSwitched) {
+        const diff = (b.entry.lastSwitchTime ?? 0) - (a.entry.lastSwitchTime ?? 0)
+        if (diff !== 0) return diff
+      }
+      return a.index - b.index
+    })
+    .map(item => item.entry)
 }

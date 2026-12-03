@@ -1068,15 +1068,18 @@ onBeforeUnmount(() => {
 
     <el-dialog
       v-model="selectedNodeDialogVisible"
-      :width="selectedNodeCommLinks.length ? 'min(58rem, calc(100vw - 2rem))' : 'min(38rem, calc(100vw - 2rem))'"
+      :width="selectedNodeCommLinks.length ? 'min(60rem, calc(100vw - 2rem))' : 'min(46rem, calc(100vw - 2rem))'"
       top="5vh"
-      class="selected-node-dialog"
+      class="selected-node-dialog scenario-dialog"
       :close-on-click-modal="false"
     >
       <template #header>
         <div v-if="selectedNode" class="selected-node-dialog__header">
-          <span>节点详情</span>
-          <strong>{{ selectedNode.name }}</strong>
+          <div class="selected-node-dialog__title-row">
+            <img v-if="nodeIconUrl(selectedNode)" :src="nodeIconUrl(selectedNode)" alt="" class="selected-node-dialog__icon" />
+            <strong>{{ selectedNode.name }}</strong>
+          </div>
+          <span class="selected-node-dialog__subtitle">节点详情</span>
         </div>
       </template>
 
@@ -1087,8 +1090,8 @@ onBeforeUnmount(() => {
       >
         <dl class="selected-node-dialog__grid">
           <div><dt>类型</dt><dd>{{ selectedNodeType }}</dd></div>
-          <div><dt>{{ selectedNode.positionSource === 'ENGINE' ? '引擎位置' : frame ? '遥测位置' : '节点位置' }}</dt><dd>{{ formatNodePosition(selectedNode) }}</dd></div>
-          <div v-if="usesTemporarySatellitePosition"><dt>地图临时示意位置</dt><dd>{{ formatNodePosition(selectedNodePosition) }}</dd></div>
+          <div class="node-metric-cell--wide"><dt>{{ selectedNode.positionSource === 'ENGINE' ? '引擎位置' : frame ? '遥测位置' : '节点位置' }}</dt><dd>{{ formatNodePosition(selectedNode) }}</dd></div>
+          <div v-if="usesTemporarySatellitePosition" class="node-metric-cell--wide"><dt>地图临时示意位置</dt><dd>{{ formatNodePosition(selectedNodePosition) }}</dd></div>
           <div><dt>高度</dt><dd>{{ selectedNode.altitude }} m</dd></div>
           <div><dt>速度</dt><dd>{{ configuredLinks && !('time' in selectedNode) ? '暂无运行数据' : `${selectedNode.speed} m/s` }}</dd></div>
           <template v-if="selectedNodePositionMetadata">
@@ -1096,44 +1099,60 @@ onBeforeUnmount(() => {
             <div><dt>位置仿真时刻</dt><dd>{{ selectedNodePositionMetadata.time === undefined ? '暂无数据' : reportTime(selectedNodePositionMetadata.time) }}</dd></div>
             <div v-if="selectedNodePositionMetadata.frameId !== undefined"><dt>位置来源帧</dt><dd>{{ selectedNodePositionMetadata.frameId }}</dd></div>
           </template>
-          <div v-for="(range, index) in selectedConfiguredRanges" :key="range.id" data-testid="configured-jammer-range"><dt>{{ rangeFieldLabel('干扰范围（半径）', index, selectedConfiguredRanges.length) }}</dt><dd>{{ formatRangeKm(range.radiusMeters) }} 公里（{{ interferenceRangeSource(range) }}）</dd></div>
-          <div v-if="selectedFileInterferenceRadius !== undefined"><dt>干扰范围（半径）</dt><dd>{{ formatRangeKm(selectedFileInterferenceRadius) }} 公里（示意范围，缺少设备配置）</dd></div>
-          <div v-for="(range, index) in selectedDetectionRanges" :key="range.id" data-testid="configured-detection-range"><dt>{{ rangeFieldLabel('探测范围（半径）', index, selectedDetectionRanges.length) }}</dt><dd>{{ formatRangeKm(range.radiusMeters) }} 公里（{{ range.sourceLabel }}）</dd></div>
+          <div v-for="(range, index) in selectedConfiguredRanges" :key="range.id" class="node-metric-cell--wide node-metric-cell--jammer" data-testid="configured-jammer-range"><dt>{{ rangeFieldLabel('干扰范围（半径）', index, selectedConfiguredRanges.length) }}</dt><dd>{{ formatRangeKm(range.radiusMeters) }} 公里（{{ interferenceRangeSource(range) }}）</dd></div>
+          <div v-if="selectedFileInterferenceRadius !== undefined" class="node-metric-cell--wide node-metric-cell--jammer"><dt>干扰范围（半径）</dt><dd>{{ formatRangeKm(selectedFileInterferenceRadius) }} 公里（示意范围，缺少设备配置）</dd></div>
+          <div v-for="(range, index) in selectedDetectionRanges" :key="range.id" class="node-metric-cell--wide node-metric-cell--detection" data-testid="configured-detection-range"><dt>{{ rangeFieldLabel('探测范围（半径）', index, selectedDetectionRanges.length) }}</dt><dd>{{ formatRangeKm(range.radiusMeters) }} 公里（{{ range.sourceLabel }}）</dd></div>
         </dl>
         <section v-if="selectedNodeCommLinks.length" class="selected-node-dialog__section" data-testid="node-comm-params">
-          <h4 class="selected-node-dialog__section-title">通信节点参数</h4>
-          <el-table :data="selectedNodeCommLinks" max-height="260" size="small">
-            <el-table-column label="链路 / 对端" min-width="200">
+          <div class="selected-node-dialog__section-head">
+            <h4 class="selected-node-dialog__section-title">通信节点参数</h4>
+            <span class="selected-node-dialog__section-count">共 {{ selectedNodeCommLinks.length }} 条关联链路</span>
+          </div>
+          <el-table :data="selectedNodeCommLinks" max-height="280" size="small" class="node-comm-table">
+            <el-table-column label="链路 / 对端" min-width="230">
               <template #default="{ row }">
                 <div class="node-comm-link-cell">
-                  <strong>{{ row.typeLabel }}（{{ row.directionLabel }} · {{ row.roleLabel }}）</strong>
-                  <span>{{ row.peerLabel }}</span>
+                  <div class="node-comm-link-cell__top">
+                    <strong>{{ row.typeLabel }}</strong>
+                    <span class="node-comm-dir-pill" :class="row.directionLabel === '返向' ? 'node-comm-dir-pill--reverse' : 'node-comm-dir-pill--forward'">{{ row.directionLabel }}</span>
+                    <span class="node-comm-role-pill">{{ row.roleLabel }}</span>
+                  </div>
+                  <span class="node-comm-link-cell__peer">对端：{{ row.peerLabel }}</span>
                 </div>
               </template>
             </el-table-column>
             <el-table-column prop="txPowerText" label="功率" min-width="84" />
-            <el-table-column prop="antennaGainText" label="天线增益" min-width="140" />
+            <el-table-column prop="antennaGainText" label="天线增益" min-width="142" />
             <el-table-column prop="distanceText" label="通信距离" min-width="136" />
             <el-table-column prop="antiJammingGainText" label="波形抗干扰增益" min-width="116" />
             <el-table-column prop="spatialIsolationText" label="空域隔离大小" min-width="106" />
           </el-table>
         </section>
         <template v-if="!frame && !configuredLinks">
-          <el-table v-if="selectedFileDevices.length" :data="selectedFileDevices" data-testid="file-device-states" max-height="260">
-            <el-table-column prop="deviceId" label="设备标识" min-width="150" />
-            <el-table-column label="事件状态" min-width="160">
-              <template #default="{ row }">
-                {{ deviceStateLabel(row) }}
-                <template v-if="row.kind === 'JAMMING' && row.frequencyHz !== undefined && row.bandwidthHz !== undefined"><br>频率 {{ row.frequencyHz / 1000000 }} MHz · 带宽 {{ row.bandwidthHz / 1000000 }} MHz</template>
-              </template>
-            </el-table-column>
-            <el-table-column label="最近事件" min-width="140">
-              <template #default="{ row }">{{ row.time }} 秒 · {{ row.sourceEventId }}</template>
-            </el-table-column>
-          </el-table>
-          <p v-else data-testid="file-device-empty" class="selected-node-dialog__empty">设备事件：暂无数据</p>
-          <template v-if="selectedNodeMessageLinks.length">
-            <el-table :data="selectedNodeMessageLinks" max-height="240" data-testid="node-message-links">
+          <section class="selected-node-dialog__section">
+            <div class="selected-node-dialog__section-head">
+              <h4 class="selected-node-dialog__section-title">设备事件</h4>
+            </div>
+            <el-table v-if="selectedFileDevices.length" :data="selectedFileDevices" data-testid="file-device-states" max-height="240" size="small">
+              <el-table-column prop="deviceId" label="设备标识" min-width="150" />
+              <el-table-column label="事件状态" min-width="160">
+                <template #default="{ row }">
+                  {{ deviceStateLabel(row) }}
+                  <template v-if="row.kind === 'JAMMING' && row.frequencyHz !== undefined && row.bandwidthHz !== undefined"><br>频率 {{ row.frequencyHz / 1000000 }} MHz · 带宽 {{ row.bandwidthHz / 1000000 }} MHz</template>
+                </template>
+              </el-table-column>
+              <el-table-column label="最近事件" min-width="140">
+                <template #default="{ row }">{{ row.time }} 秒 · {{ row.sourceEventId }}</template>
+              </el-table-column>
+            </el-table>
+            <p v-else data-testid="file-device-empty" class="selected-node-dialog__empty">设备事件：暂无数据</p>
+          </section>
+          <section v-if="selectedNodeMessageLinks.length" class="selected-node-dialog__section">
+            <div class="selected-node-dialog__section-head">
+              <h4 class="selected-node-dialog__section-title">业务链路</h4>
+              <span class="selected-node-dialog__section-count">共 {{ selectedNodeMessageLinks.length }} 条</span>
+            </div>
+            <el-table :data="selectedNodeMessageLinks" max-height="240" size="small" data-testid="node-message-links">
               <el-table-column label="业务链路" min-width="240">
                 <template #default="{ row }">{{ FILE_COMMUNICATION_LABELS[row.type as keyof typeof FILE_COMMUNICATION_LABELS] }} · {{ fileEndpointLabel(row.sourcePlatformId) }} → {{ fileEndpointLabel(row.targetPlatformId) }}</template>
               </el-table-column>
@@ -1144,9 +1163,13 @@ onBeforeUnmount(() => {
                 <template #default="{ row }"><el-button link type="primary" @click="openMessageLink(row)">查看</el-button></template>
               </el-table-column>
             </el-table>
-          </template>
-          <template v-if="selectedNodeFileLinks.length">
-            <el-table :data="selectedNodeFileLinks" max-height="240" data-testid="node-file-associations">
+          </section>
+          <section v-if="selectedNodeFileLinks.length" class="selected-node-dialog__section">
+            <div class="selected-node-dialog__section-head">
+              <h4 class="selected-node-dialog__section-title">登记关联</h4>
+              <span class="selected-node-dialog__section-count">共 {{ selectedNodeFileLinks.length }} 条</span>
+            </div>
+            <el-table :data="selectedNodeFileLinks" max-height="240" size="small" data-testid="node-file-associations">
               <el-table-column label="登记关联" min-width="240">
                 <template #default="{ row }">{{ FILE_COMMUNICATION_LABELS[row.type as keyof typeof FILE_COMMUNICATION_LABELS] }} · {{ fileEndpointLabel(row.sourcePlatformId) }} — {{ fileEndpointLabel(row.targetPlatformId) }}</template>
               </el-table-column>
@@ -1154,7 +1177,7 @@ onBeforeUnmount(() => {
                 <template #default="{ row }"><el-button link type="primary" @click="openFileLink(row)">查看</el-button></template>
               </el-table-column>
             </el-table>
-          </template>
+          </section>
         </template>
       </div>
     </el-dialog>
@@ -1239,7 +1262,8 @@ onBeforeUnmount(() => {
       <div class="offline-map__legend-group" aria-label="链路类型图例">
       <div><i class="legend-line legend-line--satellite"></i>卫星链路</div>
       <div><i class="legend-line legend-line--microwave"></i>微波链路</div>
-      <div><i class="legend-line legend-line--datalink"></i>新一代数传链路</div>
+      <div><i class="legend-line legend-line--datalink-c"></i>新一代数传链路（C波段）</div>
+      <div><i class="legend-line legend-line--datalink-l"></i>新一代数传链路（L波段）</div>
       <div><i class="legend-line legend-line--laser"></i>激光链路</div>
       <div><i class="legend-line legend-line--unavailable"></i>受干扰 / 失效链路</div>
       <div><i class="legend-line legend-line--fiber"></i>光纤链路</div>
@@ -1458,84 +1482,223 @@ onBeforeUnmount(() => {
 
 .selected-node-dialog__body {
   display: grid;
-  gap: 0.75rem;
+  gap: 0.85rem;
   min-width: 0;
 }
 
 .selected-node-dialog__empty {
   margin: 0;
+  padding: 0.5rem 0.65rem;
+  border: 1px dashed rgba(58, 96, 132, 0.45);
+  border-radius: 6px;
   color: var(--console-text-muted);
+  font-size: 0.76rem;
 }
 
 .selected-node-dialog__header {
   display: grid;
-  gap: 0.15rem;
+  gap: 0.2rem;
 }
 
-.selected-node-dialog__header span {
+.selected-node-dialog__title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.selected-node-dialog__icon {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  filter: drop-shadow(0 0 2px rgba(66, 216, 255, 0.55));
+}
+
+.selected-node-dialog__title-row strong {
   color: var(--console-text);
-  font-size: 0.95rem;
+  font-size: 1rem;
   font-weight: 700;
-}
-
-.selected-node-dialog__header strong {
-  color: var(--console-cyan);
-  font-size: var(--console-font-size-min);
+  letter-spacing: 0.01em;
   overflow-wrap: anywhere;
 }
 
-.selected-node-dialog__grid dt {
+.selected-node-dialog__type-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.52rem;
+  border: 1px solid rgba(66, 216, 255, 0.42);
+  border-radius: 999px;
+  background: rgba(18, 84, 118, 0.36);
+  color: var(--console-cyan);
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.selected-node-dialog__subtitle {
   color: var(--console-text-muted);
-  font-size: var(--console-font-size-min);
+  font-size: 0.74rem;
 }
 
 .selected-node-dialog__grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.3rem 0.65rem;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
   margin: 0;
 }
 
-.selected-node-dialog__grid div {
+.selected-node-dialog__grid > div {
   min-width: 0;
+  padding: 0.52rem 0.68rem;
+  border: 1px solid rgba(58, 96, 132, 0.36);
+  border-radius: 6px;
+  background: rgba(11, 29, 45, 0.78);
+}
+
+.selected-node-dialog__grid dt {
+  color: var(--console-text-muted);
+  font-size: 0.72rem;
+  line-height: 1.35;
 }
 
 .selected-node-dialog__grid dd {
-  overflow: hidden;
-  margin: 0.1rem 0 0;
+  margin: 0.22rem 0 0;
   color: var(--console-text);
-  font-size: var(--console-font-size-min);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-family: Consolas, "Microsoft YaHei", monospace;
+  font-size: 0.83rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.node-metric-cell--wide {
+  grid-column: span 2;
+}
+
+.node-metric-cell--jammer {
+  border-color: rgba(255, 92, 118, 0.45) !important;
+  border-left: 3px solid #ff5c76 !important;
+  background: rgba(84, 20, 34, 0.32) !important;
+}
+
+.node-metric-cell--detection {
+  border-color: rgba(245, 197, 66, 0.45) !important;
+  border-left: 3px solid #f5c542 !important;
+  background: rgba(66, 48, 12, 0.28) !important;
 }
 
 .selected-node-dialog__section {
   display: grid;
-  gap: 0.4rem;
+  gap: 0.55rem;
   min-width: 0;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid rgba(58, 96, 132, 0.38);
+  border-radius: 7px;
+  background: rgba(8, 22, 36, 0.52);
+}
+
+.selected-node-dialog__section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
 }
 
 .selected-node-dialog__section-title {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
   margin: 0;
   color: var(--console-text);
-  font-size: var(--console-font-size-min);
+  font-size: 0.82rem;
   font-weight: 600;
+}
+
+.selected-node-dialog__section-title::before {
+  content: '';
+  width: 3px;
+  height: 0.9em;
+  border-radius: 2px;
+  background: var(--console-cyan);
+}
+
+.selected-node-dialog__section-count {
+  padding: 0.08rem 0.48rem;
+  border: 1px solid rgba(66, 216, 255, 0.28);
+  border-radius: 999px;
+  background: rgba(14, 38, 58, 0.75);
+  color: var(--console-text-muted);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.node-comm-table :deep(.el-table__cell) {
+  font-variant-numeric: tabular-nums;
 }
 
 .node-comm-link-cell {
   display: grid;
-  gap: 0.1rem;
+  gap: 0.22rem;
   line-height: 1.35;
 }
 
-.node-comm-link-cell strong {
+.node-comm-link-cell__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.32rem;
+}
+
+.node-comm-link-cell__top strong {
   color: var(--console-text);
+  font-size: 0.78rem;
   font-weight: 600;
 }
 
-.node-comm-link-cell span {
+.node-comm-dir-pill,
+.node-comm-role-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.02rem 0.38rem;
+  border-radius: 4px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.node-comm-dir-pill--forward {
+  border: 1px solid rgba(66, 216, 255, 0.45);
+  background: rgba(18, 92, 128, 0.38);
+  color: #7eeeff;
+}
+
+.node-comm-dir-pill--reverse {
+  border: 1px solid rgba(245, 185, 66, 0.5);
+  background: rgba(112, 72, 14, 0.38);
+  color: #ffd88a;
+}
+
+.node-comm-role-pill {
+  border: 1px solid rgba(148, 178, 204, 0.28);
+  background: rgba(20, 44, 68, 0.65);
   color: var(--console-text-muted);
-  font-size: 0.75rem;
+}
+
+.node-comm-link-cell__peer {
+  color: var(--console-text-muted);
+  font-size: 0.73rem;
+}
+
+@media (max-width: 640px) {
+  .selected-node-dialog__grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .node-metric-cell--wide {
+    grid-column: 1 / -1;
+  }
 }
 
 .file-association-evidence {
@@ -1592,9 +1755,15 @@ onBeforeUnmount(() => {
   border-top-style: dashed;
 }
 
-.legend-line--datalink {
+.legend-line--datalink-c {
   border-color: #e6a23c;
   border-top-style: dotted;
+}
+
+.legend-line--datalink-l {
+  height: 3px;
+  border: 0;
+  background: repeating-linear-gradient(to right, #ec4899 0 6px, transparent 6px 10px);
 }
 
 .legend-line--laser {

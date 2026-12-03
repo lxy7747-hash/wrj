@@ -9,6 +9,7 @@ import { MAP_CONFIG, buildNodeSublabelMap, nodeCategory } from '../../config/map
 import { APP_CONFIG } from '../../config/app.config'
 import type { DetectionEvent, Link, SwitchEvent, UiLinkStatus, UiSimulationStatus } from '../../contracts/domain-models'
 import LinkQualityDialog from '../../components/situation/LinkQualityDialog.vue'
+import { isRunPortSettings, type RunPortSettings } from '../../features/situation/run-port-settings'
 import LinkStateBadge from '../../components/situation/LinkStateBadge.vue'
 import MetricPanel from '../../components/situation/MetricPanel.vue'
 import QualityMetricPanel from '../../components/situation/QualityMetricPanel.vue'
@@ -24,6 +25,7 @@ import {
   JAMMER_TYPE_LABELS,
   PLATFORM_TYPE_LABELS,
   formatBer,
+  formatLinkTypeLabel,
   formatSimulationTime,
   getJammerTypeLabel,
   getPlatformName,
@@ -53,7 +55,7 @@ import { isMissionMessageSnapshot } from '../../features/situation/mission-messa
 import { unwrapSuccessData } from '../../stores/api-envelope'
 import { isQualityDataset } from '../../features/data-exchange/quality-records'
 import { saveDownload } from '../../features/shared/download'
-import { latestMapSwitches, resolveRetainedOutageStatuses } from '../../features/situation/engine-route-highlights'
+import { engineSwitchKey, latestMapSwitches, resolveRetainedOutageHopStatuses, resolveRetainedOutageStatuses, type EngineSwitchEntry } from '../../features/situation/engine-route-highlights'
 import { appendUncoveredEngineMapLinks, resolveEngineFrameConfiguredLinks, selectMapFocusLinks, selectVisibleMapLinks, type EngineConfiguredLinkStatus, type SituationMapLink } from '../../features/situation/engine-link-statuses'
 import { createEngineLinkHoverLookup } from '../../features/situation/engine-link-hover'
 import { fileReceptionLinks, fileReceptionScenarioId, playbackFileSource } from '../../features/situation/file-reception'
@@ -191,6 +193,22 @@ const missionPositionSource = computed(() => {
     && run.scenarioId === scene.config.scenario.id
     ? `${auth.principal.userId}:${run.runId}:${scene.config.scenario.id}:${scene.revision}:${run.startedAt}` : null
 })
+const runPortSettings = shallowRef<RunPortSettings>()
+watch([missionPositionSource, linkDialogVisible], async ([scope, open], [previousScope], onCleanup) => {
+  if (scope !== previousScope) runPortSettings.value = undefined
+  const runId = simulationRun.value?.runId
+  if (!scope || !open || !runId || runPortSettings.value?.runId === runId) return
+  const request = new AbortController()
+  onCleanup(() => request.abort())
+  try {
+    const response = await apiFetch(`${resolveMockOrigin()}/api/v1/simulations/${encodeURIComponent(runId)}/port-parameters`, {
+      headers: { 'X-Demo-Role': auth.role }, signal: request.signal, cache: 'no-store',
+    })
+    if (!response.ok) return
+    const data = unwrapSuccessData(await response.json())
+    if (!request.signal.aborted && isRunPortSettings(data, runId)) runPortSettings.value = data
+  } catch { /* 端口配置不可读时，详情仍可展示引擎回传值。 */ }
+}, { flush: 'sync' })
 const liveMessageTracker = createLiveMessageTracker()
 const liveMessageState = ref<LiveMessageState | null>(null)
 const preExistingRunKey = ref('')
@@ -395,7 +413,8 @@ const visibleMapLinkView = computed(() => {
   if (!scene) return null
   if (showInitialSceneMap.value) return { links: [] as SituationMapLink[], statuses: runtimeMapStatuses.value }
   const hoverFor = createEngineLinkHoverLookup(runtimeQualityStore.engineFrame, runtimeQualityStore.engineSwitches.map(item => item.route))
-  const visibleConfigured = selectVisibleMapLinks(scene.config, mapFocusLinks.value, runtimeMapStatuses.value, engineSegmentStatusMap.value, hoverFor)
+  const retainedHopStatuses = resolveRetainedOutageHopStatuses(runtimeQualityStore.engineFrame, runtimeQualityStore.engineSwitches)
+  const visibleConfigured = selectVisibleMapLinks(scene.config, mapFocusLinks.value, runtimeMapStatuses.value, engineSegmentStatusMap.value, hoverFor, retainedHopStatuses)
   return appendUncoveredEngineMapLinks(scene.config, visibleConfigured, runtimeMapStatuses.value, runtimeQualityStore.engineFrame, hoverFor)
 })
 const mapConfiguredLinks = computed(() => visibleMapLinkView.value?.links)
@@ -944,8 +963,34 @@ const runtimeMapStatuses = computed(() => {
   }
   return map
 })
-/** 只高亮最近一次切换；历史证据保留供查看，不累计到地图上。 */
-const engineSwitchMap = computed(() => latestMapSwitches(runtimeQualityStore.engineFrame, runtimeQualityStore.engineSwitches.at(-1)))
+/** 默认高亮最近一次切换；在“选路判定”中点击某条历史切换时，临时高亮该次切换的前后路径。 */
+const selectedDecisionSwitchKey = ref<string | null>(null)
+const selectedDecisionSwitch = computed(() => (
+  selectedDecisionSwitchKey.value
+    ? runtimeQualityStore.engineSwitches.find(item => engineSwitchKey(item) === selectedDecisionSwitchKey.value) ?? null
+    : null
+))
+const engineSwitchMap = computed(() => latestMapSwitches(
+  runtimeQualityStore.engineFrame,
+  selectedDecisionSwitch.value ?? runtimeQualityStore.engineSwitches.at(-1),
+))
+const hasDecisionAlertDot = computed(() => runtimeQualityStore.engineSwitches.length > 0 || runtimeQualityStore.engineAlarms.length > 0)
+function handleSelectDecisionSwitch(entry: EngineSwitchEntry | null): void {
+  selectedDecisionSwitchKey.value = entry ? engineSwitchKey(entry) : null
+  if (!entry) return
+  const visibleLinkIds = new Set([...mapConfiguredLinks.value.map(link => link.id), ...mapFocusLinks.value.map(link => link.id)])
+  const candidateLinks = [
+    ...(entry.resolution?.after.linkIds ?? []),
+    ...(entry.resolution?.before.linkIds ?? []),
+  ]
+  const focusLinkId = candidateLinks.find(id => visibleLinkIds.has(id))
+  if (focusLinkId) {
+    requestMapFocus('link', focusLinkId)
+    return
+  }
+  const focusNodeId = entry.route.targetPlatformId ?? entry.route.sourcePlatformId
+  if (focusNodeId) requestMapFocus('node', focusNodeId)
+}
 const selectedOldPathQuality = computed(() => {
   const id = selectedLinkId.value
   if (engineSwitchMap.value.get(id) !== 'BEFORE') return undefined
@@ -1639,8 +1684,8 @@ function eventDescription(event: DetectionEvent | SwitchEvent): string {
               <ul>
                 <li v-for="link in selectedScene.config.links" :key="link.id">
                   <button type="button" class="summary-focus-button" :data-testid="`focus-link-${link.id}`"
-                    :aria-label="`在地图中定位${LINK_TYPE_LABELS[link.type]} ${savedLinkRouteLabel(link)}`" @click="focusLinkOnMap(link.id)">
-                    <span>{{ savedLinkRouteLabel(link) }}</span><small>{{ LINK_TYPE_LABELS[link.type] }} · {{ link.direction === 'FORWARD' ? '前向' : '返向' }}</small>
+                    :aria-label="`在地图中定位${formatLinkTypeLabel(link.type, link.type === 'DATALINK' ? (link.band ?? 'C') : undefined)} ${savedLinkRouteLabel(link)}`" @click="focusLinkOnMap(link.id)">
+                    <span>{{ savedLinkRouteLabel(link) }}</span><small>{{ formatLinkTypeLabel(link.type, link.type === 'DATALINK' ? (link.band ?? 'C') : undefined) }} · {{ link.direction === 'FORWARD' ? '前向' : '返向' }}</small>
                   </button>
                 </li>
               </ul>
@@ -1966,7 +2011,19 @@ function eventDescription(event: DetectionEvent | SwitchEvent): string {
             </section>
           </el-tab-pane>
           <el-tab-pane v-if="runtimeQualityStore.engineFrame || runtimeQualityStore.snapshot?.data.links.length || runtimeQualityStore.decisionEvents.length" label="选路判定" name="decisions" lazy class="telemetry-decisions-pane">
-            <EngineFramePanel v-if="runtimeQualityStore.engineFrame" section="decisions" :ber-thresholds="selectedScene?.config.linkSettings?.linkCalc" :node-platforms="mapNodes" :source-label="engineSourceLabel" />
+            <template #label>
+              <span>选路判定</span><i v-if="hasDecisionAlertDot" class="telemetry-tab-dot" aria-hidden="true" />
+            </template>
+            <EngineFramePanel
+              v-if="runtimeQualityStore.engineFrame"
+              section="decisions"
+              :ber-thresholds="selectedScene?.config.linkSettings?.linkCalc"
+              :node-platforms="mapNodes"
+              :source-label="engineSourceLabel"
+              :active-switch-key="selectedDecisionSwitch ? selectedDecisionSwitchKey : null"
+              interactive-switches
+              @select-switch="handleSelectDecisionSwitch"
+            />
             <RuntimeLinkDecisionPanel v-else :statuses="runtimeStatusMap" :candidates="runtimeQualityStore.routeCandidates"
               :decisions="runtimeQualityStore.routeDecisions" :events="runtimeQualityStore.decisionEvents" />
           </el-tab-pane>
@@ -1997,7 +2054,7 @@ function eventDescription(event: DetectionEvent | SwitchEvent): string {
       <span>{{ missionPositionMessage || '正在读取本次位置数据。' }}</span>
     </footer>
 
-    <LinkQualityDialog v-model="linkDialogVisible" :old-path-quality="selectedOldPathQuality" :link="selectedLink" :configured-link="selectedConfiguredLink" :directions="linkDetailDirections" :file-link="selectedFileLink" :runtime-quality="selectedRuntimeQuality" :engine-segments="selectedEngineSegments" :engine-frame="runtimeQualityStore.engineFrame" :engine-source-label="engineSourceLabel" :node-positions="linkFramePositions" :platforms="selectedScene?.config.platforms ?? []" @select-direction="selectLinkDetailDirection" />
+    <LinkQualityDialog v-model="linkDialogVisible" :old-path-quality="selectedOldPathQuality" :link="selectedLink" :configured-link="selectedConfiguredLink" :directions="linkDetailDirections" :file-link="selectedFileLink" :runtime-quality="selectedRuntimeQuality" :engine-segments="selectedEngineSegments" :engine-frame="runtimeQualityStore.engineFrame" :run-ports="runPortSettings" :engine-source-label="engineSourceLabel" :node-positions="linkFramePositions" :platforms="selectedScene?.config.platforms ?? []" @select-direction="selectLinkDetailDirection" />
   </section>
 </template>
 
@@ -2114,6 +2171,7 @@ function eventDescription(event: DetectionEvent | SwitchEvent): string {
 .telemetry-quality-pane > .engine-evidence, .telemetry-quality-pane .quality-metric-panel { flex: 1; min-height: 0; height: auto; }
 .telemetry-decisions-pane { height: 100%; min-height: 0; overflow: auto; }
 .telemetry-decisions-pane > .engine-evidence { padding: .65rem; }
+.telemetry-tab-dot { display: inline-block; width: 6px; height: 6px; margin-left: 5px; border-radius: 50%; background: #f5b942; vertical-align: middle; box-shadow: 0 0 6px rgba(245, 185, 66, .65); }
 .quality-import-bar { display: flex; flex-wrap: wrap; flex: 0 0 auto; align-items: center; gap: .5rem; margin-bottom: .5rem; min-width: 0; font-size: var(--console-font-size-min); color: var(--console-text-muted); overflow-wrap: anywhere; }
 .quality-import-bar > span { flex: 1 1 8rem; min-width: 0; }
 .quality-source-events { flex: 0 1 auto; max-height: 7rem; overflow: auto; margin-top: .5rem; font-size: var(--console-font-size-min); color: var(--console-text-muted); }

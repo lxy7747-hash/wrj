@@ -2,7 +2,7 @@ import type { EngineFrameSnapshot, EngineLinkSegment, Link, ScenarioConfig } fro
 import { effectiveLinkFromPorts } from '../scenarios/link-port-parameters'
 import type { SituationMapLink } from './engine-link-statuses'
 import type { SituationMapNode } from './initial-nodes'
-import { LINK_TYPE_LABELS } from './situation-model'
+import { formatLinkTypeLabel } from './situation-model'
 
 const EARTH_RADIUS_METERS = 6_371_008.8
 
@@ -192,7 +192,7 @@ export function buildNodeLinkParameterRows(options: BuildNodeLinkParameterRowsOp
 
     rows.push({
       linkId: link.id,
-      typeLabel: LINK_TYPE_LABELS[effective.type] ?? effective.type,
+      typeLabel: formatLinkTypeLabel(effective.type, effective.type === 'DATALINK' ? (effective.band ?? 'C') : undefined),
       directionLabel: effective.direction === 'REVERSE' ? '返向' : '前向',
       roleLabel,
       peerLabel,

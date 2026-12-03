@@ -406,7 +406,8 @@ describe('态势主界面', () => {
     expect(losses.element.open).toBe(false)
     await tab('选路判定').trigger('click'); await flushPromises()
     const decisions = wrapper.get('[data-testid="engine-decisions"]')
-    for (const label of ['历史引擎数据（运行已结束）', '初始热链', '切换记录', '旧路径', '新路径', '链路劣化切换', '告警']) expect(decisions.text()).toContain(label)
+    for (const label of ['当前生效路由', '初始热链', '切换记录', '旧路径', '新路径', '链路劣化切换', '告警']) expect(decisions.text()).toContain(label)
+    expect(decisions.find('.engine-evidence__source').exists()).toBe(false)
     finishLoad(successResponse(null)); await flushPromises()
     expect(useRuntimeQualityStore().source).toBe('ENGINE_FRAME')
     expect(wrapper.get('[data-testid="quality-source"]').text()).toContain('已结束')
@@ -936,6 +937,40 @@ describe('态势主界面', () => {
     await vi.advanceTimersByTimeAsync(5000)
     expect(connect).toHaveBeenCalledOnce()
     expect(useTelemetryStore().topicSequences['link.metric']).toBe(0)
+  })
+
+  it('打开链路详情才读取该运行的端口；同一运行复用，切换运行立即清空', async () => {
+    const { wrapper, scene, fetcher, setRun } = await mountLiveMission(async scene => successResponse(livePositions(scene, null)))
+    const run = useSimulationStore().run!
+    const link = scene.config.links[0]!
+    const snapshot = { runId: run.runId, ports: [{ platformIds: [link.sourcePlatformId], port: 'tx', directTxLinks: [link.id], directRxLinks: [], bandwidthMHz: 12 }] }
+    const original = fetcher.getMockImplementation()!
+    let finishLate!: (response: Response) => void
+    const readPorts = vi.fn(async (url: string) => {
+      if (url.includes('/RUN-LATE/')) return new Promise<Response>(resolve => { finishLate = resolve })
+      return successResponse({ ...snapshot, runId: url.includes('/RUN-NEXT/') ? 'RUN-NEXT' : run.runId })
+    })
+    fetcher.mockImplementation((url, init) => url.endsWith('/port-parameters') ? readPorts(url) : original(url, init))
+    expect(fetcher.mock.calls.some(([url]) => url.endsWith('/port-parameters'))).toBe(false)
+    const dialog = wrapper.getComponent({ name: 'LinkQualityDialog' })
+    mapControllerMock.latestOptions!.onSelectConfiguredLink!(link)
+    await flushPromises()
+    expect(dialog.props('runPorts')).toEqual(snapshot)
+    expect(document.querySelector('.link-quality-dialog [aria-label="通信参数"]')?.textContent).toContain('12（配置值）')
+    dialog.vm.$emit('update:modelValue', false)
+    await flushPromises()
+    mapControllerMock.latestOptions!.onSelectConfiguredLink!(link)
+    await flushPromises()
+    expect(readPorts).toHaveBeenCalledTimes(1)
+    setRun({ ...run, runId: 'RUN-LATE' })
+    await flushPromises()
+    expect(dialog.props('runPorts')).toBeUndefined()
+    setRun({ ...run, runId: 'RUN-NEXT' })
+    await flushPromises()
+    expect(dialog.props('runPorts')).toMatchObject({ runId: 'RUN-NEXT' })
+    finishLate(successResponse({ ...snapshot, runId: 'RUN-LATE' }))
+    await flushPromises()
+    expect(dialog.props('runPorts')).toMatchObject({ runId: 'RUN-NEXT' })
   })
 
   it('真实运行等待本次CSV后持续更新地图，配置位置和旧input文件不被当成运行位置', async () => {
@@ -1746,7 +1781,7 @@ describe('态势主界面', () => {
     expect(wrapper.get('.node-jammer-count').text()).toBe('6 / 50')
     expect(wrapper.findAll('[data-testid^="focus-node-"]')).toHaveLength(8)
     expect(wrapper.get('[aria-label="链路类型图例"]').text()).toBe(
-      '卫星链路微波链路新一代数传链路激光链路受干扰 / 失效链路光纤链路',
+      '卫星链路微波链路新一代数传链路（C波段）新一代数传链路（L波段）激光链路受干扰 / 失效链路光纤链路',
     )
     expect(footer.text()).not.toContain('4 类业务信息节点')
     expect(footer.text()).not.toContain('4 类链路')
@@ -1797,7 +1832,7 @@ describe('态势主界面', () => {
     expect(wrapper.get('.situation-page__workspace').classes()).not.toContain('situation-page__workspace--telemetry-collapsed')
     expect(wrapper.find('.metric-panel').exists()).toBe(false)
     expect(wrapper.get('[aria-label="链路类型图例"]').text()).toBe(
-      '卫星链路微波链路新一代数传链路激光链路受干扰 / 失效链路光纤链路',
+      '卫星链路微波链路新一代数传链路（C波段）新一代数传链路（L波段）激光链路受干扰 / 失效链路光纤链路',
     )
     expect(wrapper.find('[data-testid="file-message-selector"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('选择消息查看实际路径')
@@ -2907,7 +2942,7 @@ describe('态势主界面', () => {
     vi.stubGlobal('fetch', fetchSpy)
     const wrapper = await mountSituationPage()
     expect(wrapper.get('[aria-label="链路类型图例"]').text()).toBe(
-      '卫星链路微波链路新一代数传链路激光链路受干扰 / 失效链路光纤链路',
+      '卫星链路微波链路新一代数传链路（C波段）新一代数传链路（L波段）激光链路受干扰 / 失效链路光纤链路',
     )
     expect(wrapper.find('[aria-label="通信关联图例"]').exists()).toBe(false)
     expect(mapControllerMock.latestOptions?.fileLinks?.map(link => link.type)).toEqual(['SAT'])
@@ -2918,8 +2953,8 @@ describe('态势主界面', () => {
     await flushPromises()
     const links = selectFileCommunicationLinks(FILE_CONNECTIONS, 0)
     expect(mapControllerMock.latestOptions?.fileLinks).toEqual(links)
-    // 图例只保留六类链路样式，不描述登记关联兜底。
-    expect(wrapper.get('[aria-label="链路类型图例"]').findAll('i')).toHaveLength(6)
+    // 图例列出七类链路样式（含新一代数传链路 C/L 波段），不描述登记关联兜底。
+    expect(wrapper.get('[aria-label="链路类型图例"]').findAll('i')).toHaveLength(7)
     mapControllerMock.latestOptions?.onSelectFileLink?.(links[0]!)
     await flushPromises()
     const details = document.querySelector('[data-testid="file-link-details"]')
@@ -4169,6 +4204,86 @@ describe('Leaflet 控制器回归', () => {
     controller.destroy()
   })
 
+  it('新一代数传链路按 C/L 波段区分态势图颜色、线型、同端点曲线分离与标注', async () => {
+    const lineSpy = vi.spyOn(L, 'polyline')
+    const markerSpy = vi.spyOn(L, 'marker')
+    const nodes = INITIAL_NODES.nodes.slice(0, 2).map((node, index) => ({ ...node, platformId: index ? 'B' : 'A' }))
+    const base = { ...fixtureSource.scenario.links[0]!, modulation: 'QPSK' as const, laser: undefined }
+    const configuredLinks: Link[] = [
+      { ...base, id: 'c_dl_ab', type: 'DATALINK', band: 'C', direction: 'FORWARD', sourcePlatformId: 'A', targetPlatformId: 'B' },
+      { ...base, id: 'l_dl_ab', type: 'DATALINK', band: 'L', direction: 'FORWARD', sourcePlatformId: 'A', targetPlatformId: 'B' },
+    ]
+    const controller = await createController({ initialNodes: nodes, configuredLinks })
+    const interactiveCalls = lineSpy.mock.calls.filter(([, options]) => options?.interactive === true)
+    expect(interactiveCalls).toHaveLength(2)
+    expect(interactiveCalls.map(([, options]) => [options?.color, options?.dashArray, options?.lineCap])).toEqual([
+      ['#e6a23c', '2 5', undefined],
+      ['#ec4899', '6 4', 'butt'],
+    ])
+    const midpoints = interactiveCalls.map(([latlngs]) => {
+      const pts = latlngs as [number, number][]
+      return pts[Math.floor(pts.length / 2)]!
+    })
+    expect(midpoints[0]![0]).not.toBeCloseTo(midpoints[1]![0], 4)
+    const hitTitles = markerSpy.mock.calls
+      .filter(([, options]) => typeof options?.title === 'string' && options.title.includes('新一代数传链路'))
+      .map(([, options]) => options!.title!)
+    expect(hitTitles.some(title => title.includes('新一代数传链路（C波段）'))).toBe(true)
+    expect(hitTitles.some(title => title.includes('新一代数传链路（L波段）'))).toBe(true)
+
+    controller.setConfiguredLinks(undefined)
+    lineSpy.mockClear()
+    controller.setFileMessageLinks([
+      { ...MESSAGE_LINK, id: 'msg-c', type: 'DATALINK', sourceDeviceId: 'c_band_uplink', targetDeviceId: 'c_band_uplink' },
+      { ...MESSAGE_LINK, id: 'msg-l', type: 'DATALINK', sourceDeviceId: 'l_band_uplink', targetDeviceId: 'l_band_uplink' },
+    ])
+    expect(lineSpy.mock.calls.filter(([, options]) => options?.interactive === true)
+      .map(([, options]) => [options?.color, options?.dashArray])).toEqual([
+      ['#e6a23c', '2 5'],
+      ['#ec4899', '6 4'],
+    ])
+    controller.destroy()
+  })
+
+  it('卫星两跳切出保留期无当前帧卫星段时，仍按保留的逐跳状态仅染红末跳、保持后方→卫星为绿色', async () => {
+    const lineSpy = vi.spyOn(L, 'polyline')
+    const nodes: SituationMapNode[] = [
+      { ...INITIAL_NODES.nodes[0]!, platformId: 'rear_comm_vehicle', name: '后方指挥节点', type: 'REAR_COMMAND_NODE', longitude: 118.5, latitude: 24.8, altitude: 0 },
+      { ...INITIAL_NODES.nodes[0]!, platformId: 'tiantong_sat', name: '天通卫星', type: 'COMMUNICATION_SATELLITE', satelliteType: 'TIANTONG', longitude: 120, latitude: 0, altitude: 35786000 },
+      { ...INITIAL_NODES.nodes[1]!, platformId: 'mission_uav_03', name: '作业无人机-03', type: 'AIRBORNE_MISSION_CLUSTER', longitude: 121.5, latitude: 24.5, altitude: 3000 },
+    ]
+    const base = { ...fixtureSource.scenario.links[0]!, modulation: 'QPSK' as const, laser: undefined }
+    const satLink = {
+      ...base,
+      id: 'sat_forward_mission_uav_03',
+      type: 'SAT' as const,
+      direction: 'FORWARD' as const,
+      sourcePlatformId: 'rear_comm_vehicle',
+      targetPlatformId: 'mission_uav_03',
+      relayPlatformId: 'tiantong_sat',
+      retainedHopStatuses: {
+        'rear_comm_vehicle->tiantong_sat': 'UP' as const,
+        'tiantong_sat->mission_uav_03': 'DOWN' as const,
+      },
+    }
+    const controller = await createController({
+      initialNodes: nodes,
+      configuredLinks: [satLink],
+    })
+    lineSpy.mockClear()
+    controller.setEngineFrame({
+      kind: 'ENGINE_FRAME', runId: 'RUN-SAT', engineEpoch: 0, frameId: 1340, simulationTime: 1340,
+      modelVersion: null, modulation: null, links: [], jammers: [],
+      routing: { switches: [], alarms: [] }, events: [], initRouting: null,
+    })
+    controller.setConfiguredLinkStatuses(new Map([['sat_forward_mission_uav_03', 'DOWN']]))
+    const renderedColors = lineSpy.mock.calls
+      .filter(([, options]) => options?.className?.includes('situation-map-configured-link'))
+      .map(([, options]) => options?.color)
+    expect(renderedColors).toEqual(['#67c23a', '#8b1515'])
+    controller.destroy()
+  })
+
 
   it('按设备配置绘制独立范围，更新复用圆圈，定位和换场景清理使用同一半径', async () => {
     const groups = vi.spyOn(L, 'layerGroup')
@@ -4905,7 +5020,7 @@ describe('Leaflet 控制器回归', () => {
   })
 
   it.each([
-    ['BEFORE', '旧路径 · 已切出', 3, 0.55], ['AFTER', '已切入', 5, 0.85], ['BOTH', '', 3, 0.85],
+    ['BEFORE', '原路径 · 已停用', 3, 0.55], ['AFTER', '新路径 · 已启用', 5, 0.85], ['BOTH', '', 3, 0.85],
   ] as const)('切换标记 %s 保留体制颜色和线型，共用段照常显示', async (switching, label, weight, opacity) => {
     const polyline = vi.spyOn(L, 'polyline')
     const nodes = fixtureSource.scenario.platforms.map(platform => ({ platformId: platform.id, name: platform.name,
@@ -4922,7 +5037,7 @@ describe('Leaflet 控制器回归', () => {
     expect(element.getAttribute('stroke')).toBe('#409eff')
     controller.setConfiguredLinkStatuses(new Map([[link.id, 'DOWN']]))
     expect(line.getElement()).toBe(element)
-    expect(badge()).toBe(switching === 'BEFORE' ? '旧路径 · 已切出' : switching === 'AFTER' ? '中断 · 已切入' : '中断')
+    expect(badge()).toBe(switching === 'BEFORE' ? '原路径 · 已停用' : switching === 'AFTER' ? '中断 · 新路径 · 已启用' : '中断')
     expect(element.getAttribute('stroke')).toBe('#8b1515')
     controller.setConfiguredLinkStatuses(new Map([[link.id, 'UP']]))
     expect(element.getAttribute('stroke')).toBe('#409eff')
@@ -5389,9 +5504,9 @@ describe('Leaflet 控制器回归', () => {
     expect(selected).toHaveBeenCalledExactlyOnceWith(forward, reverse)
     const badge = () => container!.querySelector('.situation-map-link-badge')?.textContent ?? ''
     controller.setConfiguredLinkSwitches(new Map([[forward.id, 'BEFORE'], [reverse.id, 'AFTER']]))
-    expect(badge()).toBe('前向切出 · 返向切入')
+    expect(badge()).toBe('前向已停用 · 返向已启用')
     controller.setConfiguredLinkSwitches(new Map([[forward.id, 'BOTH'], [reverse.id, 'BEFORE']]))
-    expect(badge()).toBe('返向切出')
+    expect(badge()).toBe('返向已停用')
     controller.setConfiguredLinkSwitches(new Map([[forward.id, 'BOTH'], [reverse.id, 'BOTH']]))
     expect(badge()).toBe('')
     controller.setConfiguredLinkSwitches(undefined)
@@ -5423,9 +5538,9 @@ describe('Leaflet 控制器回归', () => {
     expect(selected).toHaveBeenLastCalledWith(forward, reverse)
 
     controller.setConfiguredLinkSwitches(new Map([[forward.id, 'BEFORE']]))
-    expect(badge()).toBe('返向中断 · 前向切出')
+    expect(badge()).toBe('返向中断 · 前向已停用')
     controller.setConfiguredLinkSwitches(new Map([[forward.id, 'BEFORE'], [reverse.id, 'BEFORE']]))
-    expect(badge()).toBe('旧路径 · 已切出')
+    expect(badge()).toBe('原路径 · 已停用')
     expect(currentLines()[0]!.options.weight).toBe(5)
     controller.setSelectedNodeId('A')
     expect(currentLines()[0]!.options.weight).toBe(3)

@@ -1,4 +1,4 @@
-import type { Link, Modulation, Platform, PortParameters, ScenarioDraft, TemplateAntennaName, TemplatePlatformType } from '../../src/contracts/domain-models.js'
+import type { HotLinkChainParams, HotLinkSettings, Link, Modulation, Platform, PortParameters, ScenarioDraft, TemplateAntennaName, TemplatePlatformType } from '../../src/contracts/domain-models.js'
 import { configuredScenarioOutput } from '../../src/config/app.config.js'
 import {
   INFORMATION_TYPE_DIRECTIONS,
@@ -913,23 +913,43 @@ function explicitDirectionalRateMbps(
   const explicit = direction === 'REVERSE' ? link.reverseDataRate : link.forwardDataRate
   return typeof explicit === 'number' && Number.isFinite(explicit) && explicit > 0 ? explicit : undefined
 }
-/** 计算业务对应的热链方向速率（bps）；优先取热链上显式配置的前向/返向速率（多跳取最小值），未配置默认 16 Mbps（16_000_000 bps）。 */
-function hotLinkRateBps(
-  enabledLinks: readonly Link[],
-  hotChains: readonly (readonly string[])[],
+/** 查找与目标平台及方向匹配的首条热链及其显式参数（速率/传输频次）。 */
+function findMatchedHotChain(
+  linkById: ReadonlyMap<string, Link>,
+  hot: HotLinkSettings,
   direction: 'FORWARD' | 'REVERSE',
   target: string,
-  demandLinkId?: string,
-): number {
-  const linkById = new Map(enabledLinks.map(link => [link.id, link]))
-  const matchedChain = hotChains.find(ids => {
+): { chain: readonly string[]; params?: HotLinkChainParams | null } | undefined {
+  const chains = direction === 'REVERSE' ? hot.reverse : hot.forward
+  const paramsList = direction === 'REVERSE' ? hot.reverseParams : hot.forwardParams
+  const index = chains.findIndex(ids => {
     const endpointId = direction === 'REVERSE' ? ids[0] : ids.at(-1)
     const endpoint = endpointId ? linkById.get(endpointId) : undefined
     if (!endpoint) return false
     return direction === 'REVERSE' ? endpoint.sourcePlatformId === target : endpoint.targetPlatformId === target
   })
-  if (matchedChain) {
-    const explicitRates = matchedChain
+  if (index < 0) return undefined
+  return { chain: chains[index]!, params: paramsList?.[index] }
+}
+/** 计算业务对应的热链方向速率（bps）；优先级：热链显式速率 > 热链各跳显式方向速率最小值 > 默认 16 Mbps。 */
+function hotLinkRateBps(
+  enabledLinks: readonly Link[],
+  matched: { chain: readonly string[]; params?: HotLinkChainParams | null } | undefined,
+  direction: 'FORWARD' | 'REVERSE',
+  target: string,
+  demandLinkId?: string,
+): number {
+  const linkById = new Map(enabledLinks.map(link => [link.id, link]))
+  if (matched) {
+    const hotRateBps = matched.params?.rateBps
+    if (typeof hotRateBps === 'number' && Number.isFinite(hotRateBps) && hotRateBps > 0) {
+      return Math.round(hotRateBps)
+    }
+    const hotRate = matched.params?.rateMbps
+    if (typeof hotRate === 'number' && Number.isFinite(hotRate) && hotRate > 0) {
+      return Math.round(hotRate * 1_000_000)
+    }
+    const explicitRates = matched.chain
       .map(id => linkById.get(id))
       .filter((link): link is Link => link !== undefined)
       .map(link => explicitDirectionalRateMbps(link, direction))
@@ -952,10 +972,11 @@ function traffic(
   config: ScenarioDraft['config'],
   all: readonly Device[],
   enabledLinks: readonly Link[],
-  hot: { forward: readonly (readonly string[])[]; reverse: readonly (readonly string[])[] },
+  hot: HotLinkSettings,
   laserOnlyTargets: ReadonlyMap<number, ReadonlySet<number> | 'ALL'>,
 ): Traffic {
   const names = { '态势信息': 'kForwardSituation', '目标指令': 'kForwardTarget', '侦察信息': 'kReturnReconVideo', '状态信息': 'kReturnReconStatus' } as const
+  const linkById = new Map(enabledLinks.map(link => [link.id, link]))
   const grouped = new Map<string, { forward: TrafficRecord[]; return: TrafficRecord[] }>()
   config.informationDemand.forEach((demand, index) => {
     const excluded = laserOnlyTargets.get(index)
@@ -978,12 +999,14 @@ function traffic(
     targets.forEach(target => {
       if (!target) return
       const current = grouped.get(target) ?? { forward: [], return: [] }
-      const hotChains = direction === 'REVERSE' ? hot.reverse : hot.forward
+      const matched = findMatchedHotChain(linkById, hot, direction, target)
+      const hotFreq = matched?.params?.transFrequencyHz
+      const transFreq = typeof hotFreq === 'number' && Number.isFinite(hotFreq) && hotFreq > 0 ? hotFreq : demand.frequencyHz
       const record = {
         traffice_type: name,
         data_volume_bits: Math.round(demand.volumeMb * 8_000_000),
-        trans_freq: demand.frequencyHz,
-        rate_bps: hotLinkRateBps(enabledLinks, hotChains, direction, target, demand.linkId),
+        trans_freq: transFreq,
+        rate_bps: hotLinkRateBps(enabledLinks, matched, direction, target, demand.linkId),
       }
       ;(direction === 'REVERSE' ? current.return : current.forward).push(record)
       grouped.set(target, current)

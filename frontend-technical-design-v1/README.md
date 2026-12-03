@@ -525,3 +525,15 @@ Vue 3、TypeScript、Vite、Pinia、Vue Router、Element Plus、离线 Leaflet�
 | `../src/contracts/domain-models.ts` | `C6E6EAE78B46172F8EA50FC5A125B54C3682F0D10F77260AEA196FC5F43C9DF1` |
 | `contracts/mock-api.openapi.yaml` | `1C01C86F0586D4E9BFE048CCA056F21AA5CA0E6D4D2D9DA466BFA5B89F71634A` |
 | `../scripts/contracts/openapi-schema.snapshot.ts` | `19F6B744079D028B5CB8FF9A27306BB7870CC44BCB36BFC2AA8C22262630B90C` |
+
+### 2026-12-03 热链可选覆盖参数与本机运行端口快照
+
+热链仍保存前向和返向链路编号序列。可选参数列表与对应方向的链路序列按下标匹配，未覆盖项可省略或用 `null` 占位。业务速率优先读取 `rateBps`，兼容历史 `rateMbps`，传输频次取 `transFrequencyHz`。已提供的数值必须大于 0，参数列表不得长于对应方向的热链列表，该跨字段条件由服务端验证。旧场景省略参数列表仍可读取和写入。
+
+`GET /api/v1/simulations/{runId}/port-parameters` 属于本机运行辅助接口，与位置和消息读取同类，88 个冻结操作维持原样。使用现有仿真读取权限。有效运行返回 `{ ok: true, data, meta }`，其中 `data` 为本次运行的 `{ runId, ports }` 或 `null`。成功响应不缓存，运行不存在时返回 404 错误信封。登录、菜单和权限校验沿用仿真接口。
+
+| 文件 | Git LF 内容 SHA-256 |
+|---|---|
+| `contracts/domain-models.ts`（与源码镜像一致） | `ABDA4A060CB07BE2D65DE05B7B72AFEAF9E030F9F6AFD52C6AEC276138076BA4` |
+| `contracts/mock-api.openapi.yaml` | `0F6B2409EB439DEFC4640A0AC35356DF4A5C98CDEFD841663837219340B8DB51` |
+| `../scripts/contracts/openapi-schema.snapshot.ts` | `F1D08F481A79A723A7CC675F5C5A3597CB5B637B842F39ECDA4BF9E764FF445A` |

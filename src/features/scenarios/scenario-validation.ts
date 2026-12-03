@@ -316,14 +316,25 @@ export function dropRetiredShentongPlatforms<T>(config: T, uiExtensions?: unknow
   }
 
   const hotLinks = (root.linkSettings as { hotLinks?: unknown } | undefined)?.hotLinks
-  if (removedLinkIds.size && isClosedObject(hotLinks, ['forward', 'reverse'])) {
-    for (const direction of ['forward', 'reverse']) {
+  if (removedLinkIds.size && isClosedObject(hotLinks, ['forward', 'reverse'], ['forwardParams', 'reverseParams'])) {
+    for (const direction of ['forward', 'reverse'] as const) {
       const chains = hotLinks[direction]
+      const paramsKey = direction === 'forward' ? 'forwardParams' : 'reverseParams'
+      const params = hotLinks[paramsKey]
       if (Array.isArray(chains)) {
+        const keptIndices: number[] = []
         // 热链是完整路径，只删掉其中一跳会改变路径含义。
-        hotLinks[direction] = chains.filter(chain =>
-          !Array.isArray(chain) || !chain.every(id => typeof id === 'string') || !chain.some(id => removedLinkIds.has(id)),
-        )
+        hotLinks[direction] = chains.filter((chain, index) => {
+          const keep = !Array.isArray(chain) || !chain.every(id => typeof id === 'string') || !chain.some(id => removedLinkIds.has(id))
+          if (keep) keptIndices.push(index)
+          return keep
+        })
+        if (Array.isArray(params)) {
+          const nextParams = keptIndices.map(index => params[index] ?? null)
+          while (nextParams.length > 0 && nextParams[nextParams.length - 1] === null) nextParams.pop()
+          if (nextParams.some(item => item !== null)) hotLinks[paramsKey] = nextParams
+          else delete hotLinks[paramsKey]
+        }
       }
     }
   }
@@ -843,14 +854,14 @@ function inspectLinkSettings(value: unknown, platforms: unknown, errors: Validat
   if (Object.hasOwn(value, 'hotLinks')) inspectHotLinks(value.hotLinks, links, errors)
 }
 
-/** 校验热链配置：每条热链首尾相接、方向与所在列表一致。 */
+/** 校验热链配置：每条热链首尾相接、方向与所在列表一致，且可选速率/传输频次为正有限数值。 */
 function inspectHotLinks(value: unknown, links: unknown, errors: ValidationIssue[]): void {
-  if (!isClosedObject(value, ['forward', 'reverse'])) {
+  if (!isClosedObject(value, ['forward', 'reverse'], ['forwardParams', 'reverseParams'])) {
     addError(errors, 'HOT_LINKS_INVALID', '热链配置结构不正确。', 'linkSettings.hotLinks')
     return
   }
   const knownLinks = Array.isArray(links) ? links.filter((link): link is Link => typeof link === 'object' && link !== null) : []
-  for (const [key, direction] of [['forward', 'FORWARD'], ['reverse', 'REVERSE']] as const) {
+  for (const [key, direction, paramsKey] of [['forward', 'FORWARD', 'forwardParams'], ['reverse', 'REVERSE', 'reverseParams']] as const) {
     const chains = value[key]
     if (!Array.isArray(chains) || chains.some(chain => !Array.isArray(chain) || chain.some(id => typeof id !== 'string'))) {
       addError(errors, 'HOT_LINKS_INVALID', '热链须为链路编号列表。', `linkSettings.hotLinks.${key}`)
@@ -860,6 +871,29 @@ function inspectHotLinks(value: unknown, links: unknown, errors: ValidationIssue
       const reason = hotLinkChainError(chain, knownLinks, direction)
       if (reason !== null) addError(errors, 'HOT_LINK_CHAIN_INVALID', reason, `linkSettings.hotLinks.${key}[${index}]`)
     })
+    if (Object.hasOwn(value, paramsKey) && value[paramsKey] !== undefined) {
+      const params = value[paramsKey]
+      if (!Array.isArray(params) || params.length > chains.length) {
+        addError(errors, 'HOT_LINKS_INVALID', '热链参数列表结构不正确。', `linkSettings.hotLinks.${paramsKey}`)
+        continue
+      }
+      params.forEach((entry: unknown, index) => {
+        if (entry === null || entry === undefined) return
+        if (!isClosedObject(entry, [], ['rateBps', 'rateMbps', 'transFrequencyHz'])) {
+          addError(errors, 'HOT_LINKS_INVALID', '热链参数项结构不正确。', `linkSettings.hotLinks.${paramsKey}[${index}]`)
+          return
+        }
+        if (Object.hasOwn(entry, 'rateBps') && entry.rateBps !== undefined && (!isFiniteNumber(entry.rateBps, 0) || entry.rateBps <= 0)) {
+          addError(errors, 'HOT_LINK_RATE_INVALID', '热链速率必须大于 0 bit/s。', `linkSettings.hotLinks.${paramsKey}[${index}].rateBps`)
+        }
+        if (Object.hasOwn(entry, 'rateMbps') && entry.rateMbps !== undefined && (!isFiniteNumber(entry.rateMbps, 0) || entry.rateMbps <= 0)) {
+          addError(errors, 'HOT_LINK_RATE_INVALID', '热链速率必须大于 0 Mbit/s。', `linkSettings.hotLinks.${paramsKey}[${index}].rateMbps`)
+        }
+        if (Object.hasOwn(entry, 'transFrequencyHz') && entry.transFrequencyHz !== undefined && (!isFiniteNumber(entry.transFrequencyHz, 0) || entry.transFrequencyHz <= 0)) {
+          addError(errors, 'HOT_LINK_FREQUENCY_INVALID', '热链传输频次必须大于 0 次/秒。', `linkSettings.hotLinks.${paramsKey}[${index}].transFrequencyHz`)
+        }
+      })
+    }
   }
 }
 

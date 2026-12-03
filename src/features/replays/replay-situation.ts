@@ -5,7 +5,7 @@ import type {
 } from '../../contracts/domain-models'
 import { createEngineLinkHoverLookup } from '../situation/engine-link-hover'
 import { appendUncoveredEngineMapLinks, resolveEngineFrameConfiguredLinks, selectMapFocusLinks, selectVisibleMapLinks, type SituationMapLink, type EngineConfiguredLinkStatus } from '../situation/engine-link-statuses'
-import { latestMapSwitches, resolveRetainedOutageStatuses, type ConfiguredLinkSwitchState } from '../situation/engine-route-highlights'
+import { latestMapSwitches, resolveRetainedOutageHopStatuses, resolveRetainedOutageStatuses, type ConfiguredLinkSwitchState } from '../situation/engine-route-highlights'
 import { selectFileMessageLinks, type FileMessageLink } from '../situation/file-message-links'
 import { platformMapSide, type SituationMapNode } from '../situation/initial-nodes'
 import type { LiveMessageFlowLane } from '../situation/live-message-flows'
@@ -99,10 +99,11 @@ export function selectReplayConfiguredLinks(
   for (const [id, status] of resolveRetainedOutageStatuses(frame, engineHistory.engineSwitches)) {
     if (!statuses.has(id)) statuses.set(id, status)
   }
+  const retainedHopStatuses = resolveRetainedOutageHopStatuses(frame, engineHistory.engineSwitches)
   const hoverFor = createEngineLinkHoverLookup(frame, engineHistory.engineSwitches.map(item => item.route))
   const visible = appendUncoveredEngineMapLinks(
     sceneConfig,
-    selectVisibleMapLinks(sceneConfig, focusLinks, statuses, segmentStatuses, hoverFor),
+    selectVisibleMapLinks(sceneConfig, focusLinks, statuses, segmentStatuses, hoverFor, retainedHopStatuses),
     statuses,
     frame,
     hoverFor,

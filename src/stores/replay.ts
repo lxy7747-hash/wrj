@@ -27,6 +27,7 @@ interface ReplayRuntime {
 }
 
 const runtimes = new WeakMap<object, ReplayRuntime>()
+const RETRYABLE_FRAME_STATUSES = new Set([408, 429, 502, 503, 504])
 const REPLAY_STATES = new Set<ReplayState>([
   'EMPTY', 'LOADING', 'PAUSED', 'PLAYING', 'SEEKING', 'COMPLETED', 'CORRUPT', 'ERROR',
 ])
@@ -58,12 +59,18 @@ export function isReplay(value: unknown): value is Replay {
     && new Set(replay.eventIds).size === replay.eventIds.length
 }
 
+class ReplayDataError extends Error {}
+
 /** 读取统一成功信封并校验业务数据。 */
 async function readSuccess<T>(response: Response, validate: (value: unknown) => value is T): Promise<T> {
-  const payload = await response.json() as unknown
+  let payload: unknown
+  try { payload = await response.json() } catch (error) {
+    if (response.ok && error instanceof SyntaxError) throw new ReplayDataError('历史回放响应不是有效的 JSON。')
+    throw error
+  }
   if (!response.ok) throw readApiFailure(payload) ?? new Error('历史回放服务响应错误。')
   const data = unwrapSuccessData(payload)
-  if (!validate(data)) throw new TypeError('历史回放数据格式不正确。')
+  if (!validate(data)) throw new ReplayDataError('历史回放数据格式不正确。')
   return data
 }
 
@@ -90,6 +97,7 @@ export const useReplayStore = defineStore('replay', {
     engineScenarioId: null as string | null,
     engineEpoch: undefined as number | undefined,
     engineLoading: false,
+    failedSeekTimeS: null as number | null,
     scenarioConfig: null as ReplayMapConfig | null,
     resultRecord: null as MissionResultRecord | null,
   }),
@@ -186,16 +194,18 @@ export const useReplayStore = defineStore('replay', {
       const request = new AbortController(); runtime.engineRequest = request
       const timeout = setTimeout(() => request.abort(), 10_000)
       this.engineLoading = true
+      let response: Response | undefined
       try {
         const params = new URLSearchParams({ time: String(time) })
         if (this.engineEpoch !== undefined) params.set('epoch', String(this.engineEpoch))
-        const response = await apiFetch(`${resolveMockOrigin()}/api/v1/mission-results/${encodeURIComponent(resultId)}/engine-replay?${params}`, {
+        response = await apiFetch(`${resolveMockOrigin()}/api/v1/mission-results/${encodeURIComponent(resultId)}/engine-replay?${params}`, {
           headers: { 'X-Demo-Role': useAuthStore().role }, signal: request.signal,
         })
         const data = await readSuccess(response, (value): value is EngineReplaySnapshot | null => value === null || isEngineReplaySnapshot(value))
-        if (epoch !== this.requestEpoch || runtime.engineRequest !== request || request.signal.aborted) return false
+        if (epoch !== this.requestEpoch || runtime.engineRequest !== request) return false
+        request.signal.throwIfAborted()
         if (data && (data.runId !== this.engineRunId || data.scenarioId !== this.engineScenarioId || data.time !== time
-          || (this.engineEpoch !== undefined && data.engineEpoch !== this.engineEpoch))) throw new TypeError('引擎回放数据与所选运行、轮次或时间不一致。')
+          || (this.engineEpoch !== undefined && data.engineEpoch !== this.engineEpoch))) throw new ReplayDataError('引擎回放数据与所选运行、轮次或时间不一致。')
         this.engineHistory = data ? markRaw(data) : null
         if (!data) this.engineResultId = null
         else {
@@ -204,7 +214,16 @@ export const useReplayStore = defineStore('replay', {
         }
         return true
       } catch (error) {
-        if (epoch === this.requestEpoch && runtime.engineRequest === request) this.showError(error)
+        if (epoch !== this.requestEpoch || runtime.engineRequest !== request) return false
+        const retryable = response && !response.ok
+          ? RETRYABLE_FRAME_STATUSES.has(response.status)
+          : request.signal.aborted || error instanceof TypeError
+        if (this.replay && this.engineHistory && retryable) {
+          this.executeLocalCommand({ command: 'PAUSE' })
+          this.failedSeekTimeS = time
+          this.resultCode = 'NETWORK_ERROR'
+          this.resultMessage = '回放数据暂时未能读取，已停在上次位置。'
+        } else this.showError(error)
         return false
       } finally {
         clearTimeout(timeout)
@@ -216,6 +235,7 @@ export const useReplayStore = defineStore('replay', {
       if (!this.engineHistory?.epochs.some(item => item.engineEpoch === epoch)) return false
       await this.pause()
       this.engineEpoch = epoch; this.engineHistory = null
+      this.failedSeekTimeS = null
       if (!await this.loadEngineTime(0)) return false
       return this.executeLocalCommand({ command: 'SEEK', value: 0 })
     },
@@ -226,6 +246,7 @@ export const useReplayStore = defineStore('replay', {
      */
     async load(): Promise<boolean> {
       this.localSnapshot = null
+      this.failedSeekTimeS = null
       const epoch = ++this.requestEpoch
       this.stopPlaybackTimer()
       runtimeFor(this).pendingCommand = null
@@ -261,7 +282,7 @@ export const useReplayStore = defineStore('replay', {
         if (replay.replayId !== listed.replayId || replay.runId !== listed.runId
           || eventsById.size !== events.length
           || replay.eventIds.some((eventId) => !eventsById.has(eventId))) {
-          throw new TypeError('回放与运行事件引用不一致。')
+          throw new ReplayDataError('回放与运行事件引用不一致。')
         }
         const replayEvents = replay.eventIds.map((eventId) => eventsById.get(eventId)!)
         this.replays = structuredClone(replays)
@@ -307,7 +328,11 @@ export const useReplayStore = defineStore('replay', {
      */
     async seek(seconds: number): Promise<boolean> {
       this.stopPlaybackTimer()
-      if (this.state === 'PLAYING' && !await this.executeCommand({ command: 'PAUSE' })) return false
+      if (this.state === 'PLAYING') {
+        // 本地暂停须在本次调用内完成，避免旧定位等待暂停后抢占较新的定位。
+        if (this.localSnapshot) this.executeLocalCommand({ command: 'PAUSE' })
+        else if (!await this.executeCommand({ command: 'PAUSE' })) return false
+      }
       return this.executeCommand({ command: 'SEEK', value: seconds })
     },
 
@@ -365,7 +390,7 @@ export const useReplayStore = defineStore('replay', {
         const replay = await readSuccess(response, isReplay)
         if (epoch !== this.requestEpoch) return false
         if (replay.replayId !== this.replay.replayId || replay.runId !== this.replay.runId) {
-          throw new TypeError('回放命令结果与当前来源不一致。')
+          throw new ReplayDataError('回放命令结果与当前来源不一致。')
         }
         this.replay = structuredClone(replay)
         this.state = replay.state
@@ -413,6 +438,11 @@ export const useReplayStore = defineStore('replay', {
         replay.state = replay.currentTimeS === replay.durationS ? 'COMPLETED' : 'PAUSED'
       } else return false
       this.state = replay.state
+      if (this.resultCode === 'NETWORK_ERROR' && command.command !== 'PAUSE' && command.command !== 'SPEED') {
+        this.failedSeekTimeS = null
+        this.resultCode = 'SUCCESS'
+        this.resultMessage = ''
+      }
       if (this.state === 'PLAYING') this.startPlaybackTimer()
       else this.stopPlaybackTimer()
       return true
@@ -451,6 +481,7 @@ export const useReplayStore = defineStore('replay', {
     showError(error: unknown): void {
       const failure = readApiFailure(error)
       this.stopPlaybackTimer()
+      this.failedSeekTimeS = null
       this.replays = []
       this.replay = null
       this.localSnapshot = null
@@ -459,9 +490,11 @@ export const useReplayStore = defineStore('replay', {
       this.resultRecord = null
       this.events = []
       this.selectedEventId = null
-      this.state = error instanceof TypeError ? 'CORRUPT' : 'ERROR'
+      this.state = error instanceof ReplayDataError ? 'CORRUPT' : 'ERROR'
       this.resultCode = failure?.error.code ?? (this.state === 'CORRUPT' ? 'CORRUPT_FIXTURE' : 'REPLAY_ERROR')
-      this.resultMessage = failure?.error.message ?? (error instanceof Error ? error.message : '历史回放加载失败。')
+      if (error instanceof TypeError || (error instanceof Error && error.name === 'AbortError')) {
+        this.resultMessage = '未能读取回放，请检查服务连接后重新加载。'
+      } else this.resultMessage = failure?.error.message ?? (error instanceof Error ? error.message : '历史回放加载失败。')
     },
 
     /** 停止计时器并恢复安全空态。 */
@@ -474,6 +507,7 @@ export const useReplayStore = defineStore('replay', {
       runtimeFor(this).engineRequest?.abort(); runtimeFor(this).engineRequest = null
       this.engineHistory = null; this.engineResultId = null; this.engineRunId = null; this.engineScenarioId = null
       this.engineEpoch = undefined; this.engineLoading = false
+      this.failedSeekTimeS = null
       this.scenarioConfig = null
       this.resultRecord = null
       this.replays = []

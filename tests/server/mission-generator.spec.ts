@@ -240,6 +240,23 @@ describe('1112 固定模板 + 受控替换生成器', () => {
     expect(natural.sea_state).toMatchObject({ sea_state_level: 5 })
   })
 
+  it('热链显式配置的前向/返向速率与传输频次优先写入 traffic_type，留空沿用链路速率和业务频次', () => {
+    const draft = createTemplateScenario()
+    const uav2ForwardLink = draft.config.links.find(link => link.direction === 'FORWARD' && link.targetPlatformId === 'mission_uav_02')!
+    uav2ForwardLink.forwardDataRate = 4
+    draft.config.linkSettings!.hotLinks = {
+      ...draft.config.linkSettings!.hotLinks!,
+      forwardParams: [{ rateBps: 2_500_000, transFrequencyHz: 12 }],
+      reverseParams: [{ rateMbps: 6, transFrequencyHz: 20 }],
+    }
+    const pkg = buildMissionPackage(draft)
+    const traffic = directive<Array<Record<string, { forward: Array<{ trans_freq: number; rate_bps: number }>; return: Array<{ trans_freq: number; rate_bps: number }> }>>>(pkg, 'traffic_type')
+    expect(traffic[0]!.mission_uav_02!.forward[0]).toMatchObject({ rate_bps: 2_500_000, trans_freq: 12 })
+    expect(traffic[0]!.mission_uav_02!.return[0]).toMatchObject({ rate_bps: 6_000_000, trans_freq: 20 })
+    // 未配热链参数的无人机仍沿用默认 16 Mbps 及业务自身传输频次。
+    expect(traffic[1]!.mission_uav_03!.forward[0]).toMatchObject({ rate_bps: 16_000_000, trans_freq: 5 })
+  })
+
   it('旧链路排序不会出现在新运行包，已保存热链的执行脚本相同', () => {
     const draft = createTemplateScenario()
     const runtime = { linkCalc: 'PRESERVE' } as const

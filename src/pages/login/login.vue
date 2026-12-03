@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, reactive } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import BrandIcon from '../../components/BrandIcon.vue'
+import { canVisitMenu } from '../../features/admin/access-control'
 import { useAuthStore, type LoginCredentials } from '../../stores/auth'
 
 const auth = useAuthStore()
@@ -11,7 +12,14 @@ const form = reactive<LoginCredentials>({
   password: '',
 })
 
-const pending = computed(() => ['LOADING', 'VALIDATING', 'EXECUTING'].includes(auth.authState))
+const pending = ref(false)
+const entryFailed = ref(false)
+// 缓存也可能含有 principal，只有本次登录或服务端会话恢复成功才可跳过表单。
+const verified = computed(() => auth.principal !== null && auth.lastResult?.authenticated === true)
+const buttonText = computed(() => {
+  if (pending.value) return verified.value ? '正在进入主界面…' : '正在登录…'
+  return verified.value ? '重新进入主界面' : '登录'
+})
 
 const failureDescription = computed(() => {
   switch (auth.lastCode) {
@@ -26,18 +34,29 @@ const failureDescription = computed(() => {
   }
 })
 
-/**
- * 使用登录表单中的当前凭据发起身份验证。
- * @returns 身份验证及成功后的导航完成时兑现且不返回值的 Promise。
- * @remarks 无参数。调用 Pinia 身份验证流程并更新等待状态和错误反馈；成功时将浏览器历史
- * 替换为 `/situation`，失败时停留在 `/login`。按钮等待状态会阻止重复点击提交。
- */
+/** 同一次提交覆盖凭据验证和首页导航，导航失败后复用有效会话重试。 */
 async function submitLogin(): Promise<void> {
-  const result = await auth.login({ ...form })
-  if (result.authenticated) {
-    await router.replace('/situation')
+  if (pending.value) return
+  pending.value = true
+  entryFailed.value = false
+  try {
+    if (!verified.value && !(await auth.login({ ...form })).authenticated) return
+    form.password = ''
+    const principal = auth.principal
+    if (!principal) return
+    const home = canVisitMenu(principal, '/situation') ? '/situation' : principal.menuPaths?.[0]
+    if (home) await router.replace(home)
+    entryFailed.value = router.currentRoute.value.path === '/login'
+  } catch {
+    entryFailed.value = true
+  } finally {
+    pending.value = false
   }
 }
+
+onMounted(() => {
+  if (verified.value) void submitLogin()
+})
 </script>
 
 <template>
@@ -78,11 +97,11 @@ async function submitLogin(): Promise<void> {
       <div class="login-card__heading">
         <p class="login-card__eyebrow">ACCOUNT ACCESS</p>
         <h2 id="login-title">系统登录</h2>
-        <p>请输入登录账号和密码以继续使用系统。</p>
+        <p>{{ verified ? '登录身份已验证。' : '请输入登录账号和密码以继续使用系统。' }}</p>
       </div>
 
       <el-form class="login-form" label-position="top" :model="form" @submit.prevent="submitLogin">
-        <el-form-item label="登录账号">
+        <el-form-item v-if="!verified" label="登录账号">
           <el-input
             v-model="form.username"
             data-testid="login-username"
@@ -90,7 +109,7 @@ async function submitLogin(): Promise<void> {
             aria-label="登录账号"
           />
         </el-form-item>
-        <el-form-item label="密码">
+        <el-form-item v-if="!verified" label="密码">
           <el-input
             v-model="form.password"
             data-testid="login-password"
@@ -104,13 +123,22 @@ async function submitLogin(): Promise<void> {
           native-type="submit"
           type="primary"
           :loading="pending"
+          :disabled="pending"
           data-testid="login-submit"
         >
-          登录
+          {{ buttonText }}
         </el-button>
 
         <el-alert
-          v-if="auth.authState === 'ERROR'"
+          v-if="entryFailed && verified"
+          class="auth-feedback"
+          type="error"
+          :closable="false"
+          show-icon
+          title="主界面未能打开，请重试。"
+        />
+        <el-alert
+          v-else-if="auth.authState === 'ERROR'"
           class="auth-feedback"
           type="error"
           :closable="false"

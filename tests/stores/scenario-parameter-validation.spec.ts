@@ -336,6 +336,10 @@ describe('新增场景参数的写入边界', () => {
       [{ ...valid, reverse: [[5]] }, 'HOT_LINKS_INVALID', 'linkSettings.hotLinks.reverse'],
       [{ ...valid, forward: [[]] }, 'HOT_LINK_CHAIN_INVALID', 'linkSettings.hotLinks.forward[0]'],
       [{ ...valid, forward: [['NO-SUCH-LINK']] }, 'HOT_LINK_CHAIN_INVALID', 'linkSettings.hotLinks.forward[0]'],
+      [{ ...valid, forward: [[config.links[0]!.id]], forwardParams: [{ rateBps: 0 }] }, 'HOT_LINK_RATE_INVALID', 'linkSettings.hotLinks.forwardParams[0].rateBps'],
+      [{ ...valid, forward: [[config.links[0]!.id]], forwardParams: [{ rateMbps: 0 }] }, 'HOT_LINK_RATE_INVALID', 'linkSettings.hotLinks.forwardParams[0].rateMbps'],
+      [{ ...valid, forward: [[config.links[0]!.id]], forwardParams: [{ transFrequencyHz: -1 }] }, 'HOT_LINK_FREQUENCY_INVALID', 'linkSettings.hotLinks.forwardParams[0].transFrequencyHz'],
+      [{ ...valid, forward: [], forwardParams: [{ rateMbps: 8 }] }, 'HOT_LINKS_INVALID', 'linkSettings.hotLinks.forwardParams'],
     ] as const) {
       Object.assign(config.linkSettings!, { hotLinks })
       expect(inspectScenarioConfig(config, 'write').result.errors).toEqual([

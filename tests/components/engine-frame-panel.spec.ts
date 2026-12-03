@@ -412,11 +412,13 @@ describe('EngineFramePanel', () => {
       global: { plugins: [pinia, ElementPlus], stubs: { ElDialog: { template: '<div><slot name="header" /><slot /></div>' } } },
     })
 
-    expect(wrapper.get('.link-quality-dialog__header strong').text()).toBe('C 波段数传链路 · 前向 · 指挥车与中继节点 · 引擎实时数据')
+    expect(wrapper.get('.link-quality-dialog__header strong').text()).toBe('新一代数传链路（C波段） · 引擎实时数据')
+    expect(wrapper.get('[data-testid="link-detail-direction-badge"]').text()).toContain('前向链路')
     const details = wrapper.get('[data-testid="link-detail-engine-segments"]')
     const endpoint = () => details.get('.engine-segment > strong').text()
     expect(endpoint()).toBe('无人集群指挥车节点（C 波段上行） → 任务无人机 01（C 波段上行）')
     expect(details.text()).not.toContain('引擎段编号')
+    expect(details.text()).not.toContain('链路体制')
     expect(details.text()).toContain('来源帧 7 · 源仿真时刻 0分12.5秒')
     expect(details.text()).toContain('干信比(GXB)0.00 dB')
 
@@ -425,7 +427,41 @@ describe('EngineFramePanel', () => {
     ] })
     expect(endpoint()).toBe('场景节点甲（C 波段上行） → 场景节点乙（C 波段上行）')
   })
-  it('链路保留七项通信参数和各源的距离，点击来源才显示同帧同频段的七项设备参数', async () => {
+  it('通信参数逐项优先回传，缺项取本次运行收发端口；同帧核对只显示原始回传', async () => {
+    const frame = useRuntimeQualityStore().engineFrame!
+    const forward = frame.links[0]!
+    const reverse = segment('return', 'L-RETURN', 'MICROWAVE', 'N2', 'old-in', 'N1', 'old-out')
+    const ports = [
+      { platformIds: ['N2'], port: 'old-out', directTxLinks: [], directRxLinks: [], bandwidthMHz: 99 },
+      { platformIds: ['N1'], port: 'old-out', directTxLinks: ['L-OLD'], directRxLinks: [], bandwidthMHz: 10, noiseFigureDb: 4, gtDbk: 0, txPeakGainDb: 0, rxPeakGainDb: 8 },
+      { platformIds: ['N2'], port: 'old-in', directTxLinks: [], directRxLinks: ['L-OLD'], bandwidthMHz: 20, noiseFigureDb: 3, gtDbk: -7.5, txPeakGainDb: 8, rxPeakGainDb: 6 },
+    ]
+    wrapper = mount(LinkQualityDialog, {
+      props: { modelValue: true, link: null, engineFrame: frame, engineSegments: [forward], runPorts: { runId: frame.runId, ports } },
+      global: { plugins: [pinia, ElementPlus], stubs: { ElDialog: { template: '<div><slot /></div>' } } },
+    })
+    const readings = () => Object.fromEntries(wrapper!.get('[aria-label="通信参数"]').findAll('dt').map(dt => [dt.text(), dt.element.nextElementSibling?.textContent]))
+    const bandwidth = '载波带宽（MHz）', noise = '接收机噪声系数（dB）', gain = '天线峰值增益（dB）'
+    const gt = '接收品质因数（dB/K）'
+    expect(readings()).toMatchObject({ [bandwidth]: '10（配置值）', [noise]: '3（配置值）', [gain]: '发射 0 / 接收 6（配置值）' })
+    expect(wrapper.get('[aria-label="计算器回传输入"]').text()).not.toContain('配置值')
+    const reported = { ...forward, inputTrace: { ...forward.inputTrace, bandwidthMHz: 0, noiseFigureDb: null, peakGainDb: -1, gtDbk: 9 } }
+    await wrapper.setProps({ engineSegments: [reported] })
+    expect(readings()).toMatchObject({ [bandwidth]: '0', [noise]: '3（配置值）', [gain]: '-1', [gt]: '-7.5（配置值）' })
+    expect(wrapper.get('[aria-label="计算器回传输入"]').text()).toContain(gt + '9')
+    await wrapper.setProps({ engineSegments: [{ ...reported, targetPort: 'unknown' }] })
+    expect(readings()[gt]).toBe('暂无数据')
+    await wrapper.setProps({ engineSegments: [{ ...reverse, inputTrace: { ...reverse.inputTrace, noiseFigureDb: 0 } }] })
+    expect(readings()).toMatchObject({ [bandwidth]: '20（配置值）', [noise]: '0', [gain]: '8（配置值）', [gt]: '0（配置值）' })
+    await wrapper.setProps({ engineSegments: [{ ...forward, sourcePort: 'unknown' }] })
+    expect(readings()).toMatchObject({ [bandwidth]: '暂无数据', [noise]: '3（配置值）', [gain]: '接收 6（配置值）' })
+    await wrapper.setProps({ engineSegments: [{ ...forward, sourcePort: null }] })
+    expect(readings()[bandwidth]).toBe('10（配置值）')
+    await wrapper.setProps({ engineSegments: [forward], runPorts: { runId: 'RUN-OTHER', ports } })
+    expect(readings()).toMatchObject({ [bandwidth]: '暂无数据', [noise]: '暂无数据', [gain]: '暂无数据', [gt]: '暂无数据' })
+  })
+
+  it('链路展示八项通信参数和各源的距离，点击来源才显示同帧同频段的七项设备参数', async () => {
     const raw = {
       frame_id: 1,
       link_calc: { links: [
@@ -457,6 +493,7 @@ describe('EngineFramePanel', () => {
     expect(fields(comm())).toEqual({
       '载波频率（GHz）': '3.5', '载波带宽（MHz）': '8', '等效全向辐射功率（dBW）': '-2', '天线峰值增益（dB）': '0',
       '接收机噪声系数（dB）': '1.75', '链路速率（Mbit/s）': '12.25', '链路段传输距离（km）': '1.25',
+      '接收品质因数（dB/K）': '暂无数据',
     })
     expect(sourceRows().map(fields)).toEqual([
       { '干扰源': 'J2', '干扰距离（km）': '0' }, { '干扰源': 'J1', '干扰距离（km）': '3' },
@@ -489,7 +526,7 @@ describe('EngineFramePanel', () => {
 
     const next = { ...adaptEngineFrameSnapshot({ ...raw, frame_id: 2, link_calc: { links: [{ link_id: 'A' }] } }).data!, runId: 'RUN-1' }
     await wrapper.setProps({ engineFrame: next, engineSegments: next.links })
-    expect(Object.values(fields(comm()))).toEqual(Array(7).fill('暂无数据'))
+    expect(Object.values(fields(comm()))).toEqual(Array(8).fill('暂无数据'))
     expect(interference().text()).toContain('本帧未提供干扰来源')
     expect(interference().find('button').exists()).toBe(false)
     expect(wrapper.find('[aria-label="干扰参数"]').exists()).toBe(false)
@@ -657,28 +694,113 @@ describe('EngineFramePanel', () => {
     expect(wrapper.text()).toContain('当前帧暂无符合筛选条件的引擎链路段。')
   })
 
-  it('只对同帧切换解析高亮，历史项明确不使用当前帧推断', () => {
-    wrapper = mount(EngineFramePanel, { props: { section: 'decisions' }, global: { plugins: [pinia, ElementPlus] } })
+  it('只对同帧切换解析地图高亮，历史项不借用当前帧推断，并按最新时刻倒序展示差异跳点', () => {
+    wrapper = mount(EngineFramePanel, {
+      props: { section: 'decisions', interactiveSwitches: true },
+      global: { plugins: [pinia, ElementPlus] },
+    })
+    const cards = wrapper.findAll('.decision-card--switch')
+    expect(cards).toHaveLength(2)
+    // 最新时刻（12.5s，同帧 7）排在最前，历史项（11.5s，帧 6）排在后
+    expect(cards[0]!.text()).toContain('T+ 00:00:12.5')
+    expect(cards[0]!.get('[data-testid="switch-map-action"]').text()).toBe('点击在地图高亮切换路径')
+    expect(cards[0]!.findAll('.decision-hop__link--removed')).toHaveLength(1)
+    expect(cards[0]!.findAll('.decision-hop__link--added')).toHaveLength(1)
+    expect(cards[0]!.get('[data-testid="switch-medium-change"]').text()).toContain('old-out / old-in → new-out / new-in')
+    expect(cards[1]!.text()).toContain('T+ 00:00:11.5')
+    expect(cards[1]!.get('[data-testid="switch-map-action"]').text()).toBe('点击在地图定位目标节点')
     const text = wrapper.text()
-    expect(text).toContain('切换前链路（已匹配 1/1 段）：微波链路（节点-N1 → 节点-N2）')
-    expect(text).toContain('切换后链路（已匹配 1/1 段）：激光链路（节点-N1 → 节点-N3）')
-    expect(text).toContain('该次历史切换暂无可高亮的链路。')
+    expect(text).not.toContain('已匹配')
+    expect(text).not.toContain('其余未匹配')
     expect(text).not.toContain('上游计时')
   })
 
-  it('接收切换事件帧时冻结的历史解析结果，即使非当前帧也显示前后高亮（整改10）', () => {
+  it('接收切换事件帧时冻结的历史解析结果与触发段指标，即使非当前帧仍可高亮且保留阈值依据', async () => {
     const runtime = useRuntimeQualityStore()
     const oldNodes = [node('N1', '', 'old-out'), node('N2', 'old-in', '')]
     const newNodes = [node('N1', '', 'new-out'), node('N3', 'new-in', '')]
+    const baseSeg = segment('seg-old', 'L-OLD', 'MICROWAVE', 'N1', 'old-out', 'N2', 'old-in')
+    const triggerSeg = {
+      ...baseSeg,
+      quality: { ...baseSeg.quality, rxPowerDbm: -90, ber: 2.5e-2, gxbDb: -12, delayMs: 1.2, marginDb: -5 },
+      losses: { ...baseSeg.losses, jammingDb: 18.5 },
+    }
+    const route = {
+      ...switchRoute(oldNodes, newNodes),
+      reasons: [{ linkId: 'seg-old', reasons: ['ber_switch'] }],
+    }
     runtime.engineSwitches = [{
-      frameId: 6, simulationTime: 11.5, route: switchRoute(oldNodes, newNodes),
+      frameId: 6, simulationTime: 11.5, route,
       resolution: { before: { linkIds: ['L-OLD'], totalHops: 1, resolvedHops: 1 }, after: { linkIds: ['L-NEW'], totalHops: 1, resolvedHops: 1 } },
+      frameLinks: [triggerSeg],
     }]
+    wrapper = mount(EngineFramePanel, {
+      props: { section: 'decisions', interactiveSwitches: true },
+      global: { plugins: [pinia, ElementPlus] },
+    })
+    const card = wrapper.get('.decision-card--switch')
+    expect(card.get('[data-testid="switch-map-action"]').text()).toBe('点击在地图高亮切换路径')
+    expect(card.get('[data-testid="switch-threshold-reason"]').text()).toContain('误码 0.025 ≥ 中断')
+    expect(card.get('[data-testid="switch-threshold-reason"]').text()).toContain('干扰 18.5 dB')
+    // 有切换记录时当前生效路由默认折叠，切换与告警优先呈现在前
+    expect(wrapper.get<HTMLDetailsElement>('[data-testid="active-routing-group"]').element.open).toBe(false)
+    // 点击卡片触发地图联动事件
+    await card.trigger('click')
+    expect(wrapper.emitted('select-switch')?.[0]?.[0]).toMatchObject({ frameId: 6, simulationTime: 11.5 })
+  })
+
+  it('当前生效路由将切换叠加至初始热链，标注已切换次数并支持展开对照初始热链', async () => {
+    const runtime = useRuntimeQualityStore()
+    const base = adaptEngineFrameSnapshot(initial).data!
+    const initRoute = base.initRouting![0]!
+    const switchedNodes = [
+      node(initRoute.sourcePlatformId ?? 'N1', '', 'sat_link'),
+      node('tiantong_sat', 'sat_link', 'sat_link'),
+      node(initRoute.targetPlatformId ?? 'N3', 'sat_link', ''),
+    ]
+    runtime.engineFrame = { ...base, runId: 'RUN-1', initRouting: [initRoute] }
+    runtime.engineSwitches = [{
+      frameId: 12,
+      simulationTime: 45,
+      route: {
+        ...initRoute,
+        pathId: 'P-SWITCHED',
+        oldPathId: initRoute.pathId,
+        oldNodes: initRoute.nodes,
+        nodes: switchedNodes,
+        reasons: [{ linkId: 'seg-1', reasons: ['ber_switch'] }],
+      },
+    }]
+    wrapper = mount(EngineFramePanel, {
+      props: { section: 'decisions', interactiveSwitches: true },
+      global: { plugins: [pinia, ElementPlus] },
+    })
+    expect(wrapper.get('[data-testid="decision-summary"]').text()).toContain('生效路由 1 条（1 已切换）')
+    const group = wrapper.get('[data-testid="active-routing-group"]')
+    expect(group.get('[data-testid="active-route-switch-badge"]').text()).toBe('已切换 1 次')
+    expect(group.get('[data-testid="active-route-initial-details"] summary').text()).toBe('查看初始热链')
+    await group.get('[data-testid="active-route-locate-switch"]').trigger('click')
+    expect(wrapper.emitted('select-switch')?.[0]?.[0]).toMatchObject({ frameId: 12, simulationTime: 45 })
+  })
+
+  it('选路判定支持按方向与节点筛选切换记录、告警和初始热链', async () => {
+    const runtime = useRuntimeQualityStore()
+    const fwdNodes = [node('N1', '', 'old-out'), node('N2', 'old-in', '')]
+    const revNodes = [node('N3', '', 'new-out'), node('N1', 'new-in', '')]
+    runtime.engineSwitches = [
+      { frameId: 6, simulationTime: 11.5, route: { ...switchRoute(fwdNodes, [node('N1', '', 'new-out'), node('N3', 'new-in', '')]), direction: 'FORWARD', pathId: 'P-FWD', sourcePlatformId: 'N1', targetPlatformId: 'N3' } },
+      { frameId: 7, simulationTime: 12.5, route: { ...switchRoute(revNodes, [node('N2', '', 'old-out'), node('N1', 'old-in', '')]), direction: 'REVERSE', pathId: 'P-REV', sourcePlatformId: 'N2', targetPlatformId: 'N1' } },
+    ]
     wrapper = mount(EngineFramePanel, { props: { section: 'decisions' }, global: { plugins: [pinia, ElementPlus] } })
-    const text = wrapper.text()
-    expect(text).toContain('切换前链路（已匹配 1/1 段）：微波链路（节点-N1 → 节点-N2）')
-    expect(text).toContain('切换后链路（已匹配 1/1 段）：激光链路（节点-N1 → 节点-N3）')
-    expect(text).not.toContain('该次历史切换暂无可高亮的链路。')
+    expect(wrapper.findAll('.decision-card--switch')).toHaveLength(2)
+    // 筛选仅看返向
+    const revRadio = wrapper.findAll('.decision-filters__direction .el-radio-button').find(item => item.text() === '返向')!
+    await revRadio.get('input').setValue(true)
+    await flushPromises()
+    const filteredCards = wrapper.findAll('.decision-card--switch')
+    expect(filteredCards).toHaveLength(1)
+    expect(filteredCards[0]!.text()).toContain('返向')
+    expect(filteredCards[0]!.text()).toContain('节点-N2 → 节点-N1')
   })
 
   it('告警合并重复条目并把缺失 message 解析为中文告警与路径链路名称', () => {

@@ -260,12 +260,23 @@ export interface ScenarioLinkSettings {
   /** 热链配置（全局）；缺省表示未配置，由用户显式添加。 */
   hotLinks?: HotLinkSettings;
 }
+/** 单条热链的可选业务覆盖参数；留空沿用链路显式方向速率/默认 16000000 bit/s 及业务配置的传输频次。 */
+export interface HotLinkChainParams {
+  /** 热链业务速率（bit/s），直接写入 link_calc traffic_type.rate_bps。 */
+  rateBps?: number;
+  /** 兼容旧版按 Mbit/s 保存的热链速率。 */
+  rateMbps?: number;
+  transFrequencyHz?: number;
+}
 /**
  * 热链：每条热链是首尾相接的链路编号序列（后一条的源平台等于前一条的目标平台），
  * 跳点与端口由生成器从链路设备推出。forward 只含前向链路，reverse 只含返向链路。
  */
 export interface HotLinkSettings {
-  forward: Identifier[][]; reverse: Identifier[][];
+  forward: Identifier[][];
+  reverse: Identifier[][];
+  forwardParams?: (HotLinkChainParams | null)[];
+  reverseParams?: (HotLinkChainParams | null)[];
 }
 /** 链路最大传输距离配置（单位 km），对应 link_calc 的 traffic_distance；旧场景缺省按模板默认值补齐。 */
 export interface TrafficDistanceSettings {

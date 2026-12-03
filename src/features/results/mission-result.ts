@@ -72,7 +72,7 @@ export function isMissionResultReplayView(value: unknown): value is MissionResul
     || !Object.keys(value).every(key => ['record', 'replay', 'replayMap'].includes(key))) return false
   const { record, replay, replayMap } = value as MissionResultReplayView
   return isMissionResultRecord(record) && replay != null && isLocalReplaySnapshot(replay) && !replay.waitingForLine
-    && (replayMap === undefined || isReplayMapConfig(replayMap, record.scenarioId))
+    && (replayMap === undefined || isReplayMapConfig(replayMap, record.scenarioId, record.runId))
 }
 
 /** 历史对比的轻量响应；旧结果可能未留存参数。 */
@@ -168,7 +168,7 @@ export function isMissionResultSnapshot(value: unknown): value is MissionResultS
   const { record, replay, report, parameters, replayMap, previousComparison } = value as MissionResultSnapshot
   if (!isMissionResultRecord(record) || !replay || !isLocalReplaySnapshot(replay) || !isLocalReport(report)) return false
   if (previousComparison != null && !isPreviousRunComparison(previousComparison, record)) return false
-  if (replayMap !== undefined && !isReplayMapConfig(replayMap, record.scenarioId)) return false
+  if (replayMap !== undefined && !isReplayMapConfig(replayMap, record.scenarioId, record.runId)) return false
   if (parameters !== undefined) {
     if (!isMissionResultParameters(parameters)) return false
     if (parameters.source === 'PROJECT_REFERENCE') {

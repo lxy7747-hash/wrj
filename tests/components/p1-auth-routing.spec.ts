@@ -450,7 +450,7 @@ describe('P1 authentication and routing', () => {
     expect((requireAdmin as unknown as () => unknown)()).toBe(true)
   })
 
-  it('submits LoginPage and enters the protected workspace after success', async () => {
+  it('只提交一次登录，并保持等待直到主界面完成导航', async () => {
     const result: AuthResult = {
       authenticated: true,
       principal: {
@@ -461,15 +461,72 @@ describe('P1 authentication and routing', () => {
       },
       sessionCreated: false,
     }
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(success(result))))
+    const loginResponse = deferred<Response>()
+    const fetchSpy = vi.fn(() => loginResponse.promise)
+    vi.stubGlobal('fetch', fetchSpy)
     const { auth, router, wrapper } = await mountAt(LoginPage, '/login')
+    const navigation = deferred<boolean>()
+    router.beforeResolve(() => navigation.promise)
+    const form = wrapper.get('form')
+    const button = wrapper.get('[data-testid="login-submit"]')
 
     await wrapper.get('input[data-testid="login-username"]').setValue('operator')
     await wrapper.get('input[data-testid="login-password"]').setValue(DEFAULT_LOGIN_PASSWORD)
-    await wrapper.get('form').trigger('submit')
+    await form.trigger('submit')
+    await form.trigger('submit')
+    expect(button.text()).toBe('正在登录…')
+    expect(button.attributes('disabled')).toBeDefined()
+    loginResponse.resolve(response(success(result)))
     await flushPromises()
     expect(auth.authState).toBe('SUCCESS')
+    expect(router.currentRoute.value.path).toBe('/login')
+    expect(button.text()).toBe('正在进入主界面…')
+    expect(button.attributes('disabled')).toBeDefined()
+    await form.trigger('submit')
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    navigation.resolve(true)
+    await flushPromises()
     expect(router.currentRoute.value.path).toBe('/situation')
+    wrapper.unmount()
+  })
+
+  it('刷新登录页复用服务端验证的会话，首页加载失败可直接重试进入获准菜单', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const principal = { ...OPERATOR, menuPaths: ['/scenarios'] }
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(JSON.stringify(
+      success({ authenticated: true, principal, sessionCreated: true }),
+    ), { headers: { 'X-Auth-Mode': 'sqlite' } }))
+    vi.stubGlobal('fetch', fetchSpy)
+    await useAuthStore(pinia).restoreSession()
+    const router = createAppRouter(createMemoryHistory(), pinia)
+    await router.push('/login')
+    const removeGuard = router.beforeResolve(() => false)
+    const wrapper = mount(LoginPage, { global: { plugins: [pinia, router, ElementPlus] } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('主界面未能打开，请重试。')
+    expect(wrapper.get('[data-testid="login-submit"]').text()).toBe('重新进入主界面')
+    expect(wrapper.find('input[type="password"]').exists()).toBe(false)
+    removeGuard()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/scenarios')
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    expect(fetchSpy.mock.calls[0]?.[0]).toMatch(/\/auth\/session$/)
+    wrapper.unmount()
+  })
+
+  it('只有浏览器缓存时仍显示登录表单', async () => {
+    sessionStorage.setItem('wrj.auth.principal', JSON.stringify(ADMIN))
+    const fetchSpy = vi.fn()
+    vi.stubGlobal('fetch', fetchSpy)
+    const { router, wrapper } = await mountAt(LoginPage, '/login')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/login')
+    expect(wrapper.get('[data-testid="login-submit"]').text()).toBe('登录')
+    expect(wrapper.find('input[type="password"]').exists()).toBe(true)
+    expect(fetchSpy).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it('shows stable code plus fixed Chinese LoginPage validation feedback and stays on login', async () => {

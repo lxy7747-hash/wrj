@@ -122,6 +122,92 @@ it('拖动回退或暂停时迟到的历史请求不覆盖游标和当前帧', a
   expect(store).toMatchObject({ state: 'PAUSED', replay: { currentTimeS: 6 } })
 })
 
+it('播放中连续松开进度条时，以最后一次定位为准', async () => {
+  source()
+  const store = useReplayStore()
+  await store.loadLocalFile(undefined, ENGINE_RESULT_ID)
+  await store.play()
+  const first = store.seek(10)
+  const last = store.seek(5)
+  await Promise.all([first, last])
+  expect(store).toMatchObject({ state: 'PAUSED', replay: { currentTimeS: 5 }, engineHistory: { time: 5 } })
+})
+
+it('定位途中断连时停在最后一次已加载的画面，服务恢复后可直接拖动重试', async () => {
+  const fetch = source(), store = useReplayStore()
+  await store.loadLocalFile(undefined, ENGINE_RESULT_ID)
+  await store.seek(5)
+  await store.play()
+  fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+  expect(await store.seek(10)).toBe(false)
+  expect(store).toMatchObject({ state: 'PAUSED', resultCode: 'NETWORK_ERROR',
+    replay: { currentTimeS: 5 }, engineHistory: { time: 5 } })
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(store.replay?.currentTimeS).toBe(5)
+  expect(await store.seek(10)).toBe(true)
+  expect(store).toMatchObject({ resultCode: 'SUCCESS', replay: { currentTimeS: 10 }, engineHistory: { time: 10 } })
+})
+
+it('自动播放遇到网关 503 时冻结最后一帧和游标，另选时刻后清除重试目标', async () => {
+  const fetch = source(), store = useReplayStore()
+  await store.loadLocalFile(undefined, ENGINE_RESULT_ID)
+  await store.seek(5)
+  await store.seek(9)
+  const snapshot = store.localSnapshot, history = store.engineHistory
+  await store.play()
+  fetch.mockClear()
+  fetch.mockResolvedValueOnce(new Response('Service Unavailable', { status: 503 }))
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(store).toMatchObject({ state: 'PAUSED', failedSeekTimeS: 10, replay: { currentTimeS: 9 } })
+  expect(store.engineHistory).toBe(history)
+  expect(store.localSnapshot).toBe(snapshot)
+  await store.setSpeed(2)
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(store.failedSeekTimeS).toBe(10)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(await store.seek(8)).toBe(true)
+  expect(store).toMatchObject({ state: 'PAUSED', failedSeekTimeS: null, replay: { currentTimeS: 8 } })
+})
+
+it('首帧 503 或已加载后收到 403 时显示整页错误，不提供旧帧重试', async () => {
+  const fetch = source(), store = useReplayStore()
+  fetch.mockResolvedValueOnce(success({ record: ENGINE_RESULT.record, replay: ENGINE_RESULT.replay }))
+    .mockResolvedValueOnce(new Response('Service Unavailable', { status: 503 }))
+  expect(await store.loadLocalFile(undefined, ENGINE_RESULT_ID)).toBe(false)
+  expect(store).toMatchObject({ state: 'ERROR', replay: null, failedSeekTimeS: null })
+
+  await store.loadLocalFile(undefined, ENGINE_RESULT_ID)
+  await store.seek(5)
+  fetch.mockResolvedValueOnce(Response.json({ ok: false, error: { code: 'PERMISSION_DENIED', message: '无权读取。' } }, { status: 403 }))
+  expect(await store.seek(10)).toBe(false)
+  expect(store).toMatchObject({ state: 'ERROR', resultCode: 'PERMISSION_DENIED', engineHistory: null, failedSeekTimeS: null })
+})
+
+it('首次读取回放时断连提示服务不可用', async () => {
+  const fetch = source(), store = useReplayStore()
+  fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+  expect(await store.loadLocalFile(undefined, ENGINE_RESULT_ID)).toBe(false)
+  expect(store.state).toBe('ERROR')
+  expect(store.resultMessage).not.toContain('Failed to fetch')
+})
+
+it('定位响应体读取超时会暂停，忽略迟到响应并可重试', async () => {
+  vi.useFakeTimers()
+  const fetch = source(), store = useReplayStore()
+  await store.loadLocalFile(undefined, ENGINE_RESULT_ID)
+  await store.seek(5)
+  let finish!: () => void
+  fetch.mockResolvedValueOnce({ ok: true, json: () => new Promise(resolve => {
+    finish = () => resolve({ ok: true, data: engineReplayAt(10) })
+  }) } as Response)
+  const seek = store.seek(10)
+  await vi.advanceTimersByTimeAsync(10_000)
+  finish()
+  expect(await seek).toBe(false)
+  expect(store).toMatchObject({ resultCode: 'NETWORK_ERROR', state: 'PAUSED', replay: { currentTimeS: 5 } })
+  expect(await store.seek(10)).toBe(true)
+})
+
 it('切换运行时清空旧历史，旧运行响应不能混入新运行', async () => {
   const fetch = source(), store = useReplayStore()
   await store.loadLocalFile(undefined, ENGINE_RESULT_ID)

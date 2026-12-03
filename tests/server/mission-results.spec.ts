@@ -20,6 +20,7 @@ const { ContinuousTimeSeriesWriter } = await import('../../server/local/' + 'con
 const { createEngineFrameArchive } = await import('../../server/local/' + 'engine-frame-archive.js')
 const { createRunQualityStore } = await import('../../server/local/' + 'run-quality.js')
 const { LocalMissionRunner } = await import('../../server/local/' + 'mission-runner.js')
+const { LocalMissionPool } = await import('../../server/local/' + 'mission-pool.js')
 const { ScenarioProjection } = await import('../../server/scenarios/' + 'projection.js')
 const { AuthSqliteStorage } = await import('../../server/local/' + 'auth-sqlite.js')
 const { exportLocalReport, readLocalReport } = await import('../../server/local/' + 'report-file.js')
@@ -115,6 +116,49 @@ describe('真实仿真结果闭环', () => {
     snapshot.record = { ...snapshot.record, revision: record!.revision + 1 }
     expect((await read()).body.data).not.toHaveProperty('replayMap')
     expect(getReport).not.toHaveBeenCalled()
+  })
+
+  it('回放保存当次生成的端口值；旧结果只采纳任务、运行和修订均匹配的执行包', async () => {
+    const { root, entry, draft, results } = await setup()
+    const context = { taskId: 'TASK-PORTS', runId: 'RUN-PORTS' }
+    const manifest = JSON.parse(await readFile(join(entry, 'mapping.json'), 'utf8'))
+    manifest.platforms = [{ platformId: 'A', generatedType: 'TYPE-A' }, { platformId: 'B', generatedType: 'TYPE-B' }]
+    manifest.devices[0].source.platformType = 'TYPE-A'
+    manifest.devices[0].target.platformType = 'TYPE-B'
+    const adopted = (platformType: string, port: string, bandwidth: number, gtDbk?: number) => ({
+      platformType, port, portParams: { adoptedValue: { transmitter: { bandwidth_mhz: bandwidth, peak_gain_dB: 0 }, receiver: { noise_figure_dB: 2, peak_gain_dB: 3, G_T_dBK: gtDbk } } },
+    })
+    manifest.executionStatus = { portAdoption: [adopted('TYPE-A', 'tx', 12), adopted('TYPE-B', 'rx', 24, 0),
+      { ...adopted('TYPE-A', 'unused', 100), outputStatus: 'NOT_EMITTED' }] }
+    await writeFile(join(entry, 'mapping.json'), JSON.stringify(manifest))
+    await results.capture(entry, draft, start, end, () => true, context)
+    const [record] = await results.list()
+    const saved = await new LocalMissionResults(join(root, 'results')).get(record.resultId)
+    const expected = { runId: context.runId, ports: [
+      { port: 'tx', platformIds: ['A'], directTxLinks: ['L-FILE'], directRxLinks: [], bandwidthMHz: 12, noiseFigureDb: 2, txPeakGainDb: 0, rxPeakGainDb: 3, gtDbk: null },
+      { port: 'rx', platformIds: ['B'], directTxLinks: [], directRxLinks: ['L-FILE'], bandwidthMHz: 24, noiseFigureDb: 2, txPeakGainDb: 0, rxPeakGainDb: 3, gtDbk: 0 },
+    ] }
+    expect(saved.replayMap.runPorts).toEqual(expected)
+    delete saved.replayMap.runPorts
+    vi.spyOn(results, 'get').mockResolvedValue(saved)
+    const pool = new LocalMissionPool(join(root, 'unused.exe'), root, results, 1)
+    const server = createMockServer({ port: 0, missionResults: results, missionExecution: pool })
+    cleanup.push(() => server.close())
+    if (!server.httpServer.listening) await once(server.httpServer, 'listening')
+    const read = async () => (await request(server.httpServer).get('/api/v1/mission-results/' + record.resultId)
+      .set({ ...headers, 'X-Mission-Result-View': 'replay' }).expect(200)).body.data.replayMap
+    const archive = join(root, 'parallel-tasks', 'TASK-' + createHash('sha256').update(context.taskId).digest('hex'), 'mission-archive')
+    await mkdir(archive, { recursive: true })
+    await writeFile(join(archive, 'mapping.json'), JSON.stringify(manifest))
+    for (const mismatch of [{ runId: 'RUN-OTHER' }, { revision: record.revision + 1 }, { taskId: 'TASK-OTHER' }]) {
+      await writeFile(join(archive, 'execution.json'), JSON.stringify({ ...record, ...mismatch }))
+      expect(await read()).not.toHaveProperty('runPorts')
+    }
+    await writeFile(join(archive, 'execution.json'), JSON.stringify(record))
+    expect((await read()).runPorts).toEqual(expected)
+    expect(saved.replayMap).not.toHaveProperty('runPorts')
+    saved.replayMap.runPorts = { ...expected, ports: expected.ports.map(({ gtDbk, ...port }) => ({ ...port, bandwidthMHz: 16 })) }
+    expect((await read()).runPorts.ports).toEqual(expected.ports.map(port => ({ ...port, bandwidthMHz: 16 })))
   })
 
   it.each([true, false])('历史参数接口仅读取已保存快照，不加载质量数据或重建 CSV（有参数=%s）', async hasParameters => {

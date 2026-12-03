@@ -81,6 +81,26 @@ async function apiFor(start: (draft: ScenarioDraft) => Promise<MissionProcess>) 
 }
 
 describe('真实 mission 命令边界', () => {
+  it('端口参数按运行读取，只返回本次启动时实际写入端口的字段', async () => {
+    const { handle, result } = processHandle()
+    const { api, command, run } = await apiFor(async draft => ({ ...handle, engineManifest: {
+      scenarioId: draft.config.scenario.id, revision: draft.revision,
+      platforms: [{ platformId: 'P-1', generatedType: 'TYPE-A' }],
+      executionStatus: { portAdoption: [{ platformType: 'TYPE-A', port: 'tx', portParams: {
+        adoptedValue: { transmitter: { bandwidth_mhz: 8, peak_gain_dB: 0 }, receiver: { noise_figure_dB: 1, G_T_dBK: -7.5 } },
+      } }] },
+    } }))
+    const read = () => api.get('/api/v1/simulations/' + activeRunId + '/port-parameters').set(headers).expect(200)
+    expect((await read()).body.data).toBeNull()
+    await command({ command: 'START', mode: 'INTERACTIVE_SINGLE' }).expect(200)
+    expect((await read()).body.data).toEqual({ runId: activeRunId, ports: [
+      { platformIds: ['P-1'], port: 'tx', directTxLinks: [], directRxLinks: [], bandwidthMHz: 8, txPeakGainDb: 0, noiseFigureDb: 1, gtDbk: -7.5 },
+    ] })
+    await api.get('/api/v1/simulations/RUN-OTHER/port-parameters').set(headers).expect(404)
+    result.resolve({ code: 0, completedAt: '2026-09-23T00:01:00Z' })
+    await expect.poll(run).toMatchObject({ uiStatus: 'COMPLETED' })
+  })
+
   it('使用服务端保存快照和真实 PID；完成后解锁，不用 Mock PID 或浏览器计时器', async () => {
     const { handle, result } = processHandle()
     const start = vi.fn(async () => handle)

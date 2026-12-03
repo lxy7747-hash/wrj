@@ -73,7 +73,8 @@ describe('P6 历史回放页面', () => {
       if (path.endsWith('/engine-replay')) return success(engineReplayAt(0, selected.runId, selected.scenarioId))
       if (path.endsWith(selected.resultId)) {
         expect(init.headers).toMatchObject({ 'X-Mission-Result-View': 'replay' })
-        return success({ record: selected, replay: LOCAL_REPLAY, replayMap: { ...replayMap, scenario: { ...replayMap.scenario, id: selected.scenarioId } } })
+        const runPorts = { runId: selected.runId, ports: [{ platformIds: ['A'], port: 'tx', directTxLinks: [], directRxLinks: [], bandwidthMHz: selected === record ? 10 : 20 }] }
+        return success({ record: selected, replay: LOCAL_REPLAY, replayMap: { ...replayMap, runPorts, scenario: { ...replayMap.scenario, id: selected.scenarioId } } })
       }
       throw new Error(path)
     })
@@ -86,6 +87,8 @@ describe('P6 历史回放页面', () => {
         '/api/v1/mission-results', `/api/v1/mission-results/${record.resultId}`, `/api/v1/mission-results/${record.resultId}/engine-replay`,
       ])
       expect(wrapper.getComponent({ name: 'OfflineSituationMap' }).props('fileMessageLinks')).toEqual([])
+      const detail = wrapper.getComponent({ name: 'LinkQualityDialog' })
+      expect(detail.props('runPorts')).toMatchObject({ runId: record.runId, ports: [{ bandwidthMHz: 10 }] })
       const select = wrapper.get('[aria-label="选择仿真运行结果"]')
       const options = () => Array.from(document.getElementById(select.attributes('aria-controls')!)!.querySelectorAll<HTMLElement>('[role="option"]'))
       await select.trigger('click')
@@ -95,6 +98,7 @@ describe('P6 历史回放页面', () => {
       options()[0]!.click()
       await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ resultId: other.resultId }))
       await vi.waitFor(() => expect(useReplayStore().resultRecord?.resultId).toBe(other.resultId))
+      expect(detail.props('runPorts')).toMatchObject({ runId: other.runId, ports: [{ bandwidthMHz: 20 }] })
       expect(fetcher.mock.calls.some(([url]) => url.includes('/replays/local-file'))).toBe(false)
     } finally { wrapper.unmount() }
   })
@@ -374,9 +378,9 @@ describe('P6 历史回放页面', () => {
       await wrapper.get('[role="tab"][aria-controls="pane-jammers"]').trigger('click')
       const panel = wrapper.get('[data-testid="engine-jammers"]')
       expect(panel.isVisible()).toBe(true)
-      for (const value of ['历史引擎数据 · 帧 10', '200 W', '18.52 km', '已侦测']) expect(panel.text()).toContain(value)
+      for (const value of ['200 W', '18.52 km', '已侦测']) expect(panel.text()).toContain(value)
+      expect(panel.find('.engine-evidence__source').exists()).toBe(false)
       await store.seek(5); await flushPromises()
-      expect(panel.text()).toContain('帧 5')
       expect(panel.get('.jammer-card__empty').text()).toBe('未侦测到目标')
       expect(panel.findAll('article')).toHaveLength(0)
       await store.seek(0); await flushPromises()
@@ -405,6 +409,44 @@ describe('P6 历史回放页面', () => {
       await store.seek(0); await flushPromises()
       expect(wrapper.find('[data-testid="engine-quality"]').exists()).toBe(false)
       expect(fetchSpy.mock.calls.every(([url]) => url.includes('/mission-results') || url.includes('/scenarios/'))).toBe(true)
+    } finally { wrapper.unmount() }
+  })
+  it('拖动遇到 503 时保留地图和进度条，点击重试只读取失败时刻', async () => {
+    const fetcher = vi.fn(async (url: string) => url.includes('/engine-replay?')
+      ? success(engineReplayAt(Number(new URL(url).searchParams.get('time'))))
+      : success({ record: ENGINE_RESULT.record, replay: ENGINE_RESULT.replay }))
+    vi.stubGlobal('fetch', fetcher)
+    const { wrapper } = await mountPage(ReplaysPage, `/replays?resultId=${ENGINE_RESULT_ID}`)
+    try {
+      const store = useReplayStore()
+      await store.seek(10)
+      await flushPromises()
+      const map = wrapper.get('[data-testid="offline-map-stub"]').element
+      const slider = wrapper.getComponent({ name: 'ElSlider' })
+      fetcher.mockClear()
+      const unavailable = () => Response.json({ ok: false, error: { code: 'START_FAILED', message: '引擎历史读取失败。' } }, { status: 503 })
+      fetcher.mockResolvedValueOnce(unavailable()).mockResolvedValueOnce(unavailable())
+      slider.vm.$emit('update:modelValue', 7)
+      slider.vm.$emit('input', 7)
+      slider.vm.$emit('change', 7)
+      await flushPromises()
+      expect(wrapper.get('[data-testid="offline-map-stub"]').element).toBe(map)
+      expect(slider.props('modelValue')).toBe(10)
+      expect(wrapper.get('[role="status"]').text()).toContain('00:00:07')
+      const retry = wrapper.get('[role="status"] button')
+      expect(retry.text()).toBe('重试')
+      await retry.trigger('click')
+      await flushPromises()
+      expect(slider.props('modelValue')).toBe(10)
+      await wrapper.get('[role="status"] button').trigger('click')
+      await flushPromises()
+      expect(fetcher.mock.calls.map(([url]) => new URL(url).pathname + new URL(url).search)).toEqual(
+        Array(3).fill(`/api/v1/mission-results/${ENGINE_RESULT_ID}/engine-replay?time=7&epoch=0`),
+      )
+      expect(slider.props('modelValue')).toBe(7)
+      expect(store).toMatchObject({ state: 'PAUSED', engineHistory: { time: 7 } })
+      expect(wrapper.find('[role="status"] button').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="offline-map-stub"]').element).toBe(map)
     } finally { wrapper.unmount() }
   })
   afterEach(() => {

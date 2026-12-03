@@ -1,4 +1,4 @@
-import type { HotLinkSettings, Link, LinkDirection } from '../../contracts/domain-models'
+import type { HotLinkChainParams, HotLinkSettings, Link, LinkDirection } from '../../contracts/domain-models'
 
 /**
  * 热链配置（全局）：每条热链是首尾相接的链路编号序列，后一条链路的源节点必须是前一条的目标节点。
@@ -36,11 +36,43 @@ export function hotLinkChainError(chain: readonly string[], links: readonly Chai
   return null
 }
 
+function normalizeHotLinkParam(param: HotLinkChainParams | null | undefined): HotLinkChainParams | null {
+  if (!param || typeof param !== 'object') return null
+  const next: HotLinkChainParams = {}
+  if (typeof param.rateBps === 'number' && Number.isFinite(param.rateBps)) next.rateBps = param.rateBps
+  else if (typeof param.rateMbps === 'number' && Number.isFinite(param.rateMbps)) next.rateMbps = param.rateMbps
+  if (typeof param.transFrequencyHz === 'number' && Number.isFinite(param.transFrequencyHz)) next.transFrequencyHz = param.transFrequencyHz
+  return Object.keys(next).length > 0 ? next : null
+}
+
+/** 深拷贝热链参数列表并裁掉尾部空项；全为空时返回 undefined，保持旧场景 JSON 整洁。 */
+export function cloneHotLinkParams(
+  params: readonly (HotLinkChainParams | null | undefined)[] | undefined,
+  maxLength?: number,
+): (HotLinkChainParams | null)[] | undefined {
+  if (!Array.isArray(params)) return undefined
+  const limit = maxLength === undefined ? params.length : Math.min(params.length, maxLength)
+  const cloned = Array.from({ length: limit }, (_, index) => normalizeHotLinkParam(params[index]))
+  while (cloned.length > 0 && cloned[cloned.length - 1] === null) cloned.pop()
+  return cloned.some(item => item !== null) ? cloned : undefined
+}
+
 /**
  * 读取热链配置；未配置时返回空配置（由用户显式添加热链），返回值始终是副本。
  * @param value 场景中的热链设置。
  */
 export function readHotLinks(value?: HotLinkSettings): HotLinkSettings {
-  if (value !== undefined) return { forward: value.forward.map(chain => [...chain]), reverse: value.reverse.map(chain => [...chain]) }
+  if (value !== undefined) {
+    const forward = value.forward.map(chain => [...chain])
+    const reverse = value.reverse.map(chain => [...chain])
+    const forwardParams = cloneHotLinkParams(value.forwardParams, forward.length)
+    const reverseParams = cloneHotLinkParams(value.reverseParams, reverse.length)
+    return {
+      forward,
+      reverse,
+      ...(forwardParams ? { forwardParams } : {}),
+      ...(reverseParams ? { reverseParams } : {}),
+    }
+  }
   return { forward: [], reverse: [] }
 }

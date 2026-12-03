@@ -8,6 +8,8 @@ import type { LocalMissionResults } from './mission-results.js'
 import { MissionGuard } from './mission-guard.js'
 import { LocalMissionRunner } from './mission-runner.js'
 import { readMissionProcesses } from './mission-process-inspection.js'
+import { readArchivedRunPorts } from './run-port-settings.js'
+import type { MissionResultRecord } from '../../src/features/results/mission-result.js'
 
 const TASK_ID = /^TASK-[A-Za-z0-9][A-Za-z0-9._-]*$/
 const BLOCKED = '并行任务目录或上次运行记录未确认安全，请管理员核实后重试。'
@@ -63,6 +65,11 @@ export class LocalMissionPool implements MissionExecution {
   private taskDirectoryName(taskId: string): string {
     // Windows目录不区分大小写且会折叠尾点；目录名用摘要，记录内保留原始task_id。
     return `TASK-${createHash('sha256').update(taskId).digest('hex')}`
+  }
+
+  readArchivedPorts(record: MissionResultRecord) {
+    const roots = record.taskId ? [join(this.tasksDirectory, this.taskDirectoryName(record.taskId)), this.directory] : []
+    return readArchivedRunPorts(roots, record)
   }
 
   private recoveryGuards(): MissionGuard[] {

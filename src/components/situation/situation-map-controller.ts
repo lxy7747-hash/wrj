@@ -3,7 +3,7 @@ import 'leaflet/dist/leaflet.css'
 
 import { MAP_CONFIG, buildNodeSublabelMap, isSatellitePlatform, nodeCategory, nodeGlyph, nodeIconUrl, resolvePlatformCoordinates } from '../../config/map.config'
 import type { MapBasemap, MapTheme } from '../../config/map.config'
-import type { EngineFrameSnapshot, Environment, Link, LinkDirection, TelemetryFrame, UiLinkStatus } from '../../contracts/domain-models'
+import type { DatalinkBand, EngineFrameSnapshot, Environment, Link, LinkDirection, TelemetryFrame, UiLinkStatus } from '../../contracts/domain-models'
 import type { SituationMapNode } from '../../features/situation/initial-nodes'
 import { FILE_COMMUNICATION_LABELS, type FileCommunicationLink, type FileCommunicationType } from '../../features/situation/file-communication-links'
 import { fileLinkDeviceStatus, type FileDeviceEvent } from '../../features/situation/file-device-events'
@@ -34,6 +34,7 @@ import { createOfflineVectorBasemap, createVectorTileStyles } from './offline-ve
 import { createVectorTileSource } from './vector-tile-source'
 import { createLiveFlowLayer, type LiveFlowPath } from './live-flow-layer'
 import {
+  formatLinkTypeLabel,
   LINK_TYPE_LABELS,
   PLATFORM_TYPE_LABELS,
   type SituationLinkView,
@@ -222,6 +223,7 @@ const LINK_TYPE_STYLES: Record<SituationLinkView['type'], L.PathOptions> = {
     weight: 3,
     opacity: 0.95,
     dashArray: '8 5',
+    lineCap: 'butt',
   },
   DATALINK: {
     color: '#e6a23c',
@@ -234,12 +236,22 @@ const LINK_TYPE_STYLES: Record<SituationLinkView['type'], L.PathOptions> = {
     weight: 3,
     opacity: 0.95,
     dashArray: '12 4 2 4',
+    lineCap: 'butt',
   },
   FIBER: {
     color: '#20b2aa',
     weight: 3,
     opacity: 0.95,
   },
+}
+
+/** 新一代数传链路 L 波段独立线型：洋红短虚线（平头端帽避免加粗/切入时堵死间隙）。 */
+const DATALINK_L_STYLE: L.PathOptions = {
+  color: '#ec4899',
+  weight: 3,
+  opacity: 0.95,
+  dashArray: '6 4',
+  lineCap: 'butt',
 }
 
 const LINK_CLICK_TOLERANCE_PX = 6
@@ -308,6 +320,33 @@ const LINK_STATUS_LABELS: Record<SituationLinkView['status'], string> = {
   DOWN: '中断',
 }
 
+function linkVisualKey(type: SituationLinkView['type'] | FileCommunicationType, band?: DatalinkBand): string {
+  return type === 'DATALINK' ? `DATALINK:${band ?? 'C'}` : type
+}
+
+function linkTypeStyle(type: SituationLinkView['type'] | FileCommunicationType, band?: DatalinkBand): L.PathOptions {
+  if (type === 'DATALINK' && band === 'L') return DATALINK_L_STYLE
+  return FILE_LINK_TYPE_STYLES[type]
+}
+
+function inferPortDatalinkBand(ports: ReadonlyArray<string | null | undefined>): DatalinkBand | undefined {
+  let hasC = false
+  let hasL = false
+  for (const raw of ports) {
+    const name = raw?.trim().toLowerCase() ?? ''
+    if (name.startsWith('l_band')) hasL = true
+    else if (name.startsWith('c_band')) hasC = true
+  }
+  if (hasL && !hasC) return 'L'
+  if (hasC && !hasL) return 'C'
+  return undefined
+}
+
+function fileCommunicationTypeLabel(type: FileCommunicationType, band?: DatalinkBand): string {
+  if (type === 'DATALINK' && band) return `${FILE_COMMUNICATION_LABELS.DATALINK}（${band}波段）`
+  return FILE_COMMUNICATION_LABELS[type]
+}
+
 /**
  * 根据链路类型与运行状态生成地图线型。
  * @param link 当前帧链路视图。
@@ -316,7 +355,7 @@ const LINK_STATUS_LABELS: Record<SituationLinkView['status'], string> = {
  */
 function linkStyle(link: SituationLinkView): L.PathOptions {
   if (link.status === 'DOWN') return DOWN_LINK_STYLE
-  return link.status === 'UP' ? LINK_TYPE_STYLES[link.type] : UNAVAILABLE_LINK_STYLE
+  return link.status === 'UP' ? linkTypeStyle(link.type, link.band) : UNAVAILABLE_LINK_STYLE
 }
 
 /**
@@ -1382,9 +1421,9 @@ function sampleLinkCurve(frame: TelemetryFrame, link: SituationLinkView, links: 
 
   const peers = links.flatMap(candidate => {
     const item = frame.linkSummaries[resolveLinkSummaryIndex(frame, candidate)]
-    return item ? [{ sourcePlatformId: item.sourcePlatform, targetPlatformId: item.destPlatform, type: item.linkType }] : []
+    return item ? [{ sourcePlatformId: item.sourcePlatform, targetPlatformId: item.destPlatform, type: linkVisualKey(item.linkType, candidate.band) }] : []
   })
-  return sampleConnectionCurve(source, destination, connectionCurveOffset(source, destination, link.type, peers), frame.platforms)
+  return sampleConnectionCurve(source, destination, connectionCurveOffset(source, destination, linkVisualKey(link.type, link.band), peers), frame.platforms)
 }
 
 /** 按无向节点对及稳定类别排序分离；同类重复/反向登记不增加弯曲，其他节点对不影响结果。 */
@@ -1408,18 +1447,19 @@ function connectionCurveOffset(source: SituationMapNode, target: SituationMapNod
  * 只画单方向时是直线，两个方向同时可见时各自向相反一侧弯曲，避免互相压盖。
  */
 function messageLinkCurveOffset(
-  link: Pick<FileMessageLink, 'sourcePlatformId' | 'targetPlatformId' | 'type'>,
-  links: ReadonlyArray<Pick<FileMessageLink, 'sourcePlatformId' | 'targetPlatformId' | 'type'>>,
+  link: Pick<FileMessageLink, 'sourcePlatformId' | 'targetPlatformId' | 'type' | 'sourceDeviceId' | 'targetDeviceId'>,
+  links: ReadonlyArray<Pick<FileMessageLink, 'sourcePlatformId' | 'targetPlatformId' | 'type' | 'sourceDeviceId' | 'targetDeviceId'>>,
 ): number {
   const samePair = links.filter(candidate => (
     candidate.sourcePlatformId === link.sourcePlatformId && candidate.targetPlatformId === link.targetPlatformId
   ) || (
     candidate.sourcePlatformId === link.targetPlatformId && candidate.targetPlatformId === link.sourcePlatformId
   ))
-  // 方向术语：把节点标识较小的一端记为起点，使同向同类只占一条车道。
-  const laneOf = (candidate: Pick<FileMessageLink, 'sourcePlatformId' | 'targetPlatformId' | 'type'>): string => {
+  // 方向术语：把节点标识较小的一端记为起点，使同向同类（含数传波段）只占一条车道。
+  const laneOf = (candidate: Pick<FileMessageLink, 'sourcePlatformId' | 'targetPlatformId' | 'type' | 'sourceDeviceId' | 'targetDeviceId'>): string => {
     const forward = candidate.sourcePlatformId <= candidate.targetPlatformId
-    return `${forward ? 'F' : 'R'}|${candidate.type}`
+    const band = candidate.type === 'DATALINK' ? inferPortDatalinkBand([candidate.sourceDeviceId, candidate.targetDeviceId]) : undefined
+    return `${forward ? 'F' : 'R'}|${linkVisualKey(candidate.type, band)}`
   }
   const lanes = [...new Set(samePair.map(laneOf))].sort()
   if (lanes.length < 2) return 0
@@ -1429,7 +1469,7 @@ function messageLinkCurveOffset(
 interface FlowLaneCurveInput {
   sourcePlatformId: string
   targetPlatformId: string
-  type: FileCommunicationType
+  type: string
   directionKey: string
 }
 
@@ -1601,8 +1641,8 @@ function renderConnections(group: L.LayerGroup, drawings: ConnectionDrawing[], k
       entry.geometry = geometry
     }
     if (entry.appearance !== appearance) {
-      // setStyle 不会更新 SVG class，且未指定的 dashArray 不会自动清除。
-      entry.line.setStyle({ dashArray: undefined, ...drawing.style })
+      // setStyle 不会更新 SVG class，且未指定的 dashArray / lineCap 不会自动清除。
+      entry.line.setStyle({ dashArray: undefined, lineCap: 'round', ...drawing.style })
       const lineElement = entry.line.getElement()
       if (lineElement instanceof SVGElement) lineElement.style.setProperty('--situation-link-color', drawing.style.color ?? '#42d8ff')
       lineElement?.classList.toggle('situation-map-link--selected', drawing.style.className === 'situation-map-link--selected')
@@ -1855,7 +1895,7 @@ function renderLinks(group: L.LayerGroup, frame: TelemetryFrame, links: Situatio
     const points = sampleLinkCurve(frame, link, links)
     if (!points.length) return []
     const selected = link.linkId === selectedLinkId
-    const typeName = LINK_TYPE_LABELS[link.type]
+    const typeName = formatLinkTypeLabel(link.type, link.band)
     return [{
       id: `runtime:${link.linkId}`, points,
       tooltipText: linkHoverText(`${link.linkId} · ${typeName}`, `${link.sourceName} → ${link.destinationName}`, {
@@ -1870,14 +1910,15 @@ function renderLinks(group: L.LayerGroup, frame: TelemetryFrame, links: Situatio
   }), keyboardOnlyMarker)
 }
 
-type ConfiguredHopEdge = Pick<Link, 'sourcePlatformId' | 'targetPlatformId' | 'type' | 'direction'>
+type ConfiguredHopEdge = Pick<Link, 'sourcePlatformId' | 'targetPlatformId' | 'direction'> & { type: string }
 
 function expandConfiguredHopEdges(
   links: readonly Link[],
   platforms: ReadonlyMap<string, SituationMapNode>,
 ): ConfiguredHopEdge[] {
   return links.flatMap(link => {
-    const { type, direction } = link
+    const type = linkVisualKey(link.type, link.band)
+    const { direction } = link
     const relayId = link.relayPlatformId
     if (relayId && relayId !== link.sourcePlatformId && relayId !== link.targetPlatformId && platforms.has(relayId)) {
       return [
@@ -1984,14 +2025,15 @@ function configuredConnectionPath(
   const source = platforms.get(link.sourcePlatformId)
   const target = platforms.get(link.targetPlatformId)
   if (!source || !target) return null
+  const visualType = linkVisualKey(link.type, link.band)
   const leg = (from: SituationMapNode, to: SituationMapNode) => {
     const endpoints = [from.platformId, to.platformId].sort()
     const lanes = layout?.lanes.get(JSON.stringify(endpoints))
     if (layout && lanes) {
-      const lane = lanes.indexOf(`${link.type}:${link.direction}`)
+      const lane = lanes.indexOf(`${visualType}:${link.direction}`)
       const midpointOffset = (lane - (lanes.length - 1) / 2) * LINK_DIRECTION_SPACING_PX
       return {
-        key: JSON.stringify([link.type, ...endpoints, link.direction]),
+        key: JSON.stringify([visualType, ...endpoints, link.direction]),
         points: sampleSeparatedConnectionCurve(from, to, midpointOffset, layout.zoom, nodes),
         fromId: from.platformId,
         toId: to.platformId,
@@ -1999,8 +2041,8 @@ function configuredConnectionPath(
       }
     }
     return {
-      key: JSON.stringify([link.type, ...endpoints]),
-      points: sampleConnectionCurve(from, to, connectionCurveOffset(from, to, link.type, hopEdges), nodes),
+      key: JSON.stringify([visualType, ...endpoints]),
+      points: sampleConnectionCurve(from, to, connectionCurveOffset(from, to, visualType, hopEdges), nodes),
       fromId: from.platformId,
       toId: to.platformId,
     }
@@ -2021,7 +2063,7 @@ function configuredConnectionPath(
 /** 同向共用段保持常态；合并连线的两个方向独立标注。 */
 function mapRouteChange(link: Link, reverse: Link | undefined, switches?: ReadonlyMap<string, ConfiguredLinkSwitchState>) {
   if (!switches?.size) return undefined
-  const labels = { BEFORE: '切出', AFTER: '切入' } as const
+  const labels = { BEFORE: '已停用', AFTER: '已启用' } as const
   const changed = (id: string) => {
     const state = switches.get(id)
     return state === 'BOTH' ? undefined : state
@@ -2030,7 +2072,7 @@ function mapRouteChange(link: Link, reverse: Link | undefined, switches?: Readon
   const back = reverse && changed(reverse.id)
   const state = forward ?? back
   if (!state) return undefined
-  if (!reverse || forward === back) return { state, text: state === 'BEFORE' ? '旧路径 · 已切出' : '已切入' }
+  if (!reverse || forward === back) return { state, text: state === 'BEFORE' ? '原路径 · 已停用' : '新路径 · 已启用' }
   const text = [forward && `前向${labels[forward]}`, back && `返向${labels[back]}`].filter(Boolean).join(' · ')
   return { state: forward && back ? 'MIXED' as const : state, text }
 }
@@ -2077,15 +2119,16 @@ function renderConfiguredLinks(group: L.LayerGroup, nodes: SituationMapNode[], c
       ? DOWN_LINK_STYLE
       : value && value !== 'UP'
         ? UNAVAILABLE_LINK_STYLE
-        : LINK_TYPE_STYLES[link.type]
+        : linkTypeStyle(link.type, link.band)
     const style = styleForStatus(status)
-    const linkName = `${reverse ? '前向 / 返向' : (link.displayLabel ?? link.id)} · ${LINK_TYPE_LABELS[link.type]}`
+    const linkTypeLabel = formatLinkTypeLabel(link.type, link.type === 'DATALINK' ? (link.band ?? 'C') : undefined)
+    const linkName = `${reverse ? '前向 / 返向' : (link.displayLabel ?? link.id)} · ${linkTypeLabel}`
     const routeLabel = path.nodeNames.join(reverse ? ' ↔ ' : ' → ')
     const forwardOut = switches?.get(link.id) === 'BEFORE'
     const reverseOut = !!reverse && switches?.get(reverse.id) === 'BEFORE'
     const oldPath = forwardOut && (!reverse || reverseOut)
-    const directionLabel = (out: boolean, value?: UiLinkStatus) => out ? '已切出' : value ? LINK_STATUS_LABELS[value] : '暂无数据'
-    const statusLabel = oldPath ? '旧路径 · 已切出' : reverse && (forwardStatus !== reverseStatus || forwardOut !== reverseOut)
+    const directionLabel = (out: boolean, value?: UiLinkStatus) => out ? '已停用' : value ? LINK_STATUS_LABELS[value] : '暂无数据'
+    const statusLabel = oldPath ? '原路径 · 已停用' : reverse && (forwardStatus !== reverseStatus || forwardOut !== reverseOut)
       ? `前向：${directionLabel(forwardOut, forwardStatus)} · 返向：${directionLabel(reverseOut, reverseStatus)}`
       : status ? `质量判定：${LINK_STATUS_LABELS[status]}` : '暂无运行数据'
     const qualityBadge = mapQualityBadge(forwardOut ? undefined : forwardStatus, reverseOut ? undefined : reverseStatus, Boolean(reverse))
@@ -2095,7 +2138,7 @@ function renderConfiguredLinks(group: L.LayerGroup, nodes: SituationMapNode[], c
     const fullPath = link.hover?.path
     const hoverSegments = [...(link.hover?.segments ?? []), ...(reverse?.hover?.segments ?? [])]
     const legStatusOf = (leg: (typeof legs)[number]): UiLinkStatus | undefined => {
-      if (legs.length <= 1 || !status || status === 'UP') return status
+      if (path.legs.length <= 1 || !status || status === 'UP') return status
       const resolveDirectionalLeg = (
         fromId: string,
         toId: string,
@@ -2112,11 +2155,14 @@ function renderConfiguredLinks(group: L.LayerGroup, nodes: SituationMapNode[], c
           if (!medium || medium.type !== dirLink.type) return false
           return dirLink.type !== 'DATALINK' || !medium.band || medium.band === (dirLink.band ?? 'C')
         })
-        if (!frameMatched.length) return fallback
-        const resolved = frameMatched.map(seg => engineSegmentDisplayStatus(seg))
-        if (resolved.includes('DOWN')) return 'DOWN'
-        if (resolved.includes('DEGRADED')) return 'DEGRADED'
-        if (resolved.every(value => value === 'UP')) return 'UP'
+        if (frameMatched.length) {
+          const resolved = frameMatched.map(seg => engineSegmentDisplayStatus(seg))
+          if (resolved.includes('DOWN')) return 'DOWN'
+          if (resolved.includes('DEGRADED')) return 'DEGRADED'
+          if (resolved.every(value => value === 'UP')) return 'UP'
+        }
+        const retainedHop = dirLink.retainedHopStatuses?.[`${fromId}->${toId}`]
+        if (retainedHop) return retainedHop
         return fallback
       }
       const legFwd = resolveDirectionalLeg(leg.fromId, leg.toId, link, forwardStatus)
@@ -2194,12 +2240,12 @@ function renderConfiguredLinks(group: L.LayerGroup, nodes: SituationMapNode[], c
       tooltipText: baseTooltip,
       name: baseName,
       style: {
-        ...style,
+        ...(legs.length === 1 ? styleForStatus(legStatuses[0]) : style),
         weight: selected || switching?.state === 'AFTER' ? 5 : 3,
         opacity: !enabled ? 0.35 : switching?.state === 'BEFORE' ? 0.55 : 0.85,
         className: baseClassName,
       },
-      badge,
+      badge: legs.length === 1 && legStatuses[0] === 'UP' ? (switching ? { text: switching.text, variant: switching.state === 'BEFORE' ? 'switch-before' : 'switch-after' } : undefined) : badge,
       hitClass: 'situation-map-configured-link-hit',
       select: selectHandler,
     }]
@@ -2220,6 +2266,8 @@ function renderMessageLinks(group: L.LayerGroup, nodes: SituationMapNode[], link
   const flowLaneInputs: FlowLaneCurveInput[] = []
   const linkMeta: Array<{
     link: FileMessageLink
+    band?: DatalinkBand
+    visualType: string
     source: SituationMapNode
     target: SituationMapNode
     points: L.LatLngTuple[]
@@ -2230,14 +2278,16 @@ function renderMessageLinks(group: L.LayerGroup, nodes: SituationMapNode[], link
     const source = platforms.get(link.sourcePlatformId)
     const target = platforms.get(link.targetPlatformId)
     if (!source || !target) continue
+    const band = link.type === 'DATALINK' ? inferPortDatalinkBand([link.sourceDeviceId, link.targetDeviceId]) : undefined
+    const visualType = linkVisualKey(link.type, band)
     const points = sampleConnectionCurve(source, target, messageLinkCurveOffset(link, links), nodes)
     const directionLabel = link.direction ? FILE_MESSAGE_DIRECTION_LABELS[link.direction] : ''
     drawings.push({
       id: `message:${link.id}`,
       points,
-      name: `${directionLabel ? `${directionLabel} · ` : ''}${FILE_COMMUNICATION_LABELS[link.type]}业务：${source.name} → ${target.name}；${link.messageCount} 条投递；${link.firstTimeS}–${link.lastTimeS} 秒`,
+      name: `${directionLabel ? `${directionLabel} · ` : ''}${fileCommunicationTypeLabel(link.type, band)}业务：${source.name} → ${target.name}；${link.messageCount} 条投递；${link.firstTimeS}–${link.lastTimeS} 秒`,
       style: {
-        ...FILE_LINK_TYPE_STYLES[link.type],
+        ...linkTypeStyle(link.type, band),
         ...(link.id === selectedId ? { weight: 6, opacity: 1, className: 'situation-map-link--selected' } : {}),
       },
       hitClass: 'situation-map-message-link-hit',
@@ -2248,25 +2298,26 @@ function renderMessageLinks(group: L.LayerGroup, nodes: SituationMapNode[], link
     const bucketSet = new Set<FileMessageDirection | 'UNKNOWN'>()
     for (const record of link.records) bucketSet.add(readSingleMessageDirection(record.messageType) ?? 'UNKNOWN')
     const buckets = bucketSet.size > 0 ? [...bucketSet].sort() : ['UNKNOWN' as const]
-    linkMeta.push({ link, source, target, points, buckets })
+    linkMeta.push({ link, band, visualType, source, target, points, buckets })
     for (const dirKey of buckets) {
       flowLaneInputs.push({
         sourcePlatformId: link.sourcePlatformId,
         targetPlatformId: link.targetPlatformId,
-        type: link.type,
+        type: visualType,
         directionKey: dirKey,
       })
     }
   }
 
   for (const meta of linkMeta) {
-    const { link, source, target, points, buckets } = meta
+    const { link, band, visualType, source, target, points, buckets } = meta
+    const baseStyle = linkTypeStyle(link.type, band)
     if (buckets.length <= 1) {
       const pulse = pulses?.get(link.id)
       flowSpecs.push({
         id: `message:${link.id}`,
         points,
-        flow: { ...LINK_FLOW_STYLE, color: arrowColor(FILE_LINK_TYPE_STYLES[link.type]) },
+        flow: { ...LINK_FLOW_STYLE, color: arrowColor(baseStyle) },
         pulseId: pulse?.eventId,
         playback,
       })
@@ -2279,7 +2330,7 @@ function renderMessageLinks(group: L.LayerGroup, nodes: SituationMapNode[], link
         source,
         target,
         flowLaneCurveOffset(
-          { sourcePlatformId: link.sourcePlatformId, targetPlatformId: link.targetPlatformId, type: link.type, directionKey: dirKey },
+          { sourcePlatformId: link.sourcePlatformId, targetPlatformId: link.targetPlatformId, type: visualType, directionKey: dirKey },
           flowLaneInputs,
         ),
         nodes,
@@ -2287,7 +2338,7 @@ function renderMessageLinks(group: L.LayerGroup, nodes: SituationMapNode[], link
       flowSpecs.push({
         id: `message:${pulseKey}`,
         points: lanePoints,
-        flow: { ...LINK_FLOW_STYLE, color: arrowColor(FILE_LINK_TYPE_STYLES[link.type]) },
+        flow: { ...LINK_FLOW_STYLE, color: arrowColor(baseStyle) },
         pulseId: pulse?.eventId,
         playback,
       })
@@ -2342,10 +2393,11 @@ function collectLiveFlowPaths(
   const platforms = new Map(nodes.map(node => [node.platformId, node]))
   const byPair = new Map<string, Array<FlowLaneCurveInput & { id: string; pulseId?: string }>>()
   for (const lane of lanes) {
-    const { sourcePlatformId, targetPlatformId, id, pulseId, type } = lane
+    const { sourcePlatformId, targetPlatformId, id, pulseId, type, sourceDeviceId, targetDeviceId } = lane
     if (!platforms.has(sourcePlatformId) || !platforms.has(targetPlatformId)) continue
+    const band = type === 'DATALINK' ? inferPortDatalinkBand([sourceDeviceId, targetDeviceId]) : undefined
     const pair = JSON.stringify([sourcePlatformId, targetPlatformId].sort())
-    const entry = { sourcePlatformId, targetPlatformId, id, pulseId, type, directionKey: lane.direction ?? 'UNKNOWN' }
+    const entry = { sourcePlatformId, targetPlatformId, id, pulseId, type: linkVisualKey(type, band), directionKey: lane.direction ?? 'UNKNOWN' }
     const peers = byPair.get(pair)
     if (peers) peers.push(entry)
     else byPair.set(pair, [entry])
@@ -2382,16 +2434,27 @@ function renderFileLinks(group: L.LayerGroup, nodes: SituationMapNode[], links: 
     return types.some(type => type === 'TIAN_TONG_SAT')
       && types.some(type => type === 'MISSION_UAV_PLATFORM' || type === 'REAR_COMM_PLATFORM' || type === 'COMMAND_VEHICLE_PLATFORM')
   })
-  renderConnections(group, drawableLinks.flatMap(link => {
+  const drawableWithBand = drawableLinks.map(link => {
+    const band = link.type === 'DATALINK'
+      ? inferPortDatalinkBand(link.records.flatMap(record => [record.source.communicationName, record.target.communicationName]))
+      : undefined
+    return { link, band, visualType: linkVisualKey(link.type, band) }
+  })
+  const peers = drawableWithBand.map(({ link, visualType }) => ({
+    sourcePlatformId: link.sourcePlatformId,
+    targetPlatformId: link.targetPlatformId,
+    type: visualType,
+  }))
+  renderConnections(group, drawableWithBand.flatMap(({ link, band, visualType }) => {
     const source = platforms.get(link.sourcePlatformId)
     const target = platforms.get(link.targetPlatformId)
     if (!source || !target) return []
     return [{
-      id: `file:${link.id}`, points: sampleConnectionCurve(source, target, connectionCurveOffset(source, target, link.type, drawableLinks), nodes),
-      name: `${FILE_COMMUNICATION_LABELS[link.type]}登记关联：${source.name} — ${target.name}；${link.records.length} 条登记；状态未知，不表示当前正在转发`,
+      id: `file:${link.id}`, points: sampleConnectionCurve(source, target, connectionCurveOffset(source, target, visualType, peers), nodes),
+      name: `${fileCommunicationTypeLabel(link.type, band)}登记关联：${source.name} — ${target.name}；${link.records.length} 条登记；状态未知，不表示当前正在转发`,
       // 登记关联用半透明细线区分业务投递，保留各体制自己的线型。
       style: {
-        ...FILE_LINK_TYPE_STYLES[link.type],
+        ...linkTypeStyle(link.type, band),
         weight: 2,
         opacity: 0.5,
         className: 'situation-map-file-link',

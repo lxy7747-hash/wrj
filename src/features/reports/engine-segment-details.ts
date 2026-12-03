@@ -1,4 +1,5 @@
 import type { EngineLinkSegment } from '../../contracts/domain-models'
+import type { RunPort } from '../situation/run-port-settings'
 
 const BEYOND_LOS_PATTERN = /beyond[\s_-]+line[\s_-]+of[\s_-]+sight/iu
 const BEYOND_LOS_REPLACE_PATTERN = /beyond[\s_-]+line[\s_-]+of[\s_-]+sight/giu
@@ -18,11 +19,22 @@ export function formatEngineSegmentError(error: string | null | undefined): stri
 
 const value = (raw: string | number | null | undefined) => raw == null || raw === '' ? '暂无数据' : String(raw)
 
-export function frameCommunicationRows(input?: Partial<EngineLinkSegment['inputTrace']>, distanceM?: number | null) {
+export type ConfiguredCarrier = Pick<RunPort, 'bandwidthMHz' | 'noiseFigureDb' | 'gtDbk' | 'txPeakGainDb' | 'rxPeakGainDb'>
+
+function configuredGain({ txPeakGainDb: tx, rxPeakGainDb: rx }: ConfiguredCarrier) {
+  if (tx === rx) return tx
+  return [tx == null ? '' : `发射 ${frameParameterText(tx)}`, rx == null ? '' : `接收 ${frameParameterText(rx)}`].filter(Boolean).join(' / ')
+}
+
+function withConfiguredValue(reported: number | null | undefined, configured?: string | number) {
+  return reported ?? (configured == null ? undefined : `${frameParameterText(configured)}（配置值）`)
+}
+
+export function frameCommunicationRows(input?: Partial<EngineLinkSegment['inputTrace']>, distanceM?: number | null, configured: ConfiguredCarrier = {}) {
   return [
-    ['载波频率（GHz）', input?.frequencyGHz], ['载波带宽（MHz）', input?.bandwidthMHz],
-    ['等效全向辐射功率（dBW）', input?.eirpDbw], ['天线峰值增益（dB）', input?.peakGainDb],
-    ['接收机噪声系数（dB）', input?.noiseFigureDb], ['链路速率（Mbit/s）', input?.dataRateMbps],
+    ['载波频率（GHz）', input?.frequencyGHz], ['载波带宽（MHz）', withConfiguredValue(input?.bandwidthMHz, configured.bandwidthMHz)],
+    ['等效全向辐射功率（dBW）', input?.eirpDbw], ['天线峰值增益（dB）', withConfiguredValue(input?.peakGainDb, configuredGain(configured))],
+    ['接收机噪声系数（dB）', withConfiguredValue(input?.noiseFigureDb, configured.noiseFigureDb)], ['链路速率（Mbit/s）', input?.dataRateMbps],
     ['链路段传输距离（km）', distanceM == null ? null : distanceM / 1000],
   ] as const
 }

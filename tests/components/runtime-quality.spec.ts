@@ -136,7 +136,7 @@ describe('统一运行质量投影与展示', () => {
     expect(summary()).toContain('最后一次链路质量：劣化')
     expect(summary()).toContain('帧 8')
     expect(summary()).toContain('1.2e-4')
-    expect(summary()).toContain('切出记录中的状态：中断')
+    expect(summary()).toContain('停用时记录的状态：中断')
     await wrapper.setProps({ oldPathQuality: {} })
     expect(summary()).toContain('暂无测量记录')
     expect(summary()).not.toContain('1.2e-4')

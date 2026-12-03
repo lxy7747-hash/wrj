@@ -11,6 +11,7 @@ import type { Link } from '../../contracts/domain-models'
 import { useReplayStore } from '../../stores/replay'
 import { useAuthStore } from '../../stores/auth'
 import { selectFileCommunicationLinks } from '../../features/situation/file-communication-links'
+import { engineSwitchKey, latestMapSwitches, type EngineSwitchEntry } from '../../features/situation/engine-route-highlights'
 import { formatSimulationTime } from '../../features/situation/situation-model'
 import { readLinkEnabled } from '../../features/scenarios/link-settings'
 import {
@@ -37,6 +38,7 @@ const {
   localSnapshot,
   engineHistory,
   engineLoading,
+  failedSeekTimeS,
   scenarioConfig,
 } = storeToRefs(replayStore)
 const historyTab = ref('status')
@@ -57,7 +59,34 @@ const sceneLinkView = computed(() => (useSceneSituationMode.value && scenarioCon
 const mapConfiguredLinks = computed(() => useSceneSituationMode.value ? sceneLinkView.value?.configuredLinks ?? [] : undefined)
 const mapFocusLinks = computed(() => sceneLinkView.value?.focusLinks ?? [])
 const configuredLinkStatuses = computed(() => sceneLinkView.value?.statuses)
-const configuredLinkSwitches = computed(() => sceneLinkView.value?.switches)
+const selectedDecisionSwitchKey = ref<string | null>(null)
+const selectedDecisionSwitch = computed(() => (
+  selectedDecisionSwitchKey.value
+    ? engineHistory.value?.engineSwitches.find(item => engineSwitchKey(item) === selectedDecisionSwitchKey.value) ?? null
+    : null
+))
+const configuredLinkSwitches = computed(() => {
+  if (selectedDecisionSwitch.value && engineHistory.value?.engineFrame) {
+    return latestMapSwitches(engineHistory.value.engineFrame, selectedDecisionSwitch.value)
+  }
+  return sceneLinkView.value?.switches
+})
+function handleSelectDecisionSwitch(entry: EngineSwitchEntry | null): void {
+  selectedDecisionSwitchKey.value = entry ? engineSwitchKey(entry) : null
+  if (!entry) return
+  const visibleLinkIds = new Set([...(mapConfiguredLinks.value ?? []).map(link => link.id), ...mapFocusLinks.value.map(link => link.id)])
+  const candidateLinks = [
+    ...(entry.resolution?.after.linkIds ?? []),
+    ...(entry.resolution?.before.linkIds ?? []),
+  ]
+  const focusLinkId = candidateLinks.find(id => visibleLinkIds.has(id))
+  if (focusLinkId) {
+    focusTarget.value = { kind: 'link', targetId: focusLinkId }
+    return
+  }
+  const focusNodeId = entry.route.targetPlatformId ?? entry.route.sourcePlatformId
+  if (focusNodeId) focusTarget.value = { kind: 'node', targetId: focusNodeId }
+}
 const liveMessageFlows = computed(() => (useSceneSituationMode.value && engineHistory.value?.engineFrame
   ? selectReplayLiveMessageFlows(localSnapshot.value?.initial.messageLinks, mapTimeS.value, speed.value, state.value === 'PLAYING')
   : []))
@@ -78,6 +107,7 @@ const linkDialogVisible = ref(false)
 const mapFullscreen = ref(false)
 const sliderTime = ref(0)
 const sliderDragging = ref(false)
+let sliderEdit = 0
 const fileSeekRevision = ref(0)
 /** 手动点击事件卡片、拖动进度条或单步跳转的锚点时刻：不把跳转前的旧切链浮框一直带到新事件帧上。 */
 const bannerSwitchMinTimeS = ref<number | null>(null)
@@ -137,17 +167,24 @@ async function togglePlayback(): Promise<void> {
   else await replayStore.play()
 }
 
+function previewSeek(): void {
+  sliderEdit++
+  sliderDragging.value = true
+}
+
 /**
  * 接收滑块或事件标记发出的回放定位值。
  * @param value Element Plus 滑块值或事件的秒数。
  */
-async function seek(value: number | number[]): Promise<void> {
-  if (Array.isArray(value)) return
-  fileSeekRevision.value += 1
-  bannerSwitchMinTimeS.value = value
-  await replayStore.seek(value)
+async function seek(value: number | number[] | null): Promise<void> {
+  if (typeof value !== 'number') return
+  const edit = ++sliderEdit
+  const applied = await replayStore.seek(value)
+  if (edit !== sliderEdit) return
   sliderDragging.value = false
   sliderTime.value = replay.value?.currentTimeS ?? 0
+  if (!applied) return
+  fileSeekRevision.value += 1
   bannerSwitchMinTimeS.value = Math.max(sliderTime.value, mapFrame.value?.simulationTime ?? sliderTime.value)
 }
 
@@ -172,6 +209,7 @@ async function changeSpeed(value: number): Promise<void> {
 
 /** 仅加载本地文件；未配置或读取失败均保留提示，不回退演示数据。 */
 async function reload(): Promise<void> {
+  sliderEdit++
   sliderDragging.value = false
   bannerSwitchMinTimeS.value = null
   focusTarget.value = null
@@ -246,12 +284,16 @@ onBeforeUnmount(() => {
               :step="1"
               :show-tooltip="false"
               aria-label="回放进度"
-              @input="sliderDragging = true"
+              @input="previewSeek"
               @change="seek"
             />
             <span>{{ formatTime(replay.durationS) }}</span>
           </div>
         </div>
+        <p v-if="failedSeekTimeS !== null" class="replay-summary__note" role="status">
+          {{ formatTime(failedSeekTimeS) }} 的{{ resultMessage }}
+          <el-button link type="primary" :disabled="engineLoading" @click="seek(failedSeekTimeS)">重试</el-button>
+        </p>
       </section>
       <el-button class="replays-page__reload" :loading="loading" :disabled="loading" @click="reload">重新加载</el-button>
     </header>
@@ -370,7 +412,19 @@ onBeforeUnmount(() => {
               </el-tab-pane>
               <el-tab-pane label="干扰侦测" name="jammers"><EngineFramePanel section="jammers" :evidence="engineHistory" :links="engineHistory.links" :node-names="nodeNames" /></el-tab-pane>
               <el-tab-pane label="质量指标" name="quality"><EngineFramePanel section="quality" :ber-thresholds="scenarioConfig?.linkSettings?.linkCalc" :evidence="engineHistory" :links="engineHistory.links" :node-names="nodeNames" /></el-tab-pane>
-              <el-tab-pane label="选路判定" name="decisions"><EngineFramePanel section="decisions" :ber-thresholds="scenarioConfig?.linkSettings?.linkCalc" :node-platforms="mapNodes" :evidence="engineHistory" :links="engineHistory.links" :node-names="nodeNames" /></el-tab-pane>
+              <el-tab-pane label="选路判定" name="decisions">
+                <EngineFramePanel
+                  section="decisions"
+                  :ber-thresholds="scenarioConfig?.linkSettings?.linkCalc"
+                  :node-platforms="mapNodes"
+                  :evidence="engineHistory"
+                  :links="engineHistory.links"
+                  :node-names="nodeNames"
+                  :active-switch-key="selectedDecisionSwitch ? selectedDecisionSwitchKey : null"
+                  interactive-switches
+                  @select-switch="handleSelectDecisionSwitch"
+                />
+              </el-tab-pane>
             </el-tabs>
           </template>
         </section>
@@ -386,6 +440,7 @@ onBeforeUnmount(() => {
       :directions="linkDetailDirections"
       :engine-segments="selectedEngineSegments"
       :engine-frame="engineHistory?.engineFrame"
+      :run-ports="scenarioConfig?.runPorts"
       engine-source-label="历史引擎数据"
       :node-positions="linkNodePositions"
       :platforms="scenarioConfig?.platforms ?? []"

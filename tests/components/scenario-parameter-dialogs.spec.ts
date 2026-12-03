@@ -168,6 +168,21 @@ describe('场景参数弹框的真实编辑路径', () => {
     expect(latest().hotLinks!.reverse).toEqual([['R-F-2', 'R-F-1']])
     await typed.setProps({ modelValue: latest() })
 
+    // 热链卡片支持直接配置前向/返向速率（bit/s）与传输频次，清空后自动收敛不留冗余空项。
+    inputNumber(wrapper, 'hot-link-forward-0-rate').vm.$emit('update:modelValue', 4_000_000)
+    await typed.setProps({ modelValue: latest() })
+    inputNumber(wrapper, 'hot-link-forward-0-freq').vm.$emit('update:modelValue', 12)
+    await typed.setProps({ modelValue: latest() })
+    expect(latest().hotLinks!.forwardParams).toEqual([{ rateBps: 4_000_000, transFrequencyHz: 12 }])
+    inputNumber(wrapper, 'hot-link-reverse-0-rate').vm.$emit('update:modelValue', 8_000_000)
+    await typed.setProps({ modelValue: latest() })
+    expect(latest().hotLinks!.reverseParams).toEqual([{ rateBps: 8_000_000 }])
+    inputNumber(wrapper, 'hot-link-forward-0-rate').vm.$emit('update:modelValue', null)
+    await typed.setProps({ modelValue: latest() })
+    inputNumber(wrapper, 'hot-link-forward-0-freq').vm.$emit('update:modelValue', null)
+    await typed.setProps({ modelValue: latest() })
+    expect(latest().hotLinks!.forwardParams).toBeUndefined()
+
     // 服务端指出热链字段问题时能展开分区定位到条目。
     typed.vm.revealField('hotLinks.forward[0]')
     await flushPromises()

@@ -172,6 +172,23 @@ describe('OpenAPI contract audit', () => {
     expect(readSettings({ ...old, enabledTypes: { ...old.enabledTypes, UNKNOWN: true } })).toBe(false)
   })
 
+  it('热链覆盖参数按方向可选，旧场景可读写，非法键与非正数拒绝', () => {
+    const document = loadContractDocuments().openApi
+    const ajv = new Ajv2020({ strict: false })
+    ajv.addSchema({ $id: 'hot-links', components: asObject(document).components })
+    const current = { enabledSatellites: { TIANTONG: false }, switchCooldownS: 5 }
+    const previous = { forward: [['LINK-A'], ['LINK-B']], reverse: [['LINK-C']] }
+    for (const schema of ['ScenarioLinkSettings', 'ScenarioLinkSettingsWrite']) {
+      const validate = ajv.compile({ $ref: 'hot-links#/components/schemas/' + schema })
+      expect(validate({ ...current, hotLinks: previous })).toBe(true)
+      expect(validate({ ...current, hotLinks: { ...previous,
+        forwardParams: [null, { rateBps: 100, transFrequencyHz: 2 }], reverseParams: [{ rateMbps: 1 }] } })).toBe(true)
+      for (const entry of [{ rateBps: 0 }, { rateMbps: -1 }, { transFrequencyHz: '2' }, { unknown: 1 }]) {
+        expect(validate({ ...current, hotLinks: { ...previous, forwardParams: [entry] } })).toBe(false)
+      }
+    }
+  })
+
   it('完整备份名称和计划冻结边界，执行结果与备份编号闭合', () => {
     const document = loadContractDocuments().openApi
     const ajv = new Ajv2020({ strict: false })

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { EngineFrameSnapshot, EngineLinkSegment, Link, Platform, UiLinkStatus } from '../../src/contracts/domain-models'
 import { createEngineLinkHoverLookup } from '../../src/features/situation/engine-link-hover'
 import { appendUncoveredEngineMapLinks, resolveEngineFrameConfiguredLinks, selectVisibleMapLinks } from '../../src/features/situation/engine-link-statuses'
-import { resolveRetainedOutageStatuses, type EngineSwitchEntry } from '../../src/features/situation/engine-route-highlights'
+import { resolveEngineSwitchHighlights, resolveRetainedOutageHopStatuses, resolveRetainedOutageStatuses, OUTAGE_LINK_RETENTION_SECONDS, type EngineSwitchEntry } from '../../src/features/situation/engine-route-highlights'
 
 function makeLink(id: string, sourcePlatformId: string, targetPlatformId: string, relayPlatformId: string | null = null): Link {
   return {
@@ -172,13 +172,55 @@ describe('resolveEngineFrameConfiguredLinks', () => {
     expect(retained.get('sat_uav02')).toBe('DOWN')
     expect(retained.get('sat_uav03')).toBe('DOWN')
 
-    // 1300s uav02 微波受扰切回卫星：sat_uav02 清除标红，mw_uav02 标红
+    // 离开干扰活跃期且超过短时窗口（> 15s）后，旧红线自动消退
+    const frameExitedWindow = { ...makeFrame([]), frameId: 1202 + OUTAGE_LINK_RETENTION_SECONDS + 1, simulationTime: 1202 + OUTAGE_LINK_RETENTION_SECONDS + 1 }
+    expect(resolveRetainedOutageStatuses(frameExitedWindow, switches).size).toBe(0)
+
+    // 仍在干扰活跃期（如存在正在压制的干扰机）时，即使超过短时窗口也继续保留标红
+    const activeJammerFrame: EngineFrameSnapshot = {
+      ...makeFrame([]),
+      frameId: 1260,
+      simulationTime: 1260,
+      jammers: [{
+        name: 'jammer_station_01',
+        platformId: 'jammer_station_01',
+        detectStatus: 'DETECTED',
+        deviceStatus: 'ON',
+        powerW: 200,
+        frequencyHz: 4.5e9,
+        rangeM: 30000,
+        detections: [],
+        actions: [{ action: 'JAM_ON', targetName: 'mission_uav_03', targetPlatformId: 'mission_uav_03', mode: 'BARRAGE', engineMode: 'broadband', jamFreqHz: 4.5e9 }],
+      }],
+    }
+    expect(resolveRetainedOutageStatuses(activeJammerFrame, switches).get('sat_uav03')).toBe('DOWN')
+
+    // 干扰站关闭压制（JAM_OFF）后，超出短时窗口的旧红线自动清除
+    const jamOffFrame: EngineFrameSnapshot = {
+      ...activeJammerFrame,
+      frameId: 1265,
+      simulationTime: 1265,
+      jammers: [{
+        ...activeJammerFrame.jammers[0]!,
+        deviceStatus: 'OFF',
+        actions: [{ action: 'JAM_OFF', targetName: 'mission_uav_03', targetPlatformId: 'mission_uav_03', mode: 'BARRAGE', engineMode: 'broadband', jamFreqHz: null }],
+      }],
+    }
+    expect(resolveRetainedOutageStatuses(jamOffFrame, switches).size).toBe(0)
+
+    // 1300s 仍处于干扰活跃期内 uav02 微波受扰切回卫星：sat_uav02 清除标红，mw_uav02 与仍在受扰的 sat_uav03 标红
     switches.push(makeSwitch(1300, 1300, 'mission_uav_02', ['mw_uav02'], ['sat_uav02'], ['ber_switch']))
-    const frameBack = { ...makeFrame([]), frameId: 1305, simulationTime: 1305 }
+    const frameBack = { ...activeJammerFrame, frameId: 1305, simulationTime: 1305 }
     const retainedBack = resolveRetainedOutageStatuses(frameBack, switches)
     expect(retainedBack.has('sat_uav02')).toBe(false)
     expect(retainedBack.get('mw_uav02')).toBe('DOWN')
     expect(retainedBack.get('sat_uav03')).toBe('DOWN')
+
+    // 若 1305s 已无活跃干扰，仅保留刚切出（5s <= 15s）的 mw_uav02，1202s 的 sat_uav03 已自动消退
+    const frameBackQuiet = { ...makeFrame([]), frameId: 1305, simulationTime: 1305 }
+    const retainedBackQuiet = resolveRetainedOutageStatuses(frameBackQuiet, switches)
+    expect(retainedBackQuiet.get('mw_uav02')).toBe('DOWN')
+    expect(retainedBackQuiet.has('sat_uav03')).toBe(false)
   })
 
   it('补齐引擎帧中未被配置链路覆盖的动态路由段（如天通卫星连中继机），并避免与已覆盖跳段重复', () => {
@@ -256,5 +298,52 @@ describe('resolveEngineFrameConfiguredLinks', () => {
     ])
     expect(merged.statuses.get('seg-trunk')).toBe('UP')
     expect(merged.statuses.get('seg-sat-relay')).toBe('UP')
+  })
+
+  it('卫星两跳中仅末跳受扰切出且后续帧无卫星段时，保留逐跳状态避免把后方→卫星干线染红', () => {
+    const oldNodes = [
+      { platformName: 'rear_comm_vehicle', platformId: 'rear_comm_vehicle', inPort: null, outPort: 'sat_link_b' },
+      { platformName: 'tiantong_sat', platformId: 'tiantong_sat', inPort: 'sat_link', outPort: 'sat_link' },
+      { platformName: 'mission_uav_03', platformId: 'mission_uav_03', inPort: 'sat_link', outPort: null },
+    ]
+    const newNodes = [
+      { platformName: 'rear_comm_vehicle', platformId: 'rear_comm_vehicle', inPort: null, outPort: 'fiber_link' },
+      { platformName: 'mission_uav_03', platformId: 'mission_uav_03', inPort: 'microwave_link', outPort: null },
+    ]
+    const switchFrame: EngineFrameSnapshot = {
+      ...makeFrame([
+        makeSegment({ linkId: 'seg-rear-sat-b', linkIds: [], sourcePlatformId: 'rear_comm_vehicle', sourcePort: 'sat_link_b', targetPlatformId: 'tiantong_sat', targetPort: 'sat_link', status: 'UP', distanceM: 35800000, quality: { gxbDb: 20, ber: 0, rxPowerDbw: -80, rxPowerDbm: -50, delay: 1 } }),
+        makeSegment({ linkId: 'seg-sat-uav03', linkIds: ['sat_forward_03'], sourcePlatformId: 'tiantong_sat', sourcePort: 'sat_link', targetPlatformId: 'mission_uav_03', targetPort: 'sat_link', status: 'DOWN', distanceM: 35800000, quality: { gxbDb: -12, ber: 0.022, rxPowerDbw: -120, rxPowerDbm: -90, delay: 1 } }),
+      ]),
+      frameId: 1333,
+      simulationTime: 1333,
+    }
+    const resolution = resolveEngineSwitchHighlights(switchFrame, oldNodes, newNodes)
+    expect(resolution.before.linkIds).toEqual(['sat_forward_03'])
+    expect(resolution.beforeHopStatuses).toEqual({
+      'rear_comm_vehicle->tiantong_sat': 'UP',
+      'tiantong_sat->mission_uav_03': 'DOWN',
+    })
+
+    const switchEntry: EngineSwitchEntry = {
+      frameId: 1333,
+      simulationTime: 1333,
+      route: {
+        pathId: 'p-new', oldPathId: 'p-old', direction: 'FORWARD',
+        sourceName: 'rear_comm_vehicle', targetName: 'mission_uav_03',
+        sourcePlatformId: 'rear_comm_vehicle', targetPlatformId: 'mission_uav_03',
+        transTypes: [], nodes: newNodes, oldNodes,
+        parameters: { delay: null, transFrequency: null, dataContent: null },
+        reasons: [{ linkId: null, reasons: ['ber_switch'] }],
+      },
+      resolution,
+    }
+    // 后续第 1340 帧卫星段已全部退出 frame.links，仍处于 15 秒短时保留窗口内。
+    const nextFrame: EngineFrameSnapshot = { ...makeFrame([]), frameId: 1340, simulationTime: 1340 }
+    expect(resolveRetainedOutageStatuses(nextFrame, [switchEntry]).get('sat_forward_03')).toBe('DOWN')
+    expect(resolveRetainedOutageHopStatuses(nextFrame, [switchEntry]).get('sat_forward_03')).toEqual({
+      'rear_comm_vehicle->tiantong_sat': 'UP',
+      'tiantong_sat->mission_uav_03': 'DOWN',
+    })
   })
 })

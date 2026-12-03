@@ -1,8 +1,10 @@
 import type { Jammer, ScenarioConfig } from '../../contracts/domain-models'
 import { withoutRetiredLinkSettings } from '../scenarios/link-settings'
 import { LINK_TYPES } from '../scenarios/scenario-validation'
+import { isRunPortSettings, type RunPortSettings } from '../situation/run-port-settings'
 
 export type ReplayMapConfig = Pick<ScenarioConfig, 'platforms' | 'links' | 'linkSettings'> & {
+  runPorts?: RunPortSettings
   scenario: Pick<ScenarioConfig['scenario'], 'id' | 'environment'>
   jammers: Array<Pick<Jammer, 'id' | 'platformId' | 'jammingRange'> & { detectionRange?: number }>
 }
@@ -17,9 +19,10 @@ export function snapshotReplayMap(config: ScenarioConfig): ReplayMapConfig {
   })
 }
 
-export function isReplayMapConfig(value: unknown, scenarioId: string): value is ReplayMapConfig {
+export function isReplayMapConfig(value: unknown, scenarioId: string, runId?: string): value is ReplayMapConfig {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
-  const { scenario, platforms, links, jammers, linkSettings } = value as Partial<ReplayMapConfig>
+  const { scenario, platforms, links, jammers, linkSettings, runPorts } = value as Partial<ReplayMapConfig>
+  if (runPorts !== undefined && !isRunPortSettings(runPorts, runId)) return false
   if (scenario?.id !== scenarioId || !scenario.environment || typeof scenario.environment !== 'object' || Array.isArray(scenario.environment)) return false
   const polygon = scenario.environment.seaPolygon
   if (polygon !== undefined && !(Array.isArray(polygon) && polygon.every(p => p && Number.isFinite(p.latitude) && Number.isFinite(p.longitude)))) return false

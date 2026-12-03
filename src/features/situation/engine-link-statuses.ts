@@ -9,6 +9,8 @@ export type SituationMapLink = Link & {
   distanceM?: number
   hover?: EngineLinkHover
   displayLabel?: string
+  /** 切出保留期内记录的逐跳状态（键为 `${sourcePlatformId}->${targetPlatformId}`），用于多跳链路精确分跳着色。 */
+  retainedHopStatuses?: Record<string, UiLinkStatus>
 }
 
 export function selectMapFocusLinks(config: Pick<ScenarioConfig, 'platforms' | 'links'>): Link[] {
@@ -21,18 +23,25 @@ export function selectVisibleMapLinks(
   config: Pick<ScenarioConfig, 'platforms' | 'linkSettings'>, links: readonly Link[], statuses: ReadonlyMap<string, UiLinkStatus>,
   engineStatuses: ReadonlyMap<string, EngineConfiguredLinkStatus>,
   hoverFor: ReturnType<typeof createEngineLinkHoverLookup>,
+  retainedHopStatuses?: ReadonlyMap<string, Record<string, UiLinkStatus>>,
 ): SituationMapLink[] {
   const settings = readLinkSettings(config)
   return links.flatMap(link => {
     const status = statuses.get(link.id)
     if ((status !== 'UP' && status !== 'DEGRADED' && status !== 'DOWN') || !isConfiguredLinkEnabled(link, settings, config.platforms)) return []
+    const retainedHops = retainedHopStatuses?.get(link.id)
     const engine = engineStatuses.get(link.id)
-    if (!engine) return [link]
+    if (!engine) return [retainedHops ? { ...link, retainedHopStatuses: retainedHops } : link]
     const displayed = engine.relayBypassed ? { ...link, relayPlatformId: null } : link
     const route = displayed.relayPlatformId
       ? [displayed.sourcePlatformId, displayed.relayPlatformId, displayed.targetPlatformId]
       : [displayed.sourcePlatformId, displayed.targetPlatformId]
-    return [{ ...displayed, distanceM: engine.distanceM ?? undefined, hover: hoverFor(link.id, route) }]
+    return [{
+      ...displayed,
+      distanceM: engine.distanceM ?? undefined,
+      hover: hoverFor(link.id, route),
+      ...(retainedHops ? { retainedHopStatuses: retainedHops } : {}),
+    }]
   })
 }
 

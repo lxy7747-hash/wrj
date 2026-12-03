@@ -73,6 +73,8 @@ import type { LocalMonitorSnapshot } from '../src/features/data-exchange/local-m
 import type { PositionSnapshot } from '../src/features/situation/position-updates.js'
 import type { LocalReplaySnapshot } from '../src/features/replays/local-replay.js'
 import { snapshotReplayMap } from '../src/features/replays/replay-map-config.js'
+import { snapshotRunPorts } from './run-port-settings.js'
+import type { RunPortSettings } from '../src/features/situation/run-port-settings.js'
 import { fileReceptionMapping, isPlaybackFileSource } from '../src/features/situation/file-reception.js'
 import type { LocalReportEvidence, LocalReportExportResult, LocalReportFilterResult } from '../src/contracts/domain-models.js'
 import { isLocalReport, isLocalReportExport, LOCAL_REPORT_TRENDS_ACCEPT, parseLocalReportFilter, reportTime, resolvePhaseRange } from '../src/features/reports/local-report.js'
@@ -758,6 +760,7 @@ export function createMockServer(options: MockServerOptions = {}): MockServer {
   interface MissionSlot {
     taskId: string
     qualityDraft?: ScenarioDraft
+    runPorts?: RunPortSettings
     mission?: MissionProcess
     positions?: { runId: string; read: NonNullable<MissionProcess['readPositions']> }
     messages?: { runId: string; read: NonNullable<MissionProcess['readMessages']>; ended?: boolean }
@@ -1589,6 +1592,14 @@ export function createMockServer(options: MockServerOptions = {}): MockServer {
     res.status(200).json(success(result.data, pageMeta(requestId)))
   })
 
+  app.get('/api/v1/simulations/:runId/port-parameters', (req, res) => {
+    const { runId } = req.params
+    if (requireDemoRole(req, res, auth, 'SIMULATION_READ', runId) === undefined) return
+    if (sendSimulationFailure(res, simulations.get(runId), 'REQ-RUN-PORTS')) return
+    res.setHeader('Cache-Control', 'no-store')
+    res.json(success(missions.get(runId)?.runPorts ?? null, pageMeta('REQ-RUN-PORTS')))
+  })
+
   app.get('/api/v1/simulations/:runId/quality', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     if (requireDemoRole(req, res, auth, 'QUALITY_READ', req.params.runId) === undefined) return
@@ -1971,6 +1982,7 @@ export function createMockServer(options: MockServerOptions = {}): MockServer {
         const starting = options.missionExecution.start(draft.data, runId, run.ok ? run.data.taskId : undefined)
         slot.starting = starting
         const process = await starting
+        slot.runPorts = snapshotRunPorts(process.engineManifest, runId, draft.data.config.scenario.id, draft.data.revision)
         slot.positions = process.readPositions ? { runId, read: process.readPositions.bind(process) } : undefined
         slot.messages = process.readMessages ? { runId, read: process.readMessages.bind(process), ended: false } : undefined
         slot.consoleLog = process.readConsoleLog ? { runId, read: process.readConsoleLog.bind(process), timeoutMs: process.timeoutMs } : undefined
@@ -2958,6 +2970,18 @@ export function createMockServer(options: MockServerOptions = {}): MockServer {
         if (!replayMap && !record.executionSource) {
           const saved = scenarios.get(record.scenarioId)
           if (saved.ok && saved.data.revision === record.revision) replayMap = snapshotReplayMap(saved.data.config)
+        }
+        const savedPorts = replayMap?.runPorts
+        if (replayMap && record.runId && !record.executionSource && (!savedPorts || savedPorts.ports.some(port => port.gtDbk === undefined))) {
+          const archived = await options.missionExecution?.readArchivedPorts?.(record)
+          if (archived) {
+            const ports = savedPorts?.ports.map(port => {
+              if (port.gtDbk !== undefined) return port
+              const match = archived.ports.find(p => p.port === port.port && p.platformIds.some(id => port.platformIds.includes(id)))
+              return { ...port, gtDbk: match?.gtDbk ?? null }
+            }) ?? archived.ports
+            replayMap = { ...replayMap, runPorts: { runId: archived.runId, ports } }
+          }
         }
         res.json(success({ record, replay, replayMap }, pageMeta('REQ-MISSION-RESULT-GET')))
         return

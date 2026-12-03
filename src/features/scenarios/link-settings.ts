@@ -1,4 +1,5 @@
 import type { Link, Platform, ScenarioConfig, ScenarioLinkSettings } from '../../contracts/domain-models'
+import { readHotLinks } from './hot-links'
 
 export const RETIRED_LINK_SETTINGS_KEYS = ['switchRules', 'priority'] as const
 
@@ -57,8 +58,7 @@ export function readLinkSettings(config: Pick<ScenarioConfig, 'platforms' | 'lin
         : (storedSatellites?.TIANTONG as boolean),
     },
     ...(stored.linkCalc === undefined ? {} : { linkCalc: { ...stored.linkCalc } }),
-    ...(stored.hotLinks === undefined ? {} : { hotLinks: { ...stored.hotLinks,
-      forward: stored.hotLinks.forward.map(chain => [...chain]), reverse: stored.hotLinks.reverse.map(chain => [...chain]) } }),
+    ...(stored.hotLinks === undefined ? {} : { hotLinks: readHotLinks(stored.hotLinks) }),
   } : {
     enabledSatellites: {
       TIANTONG: hasTiantong,

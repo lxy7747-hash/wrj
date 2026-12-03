@@ -1,4 +1,5 @@
 import type {
+  DatalinkBand,
   DetectionEvent,
   CompositeLossEvidence,
   LinkDirection,
@@ -28,6 +29,7 @@ export interface SituationLinkView {
   sourceName: string
   destinationName: string
   type: LinkStatusSummary['linkType']
+  band?: DatalinkBand
   direction?: LinkDirection
   snrDb: number
   ber: number
@@ -79,6 +81,12 @@ export const LINK_TYPE_LABELS: Record<LinkStatusSummary['linkType'], string> = {
   DATALINK: '新一代数传链路',
   LASER: '激光链路',
   FIBER: '光纤链路',
+}
+
+/** 格式化链路制式中文名称；数传链路按波段区分 C/L 波段。 */
+export function formatLinkTypeLabel(type: LinkStatusSummary['linkType'], band?: DatalinkBand): string {
+  if (type === 'DATALINK' && band) return `${LINK_TYPE_LABELS.DATALINK}（${band}波段）`
+  return LINK_TYPE_LABELS[type]
 }
 
 export const JAMMER_TYPE_LABELS: Record<ScenarioConfig['jammers'][number]['type'], string> = {
@@ -290,6 +298,7 @@ export function selectSituationLinks(frame = SITUATION_FRAME_F00042): SituationL
       sourceName: getPlatformName(summary.sourcePlatform, frame),
       destinationName: getPlatformName(summary.destPlatform, frame),
       type: summary.linkType,
+      band: configured?.band,
       direction: configured?.direction,
       snrDb: summary.currentSnr,
       ber: summary.currentBer,

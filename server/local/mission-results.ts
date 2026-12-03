@@ -5,6 +5,7 @@ import { join, resolve, relative, isAbsolute } from 'node:path'
 import type { Report, ScenarioDraft, SimulationRun } from '../../src/contracts/domain-models.js'
 import { fileReceptionMapping } from '../../src/features/situation/file-reception.js'
 import { snapshotReplayMap } from '../../src/features/replays/replay-map-config.js'
+import { snapshotRunPorts } from './run-port-settings.js'
 import { isMissionResultId, isMissionResultRecord, isMissionResultParameterSnapshot, isMissionResultSnapshot, isPreviousRunComparison, normalizeMissionResultSnapshot, snapshotMissionResultParameters, type MissionResultParameters, type MissionResultRecord, type MissionResultSnapshot, type PreviousRunComparison } from '../../src/features/results/mission-result.js'
 import { previousRunComparison } from '../previous-run-comparison.js'
 import { readLocalReplay, readReplayPositions } from './afsim-replay-reader.js'
@@ -137,7 +138,7 @@ export class LocalMissionResults implements MissionResults {
     canPublish: () => boolean = () => true, context?: TimeSeriesContext, continuousArchiveDirectory?: string,
     measure: ResultStepTimer = async (_step, work) => work(),
   ): Promise<void> {
-    const { names, displayNames, devices, output, eventPath, positionPath, sources } = await measure('校验结果源文件', async () => {
+    const { names, displayNames, devices, runPorts, output, eventPath, positionPath, sources } = await measure('校验结果源文件', async () => {
       const manifest = JSON.parse(await readFile(join(entryDirectory, 'mapping.json'), 'utf8'))
       if (manifest.scenarioId !== draft.config.scenario.id || manifest.revision !== draft.revision
         || typeof manifest.output?.resolvedDirectory !== 'string') throw new Error('生成包与执行场景版本不一致。')
@@ -155,7 +156,8 @@ export class LocalMissionResults implements MissionResults {
         if (!version.isFile() || version.isSymbolicLink()) throw new Error('结果文件不是普通文件。')
         return { path, version }
       }))
-      return { names, displayNames, devices, output, eventPath, positionPath, sources }
+      const runPorts = context && snapshotRunPorts(manifest, context.runId, draft.config.scenario.id, draft.revision)
+      return { names, displayNames, devices, runPorts, output, eventPath, positionPath, sources }
     })
     const log = await measure('解析原生事件', () => readAfsimLogFile(eventPath, names, measure))
     const replay = await measure('读取回放数据', async () => {
@@ -181,7 +183,9 @@ export class LocalMissionResults implements MissionResults {
       // 只冻结 capture 时已保存草稿的可比输入；不得从输出 CSV 推断功率、频段或质量结果。
       const parameters = snapshotMissionResultParameters(draft)
       const previousComparison = await previousRunComparison(this, { record, parameters })
-      const value = { record, replay: mappedReplay, replayMap: snapshotReplayMap(draft.config), report, parameters, previousComparison }
+      const replayMap = snapshotReplayMap(draft.config)
+      if (runPorts) replayMap.runPorts = runPorts
+      const value = { record, replay: mappedReplay, replayMap, report, parameters, previousComparison }
       if (!isMissionResultSnapshot(value)) throw new Error('结果未完整结束，或回放与报告的来源不一致。')
       return value
     })

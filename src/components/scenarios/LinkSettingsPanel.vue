@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { HotLinkSettings, Link, LinkCalcSettings, LinkType, Platform, SatelliteType, ScenarioLinkSettings } from '../../contracts/domain-models'
+import type { HotLinkChainParams, HotLinkSettings, Link, LinkCalcSettings, LinkType, Platform, SatelliteType, ScenarioLinkSettings } from '../../contracts/domain-models'
 import { isConfiguredLinkEnabled, LINK_DECISION_DEFAULTS, readLinkSettings } from '../../features/scenarios/link-settings'
-import { hotLinkChainError, readHotLinks } from '../../features/scenarios/hot-links'
+import { cloneHotLinkParams, hotLinkChainError, readHotLinks } from '../../features/scenarios/hot-links'
 import {
   CHANNEL_ENCODING_OPTIONS,
   JAMMING_RANGE_KM,
@@ -242,10 +242,57 @@ function emitHotLinks(next: HotLinkSettings): void {
 function linkById(id: string): Link | undefined {
   return props.links.find(link => link.id === id)
 }
-function writeChains(key: 'forward' | 'reverse', chains: string[][]): void {
+function paramsKeyFor(key: 'forward' | 'reverse'): 'forwardParams' | 'reverseParams' {
+  return key === 'forward' ? 'forwardParams' : 'reverseParams'
+}
+function writeChains(
+  key: 'forward' | 'reverse',
+  chains: string[][],
+  params?: (HotLinkChainParams | null | undefined)[],
+): void {
   const next = readHotLinks(settings.value.hotLinks)
+  const pKey = paramsKeyFor(key)
   next[key] = chains
+  const cleaned = cloneHotLinkParams(params ?? next[pKey], chains.length)
+  if (cleaned) next[pKey] = cleaned
+  else delete next[pKey]
   emitHotLinks(next)
+}
+function hotChainParams(key: 'forward' | 'reverse', index: number): HotLinkChainParams {
+  return hotLinks.value[paramsKeyFor(key)]?.[index] ?? {}
+}
+/** 读取单条热链速率（bit/s），兼容旧版 rateMbps 字段。 */
+function hotChainRateBps(key: 'forward' | 'reverse', index: number): number | undefined {
+  const params = hotChainParams(key, index)
+  if (typeof params.rateBps === 'number' && Number.isFinite(params.rateBps)) return params.rateBps
+  if (typeof params.rateMbps === 'number' && Number.isFinite(params.rateMbps)) return Math.round(params.rateMbps * 1_000_000)
+  return undefined
+}
+function updateChainParam(
+  key: 'forward' | 'reverse',
+  index: number,
+  field: 'rateBps' | 'transFrequencyHz',
+  value: number | null | undefined,
+): void {
+  if (props.disabled) return
+  const next = readHotLinks(settings.value.hotLinks)
+  const chains = next[key]
+  const pKey = paramsKeyFor(key)
+  const params: (HotLinkChainParams | null)[] = Array.from({ length: chains.length }, (_, i) => (next[pKey]?.[i] ? { ...next[pKey]![i]! } : null))
+  const current: HotLinkChainParams = { ...(params[index] ?? {}) }
+  if (field === 'rateBps') delete current.rateMbps
+  if (typeof value === 'number' && Number.isFinite(value)) current[field] = value
+  else delete current[field]
+  params[index] = Object.keys(current).length > 0 ? current : null
+  writeChains(key, chains, params)
+}
+/** 推导单条热链未显式填速率时的默认回退提示（bit/s）。 */
+function hotChainRatePlaceholder(direction: Link['direction'], chain: readonly string[]): string {
+  const rates = chain
+    .map(id => linkById(id))
+    .map(link => (direction === 'REVERSE' ? link?.reverseDataRate : link?.forwardDataRate))
+    .filter((rate): rate is number => typeof rate === 'number' && Number.isFinite(rate) && rate > 0)
+  return rates.length > 0 ? `沿用链路 ${Math.round(Math.min(...rates) * 1_000_000)}` : '默认 16000000'
 }
 /** 热链平台走向：首跳源平台，之后每跳的目标平台。 */
 function chainPlatforms(chain: readonly string[]): string[] {
@@ -299,16 +346,25 @@ function appendHop(key: 'forward' | 'reverse', index: number, linkId: string | u
 function removeLastHop(key: 'forward' | 'reverse', index: number): void {
   if (props.disabled) return
   const chains = hotLinks.value[key].map(chain => [...chain])
+  const pKey = paramsKeyFor(key)
+  const params = Array.from({ length: chains.length }, (_, i) => (hotLinks.value[pKey]?.[i] ? { ...hotLinks.value[pKey]![i]! } : null))
   const chain = chains[index]!
-  if (chain.length <= 1) chains.splice(index, 1)
-  else chain.pop()
-  writeChains(key, chains)
+  if (chain.length <= 1) {
+    chains.splice(index, 1)
+    params.splice(index, 1)
+  } else {
+    chain.pop()
+  }
+  writeChains(key, chains, params)
 }
 function removeChain(key: 'forward' | 'reverse', index: number): void {
   if (props.disabled) return
   const chains = hotLinks.value[key].map(chain => [...chain])
+  const pKey = paramsKeyFor(key)
+  const params = Array.from({ length: chains.length }, (_, i) => (hotLinks.value[pKey]?.[i] ? { ...hotLinks.value[pKey]![i]! } : null))
   chains.splice(index, 1)
-  writeChains(key, chains)
+  params.splice(index, 1)
+  writeChains(key, chains, params)
 }
 /** 用平台名和链路名给出结构/启用错误；无误时返回空串。 */
 function chainError(key: 'forward' | 'reverse', chain: readonly string[]): string {
@@ -327,8 +383,21 @@ function chainError(key: 'forward' | 'reverse', chain: readonly string[]): strin
   return ''
 }
 function hotChainMessages(key: 'forward' | 'reverse', index: number, chain: readonly string[]): string[] {
-  if (chain.length === 0 && !emptyHotLinkNotice.value[`${key}-${index}`]) return []
-  const messages = [props.fieldMessage?.(`hotLinks.${key}[${index}]`) ?? '', chainError(key, chain)].filter(Boolean)
+  const pKey = paramsKeyFor(key)
+  const paramMessages = [
+    props.fieldMessage?.(`hotLinks.${pKey}[${index}].rateBps`) ?? '',
+    props.fieldMessage?.(`hotLinks.${pKey}[${index}].rateMbps`) ?? '',
+    props.fieldMessage?.(`hotLinks.${pKey}[${index}].transFrequencyHz`) ?? '',
+    props.fieldMessage?.(`hotLinks.${pKey}[${index}]`) ?? '',
+  ]
+  if (chain.length === 0 && !emptyHotLinkNotice.value[`${key}-${index}`]) {
+    return [...new Set(paramMessages.filter(Boolean))]
+  }
+  const messages = [
+    props.fieldMessage?.(`hotLinks.${key}[${index}]`) ?? '',
+    ...paramMessages,
+    chainError(key, chain),
+  ].filter(Boolean)
   return [...new Set(messages)]
 }
 function requestClose(): void {
@@ -679,59 +748,112 @@ defineExpose({ revealField })
             {{ hotLinkCount > 0 ? `已配置 ${hotLinkCount} 条` : '未配置' }}
           </el-tag>
         </summary>
-        <div v-if="expanded.hotLinks" class="link-settings__disclosure-body">
-        <p class="link-settings__empty">逐跳添加：先选第一跳，之后每跳只列出可衔接的已启用链路；最后一跳可删，中间跳不可删。</p>
-        <div v-for="group in hotDirections" :key="group.key" class="link-settings__hot-group" :data-testid="`hot-link-${group.key}`">
-          <div class="link-settings__heading"><span>{{ group.label }}</span></div>
+        <div v-if="expanded.hotLinks" class="link-settings__disclosure-body link-settings__hot-body">
+        <p class="link-settings__empty">可按起终点一键生成路径，或逐跳拼接已启用链路；速率与频次留空时沿用默认配置。</p>
+        <section
+          v-for="group in hotDirections"
+          :key="group.key"
+          class="link-settings__hot-group"
+          :class="`link-settings__hot-group--${group.key}`"
+          :data-testid="`hot-link-${group.key}`"
+        >
+          <header class="link-settings__hot-group-head">
+            <div class="link-settings__hot-group-title">
+              <span class="link-settings__hot-dot" aria-hidden="true" />
+              <span>{{ group.label }}</span>
+              <el-tag size="small" :type="group.key === 'forward' ? 'primary' : 'success'" effect="plain">
+                {{ hotLinks[group.key].length }} 条
+              </el-tag>
+            </div>
+            <el-button size="small" plain :disabled="disabled" :data-testid="`hot-link-${group.key}-add`" @click="addChain(group.key)">新增热链</el-button>
+          </header>
+
           <div class="link-settings__hot-quick">
             <el-select :model-value="quickStart[group.key]" size="small" placeholder="起点平台" class="link-settings__hot-quick-select"
               :data-testid="`hot-link-${group.key}-quick-start`" @update:model-value="setQuickPlatform('start', group.key, $event)">
               <el-option v-for="option in platformChoices(group.direction, false)" :key="option.value" :value="option.value" :label="option.label" />
             </el-select>
-            <span class="link-settings__hot-arrow">→</span>
+            <span class="link-settings__hot-arrow" aria-hidden="true">→</span>
             <el-select :model-value="quickEnd[group.key]" size="small" placeholder="终点平台" class="link-settings__hot-quick-select"
               :data-testid="`hot-link-${group.key}-quick-end`" @update:model-value="setQuickPlatform('end', group.key, $event)">
               <el-option v-for="option in platformChoices(group.direction, true)" :key="option.value" :value="option.value" :label="option.label" />
             </el-select>
-            <el-button size="small" :disabled="disabled || platformChoices(group.direction, false).length === 0"
+            <el-button size="small" type="primary" plain :disabled="disabled || platformChoices(group.direction, false).length === 0"
               :data-testid="`hot-link-${group.key}-quick-generate`" @click="generateByEndpoints(group.key)">按起终点生成</el-button>
           </div>
+
           <p v-if="hotNotice[group.key]" class="link-settings__error">{{ hotNotice[group.key] }}</p>
-          <p v-if="hotLinks[group.key].length === 0 && platformChoices(group.direction, false).length === 0" class="link-settings__empty">没有同方向的已启用链路。</p>
-          <p v-else-if="hotLinks[group.key].length === 0" class="link-settings__empty">尚未配置，可逐跳添加或用上方起终点生成。</p>
-          <div v-for="(chain, index) in hotLinks[group.key]" :key="`${group.key}-${index}`" class="link-settings__rule" :data-testid="`hot-link-${group.key}-${index}`">
-            <div class="link-settings__rule-head">
-              <strong>{{ chain.length > 0 ? `第 ${index + 1} 条 · ${chain.length} 跳` : `第 ${index + 1} 条 · 尚未选择链路` }}</strong>
-              <div class="link-settings__row-actions">
-                <el-button v-if="group.key === 'forward'" link type="primary" :disabled="disabled || chain.length === 0"
-                  :data-testid="`hot-link-${group.key}-${index}-reverse`" @click="generateReverse(index)">生成返向</el-button>
-                <el-button link type="danger" :disabled="disabled" :data-testid="`hot-link-${group.key}-${index}-remove`" @click="removeChain(group.key, index)">删除</el-button>
+          <p v-if="hotLinks[group.key].length === 0 && platformChoices(group.direction, false).length === 0" class="link-settings__hot-placeholder">没有同方向的已启用链路。</p>
+          <p v-else-if="hotLinks[group.key].length === 0" class="link-settings__hot-placeholder">尚未配置，可点右上角“新增热链”或按起终点生成。</p>
+
+          <div v-if="hotLinks[group.key].length > 0" class="link-settings__hot-list">
+            <article v-for="(chain, index) in hotLinks[group.key]" :key="`${group.key}-${index}`" class="link-settings__rule link-settings__hot-card" :data-testid="`hot-link-${group.key}-${index}`">
+              <header class="link-settings__rule-head">
+                <strong>{{ chain.length > 0 ? `第 ${index + 1} 条 · ${chain.length} 跳` : `第 ${index + 1} 条 · 尚未选择链路` }}</strong>
+                <div class="link-settings__row-actions">
+                  <el-button v-if="group.key === 'forward'" link type="primary" :disabled="disabled || chain.length === 0"
+                    :data-testid="`hot-link-${group.key}-${index}-reverse`" @click="generateReverse(index)">生成返向</el-button>
+                  <el-button link type="danger" :disabled="disabled" :data-testid="`hot-link-${group.key}-${index}-remove`" @click="removeChain(group.key, index)">删除</el-button>
+                </div>
+              </header>
+
+              <div class="link-settings__hot-path-zone">
+                <div v-if="chain.length > 0" class="link-settings__hot-hops">
+                  <span class="link-settings__hot-node">{{ chainStartName(chain) }}</span>
+                  <template v-for="(id, hopIndex) in chain" :key="`${id}-${hopIndex}`">
+                    <span class="link-settings__hot-arrow" aria-hidden="true">→</span>
+                    <span class="link-settings__hot-link">{{ hopTypeName(id) }}</span>
+                    <span class="link-settings__hot-arrow" aria-hidden="true">→</span>
+                    <span class="link-settings__hot-node">{{ hopTargetName(id) }}</span>
+                  </template>
+                </div>
+                <div class="link-settings__hot-next">
+                  <el-select :model-value="pendingHop[`${group.key}-${index}`]" size="small" filterable
+                    :placeholder="chain.length === 0 ? '选择第一跳链路' : nextHopOptions(group.direction, chain).length === 0 ? '已到路径末端' : '添加下一跳链路'"
+                    :disabled="disabled || nextHopOptions(group.direction, chain).length === 0"
+                    :data-testid="`hot-link-${group.key}-${index}-next`" @update:model-value="appendHop(group.key, index, $event)">
+                    <el-option v-for="option in nextHopOptions(group.direction, chain)" :key="option.value" :value="option.value" :label="option.label" />
+                  </el-select>
+                  <el-button v-if="chain.length > 0" link type="danger" :disabled="disabled"
+                    :data-testid="`hot-link-${group.key}-${index}-remove-last`" @click="removeLastHop(group.key, index)">删除最后一跳</el-button>
+                </div>
+                <p v-if="chain.length > 0 && nextHopOptions(group.direction, chain).length === 0" class="link-settings__hot-end-note">已到路径末端，没有可继续的链路。</p>
               </div>
-            </div>
-            <div v-if="chain.length > 0" class="link-settings__hot-hops">
-              <span class="link-settings__hot-node">{{ chainStartName(chain) }}</span>
-              <template v-for="(id, hopIndex) in chain" :key="`${id}-${hopIndex}`">
-                <span class="link-settings__hot-arrow">→</span>
-                <span class="link-settings__hot-link">{{ hopTypeName(id) }}</span>
-                <span class="link-settings__hot-arrow">→</span>
-                <span class="link-settings__hot-node">{{ hopTargetName(id) }}</span>
-              </template>
-            </div>
-            <div class="link-settings__hot-next">
-              <el-select :model-value="pendingHop[`${group.key}-${index}`]" size="small" filterable
-                :placeholder="chain.length === 0 ? '选择第一跳链路' : '添加下一跳链路'"
-                :disabled="disabled || nextHopOptions(group.direction, chain).length === 0"
-                :data-testid="`hot-link-${group.key}-${index}-next`" @update:model-value="appendHop(group.key, index, $event)">
-                <el-option v-for="option in nextHopOptions(group.direction, chain)" :key="option.value" :value="option.value" :label="option.label" />
-              </el-select>
-              <el-button v-if="chain.length > 0" link type="danger" :disabled="disabled"
-                :data-testid="`hot-link-${group.key}-${index}-remove-last`" @click="removeLastHop(group.key, index)">删除最后一跳</el-button>
-            </div>
-            <p v-if="chain.length > 0 && nextHopOptions(group.direction, chain).length === 0" class="link-settings__empty">已到路径末端，没有可继续的链路。</p>
-            <p v-for="message in hotChainMessages(group.key, index, chain)" :key="message" class="link-settings__error">{{ message }}</p>
+
+              <div class="link-settings__hot-params">
+                <label class="link-settings__hot-param">
+                  <span>{{ group.key === 'forward' ? '前向速率（bit/s）' : '返向速率（bit/s）' }}</span>
+                  <el-input-number
+                    :model-value="hotChainRateBps(group.key, index)"
+                    size="small"
+                    :min="1"
+                    :step="1000"
+                    :disabled="disabled"
+                    :placeholder="hotChainRatePlaceholder(group.direction, chain)"
+                    controls-position="right"
+                    :data-testid="`hot-link-${group.key}-${index}-rate`"
+                    @update:model-value="updateChainParam(group.key, index, 'rateBps', $event)"
+                  />
+                </label>
+                <label class="link-settings__hot-param">
+                  <span>传输频次（次/秒）</span>
+                  <el-input-number
+                    :model-value="hotChainParams(group.key, index).transFrequencyHz"
+                    size="small"
+                    :min="0.1"
+                    :step="1"
+                    :disabled="disabled"
+                    controls-position="right"
+                    :data-testid="`hot-link-${group.key}-${index}-freq`"
+                    @update:model-value="updateChainParam(group.key, index, 'transFrequencyHz', $event)"
+                  />
+                </label>
+              </div>
+
+              <p v-for="message in hotChainMessages(group.key, index, chain)" :key="message" class="link-settings__error">{{ message }}</p>
+            </article>
           </div>
-          <el-button size="small" :disabled="disabled" :data-testid="`hot-link-${group.key}-add`" @click="addChain(group.key)">新增热链</el-button>
-        </div>
+        </section>
         </div>
       </details>
       </div>
@@ -907,23 +1029,69 @@ defineExpose({ revealField })
   cursor: not-allowed;
 }
 .link-settings__reset-hot-links { justify-self: end; }
-.link-settings__empty { margin: 0; color: var(--console-text-muted); font-size: 12px; }
-.link-settings__error { color: var(--el-color-danger); font-size: 12px; }
-.link-settings__hot-group { display: grid; gap: 0.5rem; min-width: 0; }
-.link-settings__hot-group + .link-settings__hot-group { padding-top: 0.7rem; border-top: 1px dashed rgb(52 104 134 / 55%); }
+.link-settings__empty { margin: 0; color: var(--console-text-muted); font-size: 12px; line-height: 1.5; }
+.link-settings__error { margin: 0; color: var(--el-color-danger); font-size: 12px; line-height: 1.45; }
+.link-settings__hot-body { display: grid; gap: 0.75rem; }
+.link-settings__hot-group {
+  display: grid;
+  gap: 0.65rem;
+  min-width: 0;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid rgb(52 104 134 / 45%);
+  border-radius: 8px;
+  background: rgb(5 18 30 / 48%);
+}
+.link-settings__hot-group--forward { border-left: 3px solid var(--console-cyan); }
+.link-settings__hot-group--reverse { border-left: 3px solid var(--el-color-success, #42d392); }
+.link-settings__hot-group-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.link-settings__hot-group-title { display: inline-flex; align-items: center; gap: 0.45rem; color: var(--console-text); font-size: 13px; font-weight: 600; }
+.link-settings__hot-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--console-cyan); }
+.link-settings__hot-group--reverse .link-settings__hot-dot { background: var(--el-color-success, #42d392); }
+.link-settings__hot-quick {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.45rem 0.55rem;
+  border: 1px dashed rgb(52 104 134 / 50%);
+  border-radius: 6px;
+  background: rgb(8 26 42 / 55%);
+}
+.link-settings__hot-quick-select { width: 100%; min-width: 0; }
+.link-settings__hot-placeholder {
+  margin: 0;
+  padding: 0.55rem 0.7rem;
+  border-radius: 6px;
+  background: rgb(6 20 34 / 45%);
+  color: var(--console-text-muted);
+  font-size: 12px;
+  text-align: center;
+}
+.link-settings__hot-list { display: grid; gap: 0.65rem; min-width: 0; }
 .link-settings__hot-group .link-settings__rule small { display: block; margin: 0.25rem 0; }
 .link-settings__rule { min-width: 0; padding: 0.6rem 0.75rem 0.45rem; border: 1px solid var(--console-border); border-radius: 6px; background: rgb(6 20 34 / 62%); }
-.link-settings__rule-head { display: flex; align-items: center; gap: 0.65rem; margin-bottom: 0.45rem; }
-.link-settings__row-actions { margin-left: auto; }
-.link-settings__rule-head strong { flex: 1; min-width: 0; font-weight: 600; line-height: 1.4; }
-.link-settings__hot-quick { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
-.link-settings__hot-quick-select { flex: 1 1 8rem; min-width: 0; }
-.link-settings__hot-hops { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; margin: 0.25rem 0; }
-.link-settings__hot-node { padding: 1px 6px; border: 1px solid var(--console-border); border-radius: 4px; background: var(--console-bg-elevated); color: var(--console-text); font-size: 12px; }
-.link-settings__hot-link { padding: 1px 6px; border-radius: 4px; background: color-mix(in srgb, var(--console-cyan) 16%, transparent); color: var(--console-cyan); font-size: 12px; }
-.link-settings__hot-arrow { color: var(--console-text-muted); font-size: 12px; }
-.link-settings__hot-next { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.35rem; }
+.link-settings__hot-card { display: grid; gap: 0.55rem; padding: 0.65rem 0.75rem; border-color: rgb(52 104 134 / 55%); background: rgb(7 23 38 / 72%); }
+.link-settings__rule-head { display: flex; align-items: center; gap: 0.65rem; margin-bottom: 0; }
+.link-settings__row-actions { display: inline-flex; align-items: center; gap: 0.25rem; margin-left: auto; }
+.link-settings__rule-head strong { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; line-height: 1.4; }
+.link-settings__hot-path-zone {
+  display: grid;
+  gap: 0.45rem;
+  padding: 0.5rem 0.6rem;
+  border-radius: 6px;
+  background: rgb(11 32 50 / 58%);
+}
+.link-settings__hot-hops { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; }
+.link-settings__hot-node { padding: 2px 7px; border: 1px solid rgb(100 148 178 / 40%); border-radius: 4px; background: rgb(6 20 34 / 88%); color: var(--console-text); font-size: 11.5px; line-height: 1.45; }
+.link-settings__hot-link { padding: 2px 7px; border-radius: 999px; background: color-mix(in srgb, var(--console-cyan) 16%, transparent); color: var(--console-cyan); font-size: 11.5px; font-weight: 500; line-height: 1.45; }
+.link-settings__hot-arrow { color: var(--console-text-muted); font-size: 11.5px; }
+.link-settings__hot-next { display: flex; align-items: center; gap: 0.5rem; }
 .link-settings__hot-next :deep(.el-select) { flex: 1; min-width: 0; }
+.link-settings__hot-end-note { margin: 0; color: var(--console-text-muted); font-size: 11px; line-height: 1.35; }
+.link-settings__hot-params { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.6rem; padding-top: 0.5rem; border-top: 1px dashed rgb(52 104 134 / 45%); }
+.link-settings__hot-param { display: grid; gap: 0.25rem; min-width: 0; }
+.link-settings__hot-param > span { color: var(--console-text-muted); font-size: 11px; line-height: 1.3; }
+.link-settings__hot-param :deep(.el-input-number) { width: 100%; }
 .link-settings__rule-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 0.85rem; }
 .link-settings__rule-grid :deep(.el-select) { width: 100%; }
 .link-settings__rule-wide { grid-column: 1 / -1; }
@@ -942,5 +1110,7 @@ defineExpose({ revealField })
   .link-settings__ber-scale { grid-template-columns: 1fr; }
   .link-settings__rule-grid { grid-template-columns: 1fr; }
   .link-settings__rule-wide { grid-column: auto; }
+  .link-settings__hot-quick { grid-template-columns: 1fr; }
+  .link-settings__hot-params { grid-template-columns: 1fr; }
 }
 </style>

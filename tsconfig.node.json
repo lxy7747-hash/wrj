@@ -37,6 +37,7 @@
     "src/features/situation/platform-lifecycle.ts",
     "src/features/situation/position-updates.ts",
     "src/features/situation/mission-positions.ts",
+    "src/features/situation/run-port-settings.ts",
     "src/features/situation/mission-messages.ts",
     "src/features/replays/local-replay.ts",
     "src/features/replays/replay-map-config.ts",

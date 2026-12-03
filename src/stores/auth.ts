@@ -499,6 +499,7 @@ export const useAuthStore = defineStore('auth', {
         this.principal = result.principal
         this.role = result.principal.role
         this.permissions = [...result.principal.permissions]
+        this.lastResult = result
         this.authState = 'SUCCESS'
         storePrincipal(result.principal)
       } catch { if (epoch === this.requestEpoch) this.resetToSafeEmpty() }

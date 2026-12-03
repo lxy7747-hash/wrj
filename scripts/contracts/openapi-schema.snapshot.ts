@@ -4159,6 +4159,27 @@ export const OPENAPI_SCHEMA_SNAPSHOT: Readonly<Record<string, unknown>> = Object
       }
     }
   },
+  "HotLinkChainParams": {
+    "type": [
+      "object",
+      "null"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "rateBps": {
+        "type": "number",
+        "exclusiveMinimum": 0
+      },
+      "rateMbps": {
+        "type": "number",
+        "exclusiveMinimum": 0
+      },
+      "transFrequencyHz": {
+        "type": "number",
+        "exclusiveMinimum": 0
+      }
+    }
+  },
   "ScenarioLinkSettings": {
     "type": "object",
     "additionalProperties": false,
@@ -4346,6 +4367,18 @@ export const OPENAPI_SCHEMA_SNAPSHOT: Readonly<Record<string, unknown>> = Object
                 "type": "string",
                 "minLength": 1
               }
+            }
+          },
+          "forwardParams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HotLinkChainParams"
+            }
+          },
+          "reverseParams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HotLinkChainParams"
             }
           }
         }

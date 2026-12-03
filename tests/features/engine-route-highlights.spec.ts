@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import type { EngineFrameSnapshot } from '../../src/contracts/domain-models'
-import { includesEngineSimulationTime, resolveEngineRouteLinks, resolveEngineSwitchHighlights, buildFrameRouteEvidence, resolveEngineRouteLinksWithEvidence, resolveEngineSwitchHighlightsWithEvidence } from '../../src/features/situation/engine-route-highlights'
+import type { EngineFrameSnapshot, EngineRoute } from '../../src/contracts/domain-models'
+import { deriveActiveEngineRoutes, includesEngineSimulationTime, resolveEngineRouteLinks, resolveEngineSwitchHighlights, buildFrameRouteEvidence, resolveEngineRouteLinksWithEvidence, resolveEngineSwitchHighlightsWithEvidence } from '../../src/features/situation/engine-route-highlights'
 
 const segment = (linkId: string, linkIds: string[], sourcePlatformId: string | null, sourcePort: string | null, targetPlatformId: string | null, targetPort: string | null) => ({
   linkId, linkIds, sourceName: sourcePlatformId, sourcePlatformId, sourcePort, targetName: targetPlatformId, targetPlatformId, targetPort,
@@ -91,5 +91,45 @@ describe('引擎切换前历史路由证据', () => {
     const eventFrame = frame([segment('old-current', ['L-CURRENT'], 'A', 'a-out', 'B', 'b-in')])
     const prior = [{ frameId: 6, hops: buildFrameRouteEvidence(frame([segment('old', ['L-OLD'], 'A', 'a-out', 'B', 'b-in')])) }]
     expect(resolveEngineRouteLinksWithEvidence(eventFrame, oldRoute, prior)).toMatchObject({ linkIds: ['L-CURRENT'], resolvedHops: 1 })
+  })
+
+  it('将初始热链与链式多次切换叠加推导当前生效路由，并优先排列已切换路由', () => {
+    const r1: EngineRoute = {
+      pathId: 'P0', direction: 'FORWARD', sourceName: 'A', targetName: 'B',
+      sourcePlatformId: 'A', targetPlatformId: 'B', transTypes: ['kForwardSituation'],
+      nodes: [node('A', '', 'c_band_uplink'), node('B', 'c_band_uplink', '')],
+    }
+    const r2: EngineRoute = {
+      pathId: 'P-KEEP', direction: 'REVERSE', sourceName: 'B', targetName: 'A',
+      sourcePlatformId: 'B', targetPlatformId: 'A', transTypes: ['kReturnVideo'],
+      nodes: [node('B', '', 'c_band_downlink'), node('A', 'c_band_downlink', '')],
+    }
+    const active = deriveActiveEngineRoutes([r1, r2], [
+      {
+        frameId: 10, simulationTime: 100,
+        route: {
+          ...r1, pathId: 'P1', oldPathId: 'P0',
+          oldNodes: r1.nodes,
+          nodes: [node('A', '', 'sat_link'), node('SAT', 'sat_link', 'sat_link'), node('B', 'sat_link', '')],
+          reasons: [{ linkId: 'seg-1', reasons: ['bey_switch'] }],
+        },
+      },
+      {
+        frameId: 20, simulationTime: 200,
+        route: {
+          ...r1, pathId: 'P2', oldPathId: 'P1',
+          oldNodes: [node('A', '', 'sat_link'), node('SAT', 'sat_link', 'sat_link'), node('B', 'sat_link', '')],
+          nodes: [node('A', '', 'sat_link'), node('SAT', 'sat_link', 'sat_link'), node('U1', 'sat_link', 'microwave_link'), node('B', 'microwave_link', '')],
+          reasons: [{ linkId: 'seg-2', reasons: ['ber_switch'] }],
+        },
+      },
+    ])
+    expect(active).toHaveLength(2)
+    expect(active[0]!.currentRoute.pathId).toBe('P2')
+    expect(active[0]!.initialRoute?.pathId).toBe('P0')
+    expect(active[0]!.switchCount).toBe(2)
+    expect(active[0]!.lastSwitchTime).toBe(200)
+    expect(active[1]!.currentRoute.pathId).toBe('P-KEEP')
+    expect(active[1]!.switchCount).toBe(0)
   })
 })

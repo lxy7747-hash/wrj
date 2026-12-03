@@ -1,6 +1,8 @@
 import type { ScenarioDraft, SimulationCommand } from '../../src/contracts/domain-models.js'
 import type { MissionMessageSnapshot } from '../../src/features/situation/mission-messages.js'
 import type { MissionPositionSnapshot } from '../../src/features/situation/mission-positions.js'
+import type { MissionResultRecord } from '../../src/features/results/mission-result.js'
+import type { RunPortSettings } from '../../src/features/situation/run-port-settings.js'
 
 /**
  * 真实执行器只在引擎确认接收后才允许投影切换状态；START/STOP 仍分别由启动和进程树清理负责。
@@ -52,6 +54,7 @@ export interface MissionSafetyStatus {
 }
 
 export interface MissionExecution {
+  readArchivedPorts?(record: MissionResultRecord): Promise<RunPortSettings | undefined>
   readonly maxParallelTasks?: number
   start(draft: ScenarioDraft, runId: string, taskId?: string): Promise<MissionProcess>
   safetyStatus?(taskId?: string): MissionSafetyStatus | null

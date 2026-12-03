@@ -473,9 +473,28 @@ export const useRuntimeQualityStore = defineStore('runtime-quality', () => {
       simulationTime: frame.simulationTime, status: link.status, gxbDb: link.quality.gxbDb, ber: link.quality.ber, receivedPowerDbm: link.quality.rxPowerDbm }))
     const meta = { frameId: frame.frameId, simulationTime: frame.simulationTime }
     engineEvents.value = [...engineEvents.value, ...frame.events.map(event => ({ ...meta, event }))].slice(-200)
-    // 接收切换事件帧时冻结前后路径解析：事件帧优先，缺旧段回退同 run/epoch 事件前最近证据，歧义即止不回捞。
-    const frozenSwitches = frame.routing.switches.map(route => ({ ...meta, route,
-      resolution: resolveEngineSwitchHighlightsWithEvidence(frame, route.oldNodes, route.nodes, routeEvidenceHistory) }))
+    // 接收切换事件帧时冻结前后路径解析与触发段指标：事件帧优先，缺旧段回退同 run/epoch 事件前最近证据，歧义即止不回捞。
+    const frozenSwitches = frame.routing.switches.map(route => {
+      const reasonLinkIds = new Set(route.reasons.map(reason => reason.linkId).filter((id): id is string => Boolean(id)))
+      const routeNodeIds = new Set([
+        route.sourcePlatformId,
+        route.targetPlatformId,
+        ...route.oldNodes.map(node => node.platformId),
+        ...route.nodes.map(node => node.platformId),
+      ].filter((id): id is string => Boolean(id)))
+      const relevantLinks = frame.links.filter(seg =>
+        reasonLinkIds.has(seg.linkId)
+        || seg.linkIds.some(id => reasonLinkIds.has(id))
+        || (Boolean(seg.sourcePlatformId) && Boolean(seg.targetPlatformId)
+          && routeNodeIds.has(seg.sourcePlatformId!) && routeNodeIds.has(seg.targetPlatformId!)),
+      )
+      return {
+        ...meta,
+        route,
+        resolution: resolveEngineSwitchHighlightsWithEvidence(frame, route.oldNodes, route.nodes, routeEvidenceHistory),
+        ...(relevantLinks.length ? { frameLinks: relevantLinks } : {}),
+      }
+    })
     engineSwitches.value = [...engineSwitches.value, ...frozenSwitches].slice(-200)
     for (const route of frame.initRouting ?? []) {
       if (route.pathId) knownRoutesByPathId.set(route.pathId, { direction: route.direction, sourcePlatformId: route.sourcePlatformId, targetPlatformId: route.targetPlatformId })

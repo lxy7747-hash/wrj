@@ -1,7 +1,7 @@
 import { LOCAL_REPLAY } from '../local-replay'
 import { LOCAL_REPORT } from '../local-report'
-import latest from './websocket-latest.json'
-import alarm from './websocket-new/fream_chenge3.json'
+import latest from './websocket-latest.json' with { type: 'json' }
+import alarm from './websocket-new/fream_chenge3.json' with { type: 'json' }
 import { adaptEngineFrameSnapshot } from '../../../src/features/data-exchange/engine-frame-snapshot'
 import type { EngineReplaySnapshot } from '../../../src/features/replays/engine-replay'
 import type { MissionResultSnapshot } from '../../../src/features/results/mission-result'
