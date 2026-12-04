@@ -879,9 +879,60 @@ function inspectHotLinks(value: unknown, links: unknown, errors: ValidationIssue
       }
       params.forEach((entry: unknown, index) => {
         if (entry === null || entry === undefined) return
-        if (!isClosedObject(entry, [], ['rateBps', 'rateMbps', 'transFrequencyHz'])) {
+        if (!isClosedObject(entry, [], ['traffics', 'trafficTypes', 'dataVolumeBits', 'rateBps', 'rateMbps', 'transFrequencyHz'])) {
           addError(errors, 'HOT_LINKS_INVALID', '热链参数项结构不正确。', `linkSettings.hotLinks.${paramsKey}[${index}]`)
           return
+        }
+        const allowedTypes = direction === 'FORWARD'
+          ? new Set(['kForwardSituation', 'kForwardTarget'])
+          : new Set(['kReturnReconVideo', 'kReturnReconStatus'])
+        const typeMessage = direction === 'FORWARD' ? '前向热链业务类型仅支持态势信息或目标指令。' : '返向热链业务类型仅支持侦察信息或状态信息。'
+        if (Object.hasOwn(entry, 'traffics') && entry.traffics !== undefined) {
+          if (!Array.isArray(entry.traffics) || entry.traffics.length === 0) {
+            addError(errors, 'HOT_LINK_TRAFFIC_TYPE_INVALID', '热链业务列表至少需要 1 项。', `linkSettings.hotLinks.${paramsKey}[${index}].traffics`)
+          } else {
+            const seenTypes = new Set<string>()
+            entry.traffics.forEach((item: unknown, itemIndex) => {
+              const itemPath = `linkSettings.hotLinks.${paramsKey}[${index}].traffics[${itemIndex}]`
+              if (!isClosedObject(item, ['trafficType'], ['dataVolumeBits', 'transFrequencyHz', 'rateBps'])) {
+                addError(errors, 'HOT_LINKS_INVALID', '热链业务项结构不正确。', itemPath)
+                return
+              }
+              if (typeof item.trafficType !== 'string' || !allowedTypes.has(item.trafficType)) {
+                addError(errors, 'HOT_LINK_TRAFFIC_TYPE_INVALID', typeMessage, `${itemPath}.trafficType`)
+              } else if (seenTypes.has(item.trafficType)) {
+                addError(errors, 'HOT_LINK_TRAFFIC_TYPE_DUPLICATED', '同一条热链内不能配置重复的业务类型。', `${itemPath}.trafficType`)
+              } else {
+                seenTypes.add(item.trafficType)
+              }
+              if (Object.hasOwn(item, 'dataVolumeBits') && item.dataVolumeBits !== undefined && (!isFiniteNumber(item.dataVolumeBits, 0) || item.dataVolumeBits <= 0)) {
+                addError(errors, 'HOT_LINK_DATA_VOLUME_INVALID', '热链数据量必须大于 0 bit。', `${itemPath}.dataVolumeBits`)
+              }
+              if (Object.hasOwn(item, 'transFrequencyHz') && item.transFrequencyHz !== undefined && (!isFiniteNumber(item.transFrequencyHz, 0) || item.transFrequencyHz <= 0)) {
+                addError(errors, 'HOT_LINK_FREQUENCY_INVALID', '热链传输频次必须大于 0 次/秒。', `${itemPath}.transFrequencyHz`)
+              }
+              if (Object.hasOwn(item, 'rateBps') && item.rateBps !== undefined && (!isFiniteNumber(item.rateBps, 0) || item.rateBps <= 0)) {
+                addError(errors, 'HOT_LINK_RATE_INVALID', '热链速率必须大于 0 bit/s。', `${itemPath}.rateBps`)
+              }
+            })
+          }
+        }
+        if (Object.hasOwn(entry, 'trafficTypes') && entry.trafficTypes !== undefined) {
+          const validTypes = Array.isArray(entry.trafficTypes)
+            && entry.trafficTypes.length > 0
+            && entry.trafficTypes.every(item => typeof item === 'string' && allowedTypes.has(item))
+            && new Set(entry.trafficTypes).size === entry.trafficTypes.length
+          if (!validTypes) {
+            addError(
+              errors,
+              'HOT_LINK_TRAFFIC_TYPE_INVALID',
+              typeMessage,
+              `linkSettings.hotLinks.${paramsKey}[${index}].trafficTypes`,
+            )
+          }
+        }
+        if (Object.hasOwn(entry, 'dataVolumeBits') && entry.dataVolumeBits !== undefined && (!isFiniteNumber(entry.dataVolumeBits, 0) || entry.dataVolumeBits <= 0)) {
+          addError(errors, 'HOT_LINK_DATA_VOLUME_INVALID', '热链数据量必须大于 0 bit。', `linkSettings.hotLinks.${paramsKey}[${index}].dataVolumeBits`)
         }
         if (Object.hasOwn(entry, 'rateBps') && entry.rateBps !== undefined && (!isFiniteNumber(entry.rateBps, 0) || entry.rateBps <= 0)) {
           addError(errors, 'HOT_LINK_RATE_INVALID', '热链速率必须大于 0 bit/s。', `linkSettings.hotLinks.${paramsKey}[${index}].rateBps`)
@@ -1850,6 +1901,16 @@ export function inspectScenarioConfig(value: unknown, mode: 'read' | 'write' = '
       ? (value.deviceParameters as { commPorts?: Record<string, Record<string, unknown>> }).commPorts
       : undefined
     if (linkIds.size !== value.links.length) addError(errors, 'LINK_ID_DUPLICATED', '链路 ID 不允许为空或重复。', 'links')
+    if (mode === 'write') {
+      const laserIndices = value.links
+        .map((link, index) => (typeof link === 'object' && link !== null && (link as { type?: unknown }).type === 'LASER' ? index : -1))
+        .filter(index => index >= 0)
+      if (laserIndices.length > 1) {
+        for (const duplicateIndex of laserIndices.slice(1)) {
+          addError(errors, 'LASER_LINK_LIMIT_EXCEEDED', '每个场景最多只能配置 1 条激光链路。', `links[${duplicateIndex}]`)
+        }
+      }
+    }
     value.links.forEach((link, index) => {
       inspectLink(link, index, platformIds, errors, mode)
       if (mode === 'write' && typeof link === 'object' && link !== null && Array.isArray(value.platforms)) {

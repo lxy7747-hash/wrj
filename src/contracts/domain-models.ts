@@ -260,9 +260,28 @@ export interface ScenarioLinkSettings {
   /** 热链配置（全局）；缺省表示未配置，由用户显式添加。 */
   hotLinks?: HotLinkSettings;
 }
-/** 单条热链的可选业务覆盖参数；留空沿用链路显式方向速率/默认 16000000 bit/s 及业务配置的传输频次。 */
+/** link_calc traffic_type 允许的业务类型标识（前向：态势/目标；返向：侦察/状态）。 */
+export type HotLinkTrafficType =
+  | 'kForwardSituation'
+  | 'kForwardTarget'
+  | 'kReturnReconVideo'
+  | 'kReturnReconStatus';
+/** 单条热链内的一条业务配置，与 link_calc traffic_type 单项一一对应；同一热链内 trafficType 不可重复。 */
+export interface HotLinkTrafficItem {
+  trafficType: HotLinkTrafficType;
+  dataVolumeBits?: number;
+  transFrequencyHz?: number;
+  rateBps?: number;
+}
+/** 单条热链的可选业务覆盖参数；支持多条不重复业务（traffics），并兼容旧版标量覆盖字段。 */
 export interface HotLinkChainParams {
-  /** 热链业务速率（bit/s），直接写入 link_calc traffic_type.rate_bps。 */
+  /** 按业务类型独立配置的业务列表，直接写入 link_calc traffic_type。 */
+  traffics?: HotLinkTrafficItem[];
+  /** 兼容旧版：热链承载的业务类型列表。 */
+  trafficTypes?: HotLinkTrafficType[];
+  /** 兼容旧版：单次传输数据量（bit）。 */
+  dataVolumeBits?: number;
+  /** 兼容旧版：热链业务速率（bit/s）。 */
   rateBps?: number;
   /** 兼容旧版按 Mbit/s 保存的热链速率。 */
   rateMbps?: number;

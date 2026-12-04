@@ -44,7 +44,7 @@ import SeaAreaMapPicker from '../../components/scenarios/SeaAreaMapPicker.vue'
 import JammerEditorDialog from '../../components/scenarios/JammerEditorDialog.vue'
 import NativeEsmEditor, { NATIVE_ESM_PROBE_DEFAULTS } from '../../components/scenarios/NativeEsmEditor.vue'
 import { SCENARIO_BASIC_DEFAULTS, scenarioPlatformLabel } from '../../features/scenarios/scenario-basic'
-import { readDeviceParameters, TEMPLATE_PLATFORM_TYPES, templatePortAntennaName } from '../../features/scenarios/template-defaults'
+import { readDeviceParameters, TEMPLATE_PLATFORM_TYPES, templatePlatformType, templatePortAntennaName } from '../../features/scenarios/template-defaults'
 import { fieldValidationMessage } from '../../features/scenarios/validation-fields'
 import { formatValidationFieldLabel, formatValidationIssueMessage } from '../../features/scenarios/validation-field-labels'
 
@@ -344,6 +344,23 @@ function withPortInheritance(config: Pick<ScenarioConfig, 'deviceParameters' | '
   return overwriteLegacyLinkFromPorts(config, link)
 }
 
+const laserLimitReached = computed(() => {
+  if (!draft.value) return false
+  return draft.value.config.links.some((link, index) => link.type === 'LASER' && index !== editingLinkIndex.value)
+})
+
+function laserEndpointIssue(platforms: readonly Platform[], link: Pick<Link, 'type' | 'sourcePlatformId' | 'targetPlatformId'>): string | null {
+  if (link.type !== 'LASER') return null
+  const uavCount = platforms.filter(platform => templatePlatformType(platform) === 'MISSION_UAV_PLATFORM').length
+  if (uavCount < 2) return '激光链路仅支持无人机之间互联，请至少配置 2 个无人机节点。'
+  const source = platforms.find(platform => platform.id === link.sourcePlatformId)
+  const target = platforms.find(platform => platform.id === link.targetPlatformId)
+  const valid = source !== undefined && target !== undefined && source.id !== target.id
+    && templatePlatformType(source) === 'MISSION_UAV_PLATFORM'
+    && templatePlatformType(target) === 'MISSION_UAV_PLATFORM'
+  return valid ? null : '激光链路仅支持无人机之间互联。'
+}
+
 function resolveEditorLinkPorts(link: Link) {
   if (!draft.value) return null
   const config = draft.value.config
@@ -374,6 +391,11 @@ function validateLinkFields(link: Link, demand?: InformationDemand | null): Vali
     && [link.sourcePlatformId, link.targetPlatformId, link.relayPlatformId].includes(platform.id))) {
     for (const fieldPath of ['sourcePlatformId', 'targetPlatformId']) issues.push({ severity: 'ERROR',
       code: 'SATELLITE_ENDPOINT_REQUIRED', fieldPath, message: '卫星链路的一端或中继须选择通信卫星。' })
+  }
+  const laserIssue = laserEndpointIssue(config.platforms, link)
+  if (laserIssue) {
+    for (const fieldPath of ['sourcePlatformId', 'targetPlatformId']) issues.push({ severity: 'ERROR',
+      code: 'LASER_ENDPOINT_UAV_ONLY', fieldPath, message: laserIssue })
   }
   if (linkFrequencyBelowMinimum.value) issues.unshift({ severity: 'ERROR', code: 'LINK_FREQUENCY_INVALID', fieldPath: 'frequency', message: '链路频率必须大于 0 MHz。' })
   if (linkBandwidthBelowMinimum.value) issues.unshift({ severity: 'ERROR', code: 'LINK_BANDWIDTH_INVALID', fieldPath: 'bandwidth', message: '链路带宽必须大于 0 MHz。' })
@@ -901,6 +923,13 @@ async function applyLinkEditor(linkEditor: Link, demand?: InformationDemand): Pr
     && (platform.id === linkEditor.sourcePlatformId || platform.id === linkEditor.targetPlatformId || platform.id === linkEditor.relayPlatformId)
   ))) {
     return showEditorValidationMessage('卫星链路的一端或中继须选择通信卫星。')
+  }
+  if (linkEditor.type === 'LASER' && laserLimitReached.value) {
+    return showEditorValidationMessage('每个场景最多只能配置 1 条激光链路。')
+  }
+  const laserIssue = laserEndpointIssue(draft.value.config.platforms, linkEditor)
+  if (laserIssue) {
+    return showEditorValidationMessage(laserIssue)
   }
   const editedLink = withPortInheritance(draft.value.config, structuredClone(toRaw(linkEditor)))
   if (editedLink.inheritPortParameters && editedLink.parameterSource?.fields.some(field => isPlatformPortLinkField(editedLink.type, field))) {
@@ -2103,7 +2132,7 @@ onMounted(() => {
                     @update:model-value="setLinkEnabled(row, $event)" />
                 </template></el-table-column>
                 <el-table-column label="发送端" min-width="150" show-overflow-tooltip>
-                  <template #default="{ row }"><span class="scenario-cell-primary">{{ scenarioPlatformLabel(draft.config.platforms, row.sourcePlatformId, showIds) }}</span></template>
+                  <template #default="{ row }"><span class="scenario-cell-primary">{{ row.type === 'LASER' ? '无人机' : scenarioPlatformLabel(draft.config.platforms, row.sourcePlatformId, showIds) }}</span></template>
                 </el-table-column>
                 <el-table-column label="中继节点" min-width="140" show-overflow-tooltip>
                   <template #default="{ row }">
@@ -2113,7 +2142,7 @@ onMounted(() => {
                   </template>
                 </el-table-column>
                 <el-table-column label="接收端" min-width="150" show-overflow-tooltip>
-                  <template #default="{ row }"><span class="scenario-cell-primary">{{ scenarioPlatformLabel(draft.config.platforms, row.targetPlatformId, showIds) }}</span></template>
+                  <template #default="{ row }"><span class="scenario-cell-primary">{{ row.type === 'LASER' ? '无人机' : scenarioPlatformLabel(draft.config.platforms, row.targetPlatformId, showIds) }}</span></template>
                 </el-table-column>
                 <el-table-column label="频率（MHz）" min-width="110">
                   <template #default="{ row }"><span class="scenario-num-cell">{{ effectiveLinkFromPorts(draft.config, row).frequency }}</span></template>
@@ -2123,7 +2152,10 @@ onMounted(() => {
                 </el-table-column>
                 <el-table-column label="方向" width="84" align="center">
                   <template #default="{ row }">
-                    <span class="scenario-dir-pill" :class="row.direction === 'REVERSE' ? 'is-reverse' : 'is-forward'">{{ linkDirectionLabels[row.direction] }}</span>
+                    <span
+                      class="scenario-dir-pill"
+                      :class="row.type === 'LASER' ? 'is-bidirectional' : row.direction === 'REVERSE' ? 'is-reverse' : 'is-forward'"
+                    >{{ row.type === 'LASER' ? '双向' : linkDirectionLabels[row.direction] }}</span>
                   </template>
                 </el-table-column>
                 <el-table-column label="方向速率" min-width="118">
@@ -2348,6 +2380,7 @@ onMounted(() => {
       :platforms="draft?.config.platforms ?? []"
       :resolve-port-parameters="resolveEditorLinkPorts"
       :link-type-options="linkTypeOptions"
+      :laser-limit-reached="laserLimitReached"
       :link-direction-labels="linkDirectionLabels"
       :minimum-step="LINK_MHZ_MINIMUM_STEP"
       :demand="linkBusiness"
@@ -2776,6 +2809,12 @@ onMounted(() => {
   color: #c4b5fd;
   background: rgba(109, 40, 217, 0.2);
   border-color: rgba(167, 139, 250, 0.34);
+}
+
+.scenario-dir-pill.is-bidirectional {
+  color: #5eead4;
+  background: rgba(13, 148, 136, 0.2);
+  border-color: rgba(45, 212, 191, 0.34);
 }
 
 .scenario-row-actions {

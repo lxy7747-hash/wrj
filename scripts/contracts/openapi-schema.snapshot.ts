@@ -4166,6 +4166,58 @@ export const OPENAPI_SCHEMA_SNAPSHOT: Readonly<Record<string, unknown>> = Object
     ],
     "additionalProperties": false,
     "properties": {
+      "traffics": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "trafficType"
+          ],
+          "properties": {
+            "trafficType": {
+              "type": "string",
+              "enum": [
+                "kForwardSituation",
+                "kForwardTarget",
+                "kReturnReconVideo",
+                "kReturnReconStatus"
+              ]
+            },
+            "dataVolumeBits": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "transFrequencyHz": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "rateBps": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          }
+        }
+      },
+      "trafficTypes": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "enum": [
+            "kForwardSituation",
+            "kForwardTarget",
+            "kReturnReconVideo",
+            "kReturnReconStatus"
+          ]
+        }
+      },
+      "dataVolumeBits": {
+        "type": "number",
+        "exclusiveMinimum": 0
+      },
       "rateBps": {
         "type": "number",
         "exclusiveMinimum": 0

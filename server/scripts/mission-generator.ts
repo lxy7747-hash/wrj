@@ -977,7 +977,8 @@ function traffic(
 ): Traffic {
   const names = { '态势信息': 'kForwardSituation', '目标指令': 'kForwardTarget', '侦察信息': 'kReturnReconVideo', '状态信息': 'kReturnReconStatus' } as const
   const linkById = new Map(enabledLinks.map(link => [link.id, link]))
-  const grouped = new Map<string, { forward: TrafficRecord[]; return: TrafficRecord[] }>()
+  type DedupeSlot = { record: TrafficRecord; boundToHotChain: boolean }
+  const grouped = new Map<string, { forward: Map<string, DedupeSlot>; return: Map<string, DedupeSlot> }>()
   config.informationDemand.forEach((demand, index) => {
     const excluded = laserOnlyTargets.get(index)
     if (excluded === 'ALL') return
@@ -998,21 +999,100 @@ function traffic(
       : demand.destinationPlatformIds.filter((_target, targetIndex) => !excluded?.has(targetIndex))
     targets.forEach(target => {
       if (!target) return
-      const current = grouped.get(target) ?? { forward: [], return: [] }
+      const current = grouped.get(target) ?? { forward: new Map<string, DedupeSlot>(), return: new Map<string, DedupeSlot>() }
       const matched = findMatchedHotChain(linkById, hot, direction, target)
+      const hotVolume = matched?.params?.dataVolumeBits
+      const dataVolumeBits = typeof hotVolume === 'number' && Number.isFinite(hotVolume) && hotVolume > 0
+        ? Math.round(hotVolume)
+        : Math.round(demand.volumeMb * 8_000_000)
       const hotFreq = matched?.params?.transFrequencyHz
       const transFreq = typeof hotFreq === 'number' && Number.isFinite(hotFreq) && hotFreq > 0 ? hotFreq : demand.frequencyHz
-      const record = {
+      const record: TrafficRecord = {
         traffice_type: name,
-        data_volume_bits: Math.round(demand.volumeMb * 8_000_000),
+        data_volume_bits: dataVolumeBits,
         trans_freq: transFreq,
         rate_bps: hotLinkRateBps(enabledLinks, matched, direction, target, demand.linkId),
       }
-      ;(direction === 'REVERSE' ? current.return : current.forward).push(record)
+      const boundToHotChain = Boolean(demand.linkId && matched?.chain.includes(demand.linkId))
+      const bucket = direction === 'REVERSE' ? current.return : current.forward
+      const existing = bucket.get(name)
+      // 同一平台同一方向同一业务类型只保留一条；绑定在命中热链上的业务优先于全局或非热链单链路业务。
+      if (!existing || (boundToHotChain && !existing.boundToHotChain)) {
+        bucket.set(name, { record, boundToHotChain })
+      }
       grouped.set(target, current)
     })
   })
-  return [...grouped].map(([platform, value]) => ({ [platform]: value }))
+  // 若某条热链显式配置了业务列表（traffics）或业务类型（trafficTypes），则按所配项精确输出该无人机对应方向的 traffic_type 条目。
+  for (const [direction, chains, paramsList] of [
+    ['FORWARD', hot.forward, hot.forwardParams],
+    ['REVERSE', hot.reverse, hot.reverseParams],
+  ] as const) {
+    const handledTargets = new Set<string>()
+    chains.forEach((chainIds, index) => {
+      const endpointId = direction === 'REVERSE' ? chainIds[0] : chainIds.at(-1)
+      const endpoint = endpointId ? linkById.get(endpointId) : undefined
+      const target = endpoint ? (direction === 'REVERSE' ? endpoint.sourcePlatformId : endpoint.targetPlatformId) : undefined
+      if (!target || handledTargets.has(target)) return
+      handledTargets.add(target)
+      const params = paramsList?.[index]
+      const configuredTraffics = params?.traffics
+      const configuredTypes = params?.trafficTypes
+      if (!configuredTraffics?.length && !configuredTypes?.length) return
+      const current = grouped.get(target) ?? { forward: new Map<string, DedupeSlot>(), return: new Map<string, DedupeSlot>() }
+      const previous = direction === 'REVERSE' ? current.return : current.forward
+      const nextBucket = new Map<string, DedupeSlot>()
+      const matched = { chain: chainIds, params }
+      const fallbackRateBps = hotLinkRateBps(enabledLinks, matched, direction, target)
+      if (configuredTraffics?.length) {
+        for (const item of configuredTraffics) {
+          if (nextBucket.has(item.trafficType)) continue
+          const existingRecord = previous.get(item.trafficType)?.record
+          const defaultBits = item.trafficType === 'kReturnReconVideo' ? 4096 : 256
+          const defaultFreq = item.trafficType === 'kForwardTarget' || item.trafficType === 'kReturnReconStatus' ? 10 : 5
+          const dataVolumeBits = typeof item.dataVolumeBits === 'number' && Number.isFinite(item.dataVolumeBits) && item.dataVolumeBits > 0
+            ? Math.round(item.dataVolumeBits)
+            : (existingRecord?.data_volume_bits ?? defaultBits)
+          const transFreq = typeof item.transFrequencyHz === 'number' && Number.isFinite(item.transFrequencyHz) && item.transFrequencyHz > 0
+            ? item.transFrequencyHz
+            : (existingRecord?.trans_freq ?? defaultFreq)
+          const rateBps = typeof item.rateBps === 'number' && Number.isFinite(item.rateBps) && item.rateBps > 0
+            ? Math.round(item.rateBps)
+            : fallbackRateBps
+          nextBucket.set(item.trafficType, {
+            record: { traffice_type: item.trafficType, data_volume_bits: dataVolumeBits, trans_freq: transFreq, rate_bps: rateBps },
+            boundToHotChain: true,
+          })
+        }
+      } else if (configuredTypes?.length) {
+        const hotVolume = params?.dataVolumeBits
+        const hotFreq = params?.transFrequencyHz
+        for (const trafficType of configuredTypes) {
+          const existingRecord = previous.get(trafficType)?.record
+          const defaultBits = trafficType === 'kReturnReconVideo' ? 4096 : 256
+          const dataVolumeBits = typeof hotVolume === 'number' && Number.isFinite(hotVolume) && hotVolume > 0
+            ? Math.round(hotVolume)
+            : (existingRecord?.data_volume_bits ?? defaultBits)
+          const transFreq = typeof hotFreq === 'number' && Number.isFinite(hotFreq) && hotFreq > 0
+            ? hotFreq
+            : (existingRecord?.trans_freq ?? 5)
+          nextBucket.set(trafficType, {
+            record: { traffice_type: trafficType, data_volume_bits: dataVolumeBits, trans_freq: transFreq, rate_bps: fallbackRateBps },
+            boundToHotChain: true,
+          })
+        }
+      }
+      if (direction === 'REVERSE') current.return = nextBucket
+      else current.forward = nextBucket
+      grouped.set(target, current)
+    })
+  }
+  return [...grouped].map(([platform, value]) => ({
+    [platform]: {
+      forward: [...value.forward.values()].map(entry => entry.record),
+      return: [...value.return.values()].map(entry => entry.record),
+    },
+  }))
 }
 function jammerValues(config: ScenarioDraft['config'], uiExtensions: ScenarioDraft['uiExtensions']): Jammer[] {
   const enabled = config.jammingEnabled ?? false

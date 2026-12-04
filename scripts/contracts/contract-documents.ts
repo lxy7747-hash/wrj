@@ -489,6 +489,8 @@ const EXPECTED_COMPONENT_SCHEMA_LITERALS = Object.freeze([
   ['#/components/schemas/Link/properties/txPolarization/enum', ['vertical','horizontal']],
   ['#/components/schemas/Link/properties/rxPolarization/enum', ['vertical','horizontal']],
   ['#/components/schemas/LaserLinkParameters/properties/modulation/const', 'OOK'],
+  ['#/components/schemas/HotLinkChainParams/properties/traffics/items/properties/trafficType/enum', ['kForwardSituation','kForwardTarget','kReturnReconVideo','kReturnReconStatus']],
+  ['#/components/schemas/HotLinkChainParams/properties/trafficTypes/items/enum', ['kForwardSituation','kForwardTarget','kReturnReconVideo','kReturnReconStatus']],
   ['#/components/schemas/ScenarioLinkSettings/properties/linkCalc/properties/channelEncodingScheme/enum', [-1,0,5,6.5,3.5,8]],
   ['#/components/schemas/Platform/properties/type/enum', ['REAR_COMMAND_NODE','FORWARD_RELAY_NODE','GROUND_CLUSTER_COMMAND_NODE','AIRBORNE_MISSION_CLUSTER','COMMUNICATION_SATELLITE','GROUND_JAMMER_DETECTION_STATION','AIRBORNE_JAMMER_PLATFORM']],
   ['#/components/schemas/Platform/properties/satelliteType/enum', ['TIANTONG','SHENTONG']],

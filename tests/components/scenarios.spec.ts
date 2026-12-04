@@ -2267,7 +2267,9 @@ describe('P2-1 场景管理页面', () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     const scenario = useScenarioStore(pinia)
-    scenario.$patch({ draft: draft(), panelState: 'SUCCESS' })
+    const initialDraft = draft()
+    // 先检查列表对现有激光链路隐藏具体机号，仅显示“无人机”
+    scenario.$patch({ draft: initialDraft, panelState: 'SUCCESS' })
     const wrapper = mount(ScenariosPage, {
       attachTo: document.body,
       global: {
@@ -2279,6 +2281,28 @@ describe('P2-1 场景管理页面', () => {
     await wrapper.get('#tab-links').trigger('click')
     await nextTick()
     expect(wrapper.text()).toContain('已配置 5 / 5 类')
+    const laserRow = wrapper.findAll('[data-testid="link-table"] tbody tr').find(row => row.text().includes('激光'))
+    expect(laserRow?.text()).toContain('无人机')
+    expect(laserRow?.text()).toContain('双向')
+    expect(laserRow?.text()).not.toContain('后方指挥节点')
+    expect(laserRow?.text()).not.toContain('高空前出中继节点')
+
+    // 已有 1 条激光链路时，新增链路弹框禁用激光类型选项
+    await wrapper.get('[data-testid="add-link"]').trigger('click')
+    await flushPromises()
+    const laserOptionWhenFull = wrapper.findAllComponents({ name: 'ElOption' }).find(opt => opt.props('value') === 'LASER')
+    expect(laserOptionWhenFull?.props('disabled')).toBe(true)
+    document.querySelector<HTMLElement>('[data-testid="cancel-link"]')!.click()
+    await flushPromises()
+
+    // 删除现有激光链路后再新增唯一的一条激光链路（自动绑定无人机节点，不展示具体机号下拉）
+    const existingLaserIndex = scenario.draft!.config.links.findIndex(link => link.type === 'LASER')
+    await wrapper.get(`[data-testid="delete-link-${existingLaserIndex}"]`).trigger('click')
+    await nextTick()
+    ElMessage.closeAll()
+    await flushPromises()
+    messageSpy.mockClear()
+
     const originalCount = scenario.draft!.config.links.length
     await wrapper.get('[data-testid="add-link"]').trigger('click')
     await flushPromises()
@@ -2291,10 +2315,11 @@ describe('P2-1 场景管理页面', () => {
     document.querySelector<HTMLElement>('[data-testid="link-enabled"]')!.click()
     select('link-type').vm.$emit('update:modelValue', 'LASER')
     select('link-type').vm.$emit('change', 'LASER')
-    select('link-source').vm.$emit('update:modelValue', 'CMD-01')
-    select('link-target').vm.$emit('update:modelValue', 'UAV-01')
-    select('link-direction').vm.$emit('update:modelValue', 'REVERSE')
     await nextTick()
+    expect(document.querySelector('[data-testid="link-source"]')).toBeNull()
+    expect(document.querySelector('[data-testid="link-target"]')).toBeNull()
+    expect(document.querySelector('[data-testid="link-direction"]')).toBeNull()
+    expect(document.querySelector('[data-testid="laser-endpoint-summary"]')?.textContent).toContain('无人机 ↔ 无人机')
     expect(inputNumber('link-frequency').props()).toMatchObject({ step: LINK_MHZ_MINIMUM_STEP })
     expect(inputNumber('link-frequency').props('min')).toBeLessThan(0)
     expect(inputNumber('link-bandwidth').props()).toMatchObject({ step: LINK_MHZ_MINIMUM_STEP })
@@ -2326,18 +2351,17 @@ describe('P2-1 场景管理页面', () => {
 
     expect(scenario.draft?.config.links).toHaveLength(originalCount + 1)
     expect(scenario.draft?.config.links.at(-1)?.enabled).toBe(false)
-    expect(scenario.draft?.config.links.find(link => link.type === 'LASER')?.enabled).toBeUndefined()
     expect(scenario.draft?.config.links.at(-1)).toMatchObject({
       id: 'L-CFG-001',
       type: 'LASER',
-      sourcePlatformId: 'CMD-01',
-      targetPlatformId: 'UAV-01',
+      sourcePlatformId: 'UAV-01',
+      targetPlatformId: 'AIR-01',
       frequency: 193500000,
       modulation: 'BPSK',
-      direction: 'REVERSE',
+      direction: 'FORWARD',
     })
-    expect(scenario.draft?.config.platforms[0]?.linkIds).toContain('L-CFG-001')
-    expect(scenario.draft?.config.platforms[1]?.linkIds).toContain('L-CFG-001')
+    expect(scenario.draft?.config.platforms.find(platform => platform.id === 'UAV-01')?.linkIds).toContain('L-CFG-001')
+    expect(scenario.draft?.config.platforms.find(platform => platform.id === 'AIR-01')?.linkIds).toContain('L-CFG-001')
     expect(messageSpy).toHaveBeenCalledExactlyOnceWith('链路已新增，保存草稿后生效。')
     expect(document.querySelector('.el-message--success')?.textContent).toContain('链路已新增，保存草稿后生效。')
     expect(wrapper.find('.platform-feedback').exists()).toBe(false)

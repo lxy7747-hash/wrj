@@ -14,6 +14,7 @@ import { changeBusinessDirection } from '../../features/scenarios/business-defau
 import { fieldValidationMessage } from '../../features/scenarios/validation-fields'
 import BusinessEditorDialog from './BusinessEditorDialog.vue'
 import { scenarioPlatformLabel } from '../../features/scenarios/scenario-basic'
+import { templatePlatformType } from '../../features/scenarios/template-defaults'
 
 type LinkTypeOption = { value: LinkType, label: string }
 
@@ -27,6 +28,7 @@ const props = defineProps<{
   locked: boolean
   platforms: readonly Platform[]
   linkTypeOptions: readonly LinkTypeOption[]
+  laserLimitReached?: boolean
   linkDirectionLabels: Record<Link['direction'], string>
   minimumStep: number
   demand?: InformationDemand | null
@@ -59,8 +61,21 @@ type EditableLink = Omit<Link, 'frequency' | 'bandwidth' | 'txPower' | 'dataRate
 
 const editor = ref<EditableLink | null>(null)
 const business = ref<InformationDemand | null>(null)
-const laserSwitchFields = [...Object.keys(linkTypeDefaults('LASER')), 'txPolarization', 'rxPolarization', 'inheritPortParameters'] as (keyof EditableLink)[]
+const laserSwitchFields = [...Object.keys(linkTypeDefaults('LASER')), 'txPolarization', 'rxPolarization', 'inheritPortParameters', 'sourcePlatformId', 'targetPlatformId'] as (keyof EditableLink)[]
 let beforeLaser: EditableLink | null = null
+const laserUavPlatforms = computed(() => props.platforms.filter(platform => templatePlatformType(platform) === 'MISSION_UAV_PLATFORM'))
+const hasEnoughLaserUavs = computed(() => laserUavPlatforms.value.length >= 2)
+/** 激光链路仅支持无人机之间互联，底层自动绑定两个不同无人机节点，不向操作员暴露具体机号。 */
+function ensureLaserEndpoints(target: EditableLink): void {
+  const uavs = laserUavPlatforms.value
+  if (uavs.length < 2) return
+  const uavIds = new Set(uavs.map(platform => platform.id))
+  if (uavIds.has(target.sourcePlatformId) && uavIds.has(target.targetPlatformId) && target.sourcePlatformId !== target.targetPlatformId) {
+    return
+  }
+  target.sourcePlatformId = uavs[0]!.id
+  target.targetPlatformId = uavs[1]!.id
+}
 /** 用于区分“打开弹框回显方向”和“用户实际切换方向”，避免回显时误改业务信息类型。 */
 let lastDirection: Link['direction'] | undefined
 const validationTick = ref(0)
@@ -244,13 +259,14 @@ function changeType(type: LinkType): void {
   if (type === 'DATALINK') editor.value.band ??= 'C'
   else delete editor.value.band
   if (type === 'LASER') {
-    if (props.resolvePortParameters) beforeLaser = structuredClone(toRaw(editor.value))
+    beforeLaser = structuredClone(toRaw(editor.value))
     // 采用 1112 lazer_link 缺省参数集（含 EIRP 20 / G-T 15 / 噪声 5）；光学口径、脉宽与 OOK 为可选扩展，切入时不强制填写。
     delete editor.value.laser
     delete editor.value.txPolarization
     delete editor.value.rxPolarization
     delete editor.value.inheritPortParameters
     Object.assign(editor.value, linkTypeDefaults('LASER'))
+    ensureLaserEndpoints(editor.value)
     return
   }
   if (beforeLaser) {
@@ -279,6 +295,11 @@ function applyTypeDefaults(): void {
 
 const fiber = computed(() => editor.value?.type === 'FIBER')
 const laser = computed(() => editor.value?.type === 'LASER')
+const laserEndpointError = computed(() => {
+  if (!laser.value) return ''
+  if (!hasEnoughLaserUavs.value) return '激光链路仅支持无人机之间互联，请至少配置 2 个无人机节点。'
+  return fieldError('sourcePlatformId') || fieldError('targetPlatformId') || ''
+})
 /** 卫星、微波速率固定只读；天通卫星为 16 kbit/s。 */
 const fixedDataRate = computed(() => editor.value && !usePlatformPorts.value ? fixedLinkDataRate(editor.value, props.platforms) : null)
 const rateTiers = computed(() => editor.value?.type === 'DATALINK' ? datalinkRateTiers(editor.value.band ?? 'C', editor.value.direction) : [])
@@ -312,6 +333,10 @@ function setLaserNumberField(key: 'eirpDbw' | 'gtDbk' | 'noiseFigureDb', value: 
 /** 确认当前链路及其启停副本；取消或校验失败时不写入原场景。 */
 function apply(): void {
   if (editor.value === null || props.pending || props.locked || parameterMismatch.value || parameterSelectionError.value) return
+  if (laser.value) {
+    ensureLaserEndpoints(editor.value)
+    if (!hasEnoughLaserUavs.value) return
+  }
   if (selectedSource.value) applyParameters()
   if (fixedDataRate.value !== null) editor.value.dataRate = fixedDataRate.value
   const receiveFields = laser.value ? ['rxFrequency', 'rxBandwidth'] : ['rxFrequency', 'rxBandwidth', 'txPolarization', 'rxPolarization', 'noiseFigureDb']
@@ -336,7 +361,9 @@ watch(() => props.modelValue, (visible) => {
   if (editor.value?.type === 'DATALINK') editor.value.band ??= 'C'
   lastDirection = editor.value?.direction
   // 旧链路没有单独的接收参数与极化时，按生成器缺省口径展示（接收同发射，微波水平、其余垂直）。
-  if (editor.value && editor.value.type !== 'LASER') {
+  if (editor.value && editor.value.type === 'LASER') {
+    ensureLaserEndpoints(editor.value)
+  } else if (editor.value && editor.value.type !== 'LASER') {
     const defaults = linkTypeDefaults(editor.value.type)
     if (!usePlatformPorts.value) {
       editor.value.rxFrequency ??= editor.value.frequency
@@ -413,14 +440,20 @@ function setDirectionalRate(key: 'forwardDataRate' | 'reverseDataRate', value: n
         <div class="link-editor-grid link-editor-grid--auto">
           <el-form-item required label="链路类型" :error="fieldError('type')">
             <el-select v-model="editor.type" style="width: 100%" data-testid="link-type" @change="changeType">
-              <el-option v-for="option in linkTypeOptions" :key="option.value" :label="option.label" :value="option.value" />
+              <el-option
+                v-for="option in linkTypeOptions"
+                :key="option.value"
+                :label="option.value === 'LASER' && laserLimitReached && editor.type !== 'LASER' ? `${option.label}（仅限 1 条）` : option.label"
+                :value="option.value"
+                :disabled="option.value === 'LASER' && laserLimitReached && editor.type !== 'LASER'"
+              />
             </el-select>
           </el-form-item>
           <!-- 链路启停改在“链路配置”列表行内操作；此处保留隐藏节点，兼容旧场景回显与校验定位。 -->
           <el-form-item v-show="false" label="当前链路" :error="fieldError('enabled')">
             <el-switch v-model="editor.enabled" active-text="启用" inactive-text="停用" data-testid="link-enabled" />
           </el-form-item>
-          <el-form-item required label="通信方向" :error="fieldError('direction')">
+          <el-form-item v-if="!laser" required label="通信方向" :error="fieldError('direction')">
             <el-select v-model="editor.direction" style="width: 100%" data-testid="link-direction" @change="changeDirection">
               <el-option v-for="(label, value) in linkDirectionLabels" :key="value" :label="label" :value="value" />
             </el-select>
@@ -436,7 +469,15 @@ function setDirectionalRate(key: 'forwardDataRate' | 'reverseDataRate', value: n
 
       <section class="link-editor-section" aria-labelledby="link-endpoint-title">
         <h4 id="link-endpoint-title" class="link-editor-section__title">端点配置</h4>
-        <div class="link-editor-grid link-editor-grid--auto">
+        <div v-if="laser" class="link-laser-endpoints" data-testid="laser-endpoint-summary">
+          <div class="link-laser-endpoints__row">
+            <span class="link-laser-endpoints__label">连接范围</span>
+            <span class="link-laser-endpoints__value">无人机 ↔ 无人机</span>
+          </div>
+          <p class="link-laser-endpoints__hint">激光链路仅支持无人机之间互联，每个场景最多配置 1 条，不区分具体无人机编号。</p>
+          <p v-if="laserEndpointError" class="link-port-conflict" role="alert" data-testid="laser-endpoint-error">{{ laserEndpointError }}</p>
+        </div>
+        <div v-else class="link-editor-grid link-editor-grid--auto">
           <el-form-item required label="发送端" :error="fieldError('sourcePlatformId')">
             <el-select v-model="editor.sourcePlatformId" filterable style="width: 100%" data-testid="link-source" @change="revealEndpointConstraint = true">
               <el-option v-for="platform in platforms" :key="platform.id" :label="scenarioPlatformLabel(platforms, platform.id, showIds)" :value="platform.id" />
@@ -507,7 +548,7 @@ function setDirectionalRate(key: 'forwardDataRate' | 'reverseDataRate', value: n
           <p v-if="parameterMismatch" role="alert" data-testid="link-parameter-mismatch">{{ parameterMismatch }}</p>
         </div>
         <div class="link-editor-grid">
-          <el-form-item v-if="editor.direction === 'FORWARD' || Boolean(fieldError('forwardDataRate'))" label="前向速率（Mbit/s）" :error="fieldError('forwardDataRate')">
+          <el-form-item v-if="(!laser && editor.direction === 'FORWARD') || Boolean(fieldError('forwardDataRate'))" label="前向速率（Mbit/s）" :error="fieldError('forwardDataRate')">
             <el-input-number :model-value="editor.forwardDataRate" :min="validate ? undefined : forwardRateBounds.min"
               :max="validate ? undefined : forwardRateBounds.max" :step="0.001" :placeholder="directionalRatePlaceholder"
               controls-position="right" data-testid="link-forward-data-rate" @update:model-value="setDirectionalRate('forwardDataRate', $event)" />
@@ -515,7 +556,7 @@ function setDirectionalRate(key: 'forwardDataRate' | 'reverseDataRate', value: n
               {{ `${forwardRateBounds.min}～${forwardRateBounds.max} Mbit/s；留空沿用端口/默认速率。` }}
             </small>
           </el-form-item>
-          <el-form-item v-if="editor.direction === 'REVERSE' || Boolean(fieldError('reverseDataRate'))" label="返向速率（Mbit/s）" :error="fieldError('reverseDataRate')">
+          <el-form-item v-if="(!laser && editor.direction === 'REVERSE') || Boolean(fieldError('reverseDataRate'))" label="返向速率（Mbit/s）" :error="fieldError('reverseDataRate')">
             <el-input-number :model-value="editor.reverseDataRate" :min="validate ? undefined : reverseRateBounds.min"
               :max="validate ? undefined : reverseRateBounds.max" :step="0.001" :placeholder="directionalRatePlaceholder"
               controls-position="right" data-testid="link-reverse-data-rate" @update:model-value="setDirectionalRate('reverseDataRate', $event)" />
@@ -629,7 +670,7 @@ function setDirectionalRate(key: 'forwardDataRate' | 'reverseDataRate', value: n
     </el-form>
     <template #footer>
       <el-button :disabled="pending" data-testid="cancel-link" @click="emit('update:modelValue', false)">取消</el-button>
-      <el-button type="primary" :loading="pending" :disabled="pending || locked || Boolean(parameterMismatch) || Boolean(parameterSelectionError)" data-testid="apply-link" @click="apply">{{ selectedParameter || editor?.parameterSource || link?.parameterSource ? '保存' : '确认' }}</el-button>
+      <el-button type="primary" :loading="pending" :disabled="pending || locked || Boolean(parameterMismatch) || Boolean(parameterSelectionError) || (laser && !hasEnoughLaserUavs)" data-testid="apply-link" @click="apply">{{ selectedParameter || editor?.parameterSource || link?.parameterSource ? '保存' : '确认' }}</el-button>
     </template>
   </el-dialog>
 </template>
@@ -676,6 +717,39 @@ function setDirectionalRate(key: 'forwardDataRate' | 'reverseDataRate', value: n
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.25rem 1rem;
   margin-top: 0.25rem;
+}
+
+.link-laser-endpoints {
+  display: grid;
+  gap: 0.35rem;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--console-border);
+  border-left: 3px solid var(--console-cyan);
+  border-radius: 6px;
+  background: rgb(6 22 36 / 65%);
+}
+
+.link-laser-endpoints__row {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  font-size: 0.8rem;
+}
+
+.link-laser-endpoints__label {
+  color: var(--console-text-muted);
+}
+
+.link-laser-endpoints__value {
+  color: var(--console-text);
+  font-weight: 600;
+}
+
+.link-laser-endpoints__hint {
+  margin: 0;
+  color: var(--console-text-muted);
+  font-size: 0.74rem;
+  line-height: 1.5;
 }
 
 .link-port-conflict {

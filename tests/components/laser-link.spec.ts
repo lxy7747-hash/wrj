@@ -5,6 +5,7 @@ import fixtureSource from '../../frontend-technical-design-v1/contracts/determin
 import LinkEditorDialog from '../../src/components/scenarios/LinkEditorDialog.vue'
 import type { Link, Platform, ScenarioConfig } from '../../src/contracts/domain-models'
 import { inspectScenarioConfig } from '../../src/features/scenarios/scenario-validation'
+import { synchronizePlatformLinkIds } from '../../src/features/scenarios/link-edit'
 
 const dialogStub = { props: ['modelValue'], template: '<section v-if="modelValue"><slot /><slot name="footer" /></section>' }
 const typeOptions = [
@@ -17,11 +18,11 @@ function link(type: Link['type'] = 'MICROWAVE'): Link {
   return { ...sample, type }
 }
 
-function mountEditor(value: Link): VueWrapper {
+function mountEditor(value: Link, extraProps: Record<string, unknown> = {}): VueWrapper {
   return mount(LinkEditorDialog, {
     props: { modelValue: true, link: value, editing: true, error: '', pending: false, locked: false,
       platforms: fixtureSource.scenario.platforms as Platform[], linkTypeOptions: typeOptions,
-      linkDirectionLabels: { FORWARD: '前向', REVERSE: '返向' }, minimumStep: 0.001 },
+      linkDirectionLabels: { FORWARD: '前向', REVERSE: '返向' }, minimumStep: 0.001, ...extraProps },
     global: { plugins: [ElementPlus], stubs: { ElDialog: dialogStub } },
   })
 }
@@ -116,9 +117,55 @@ describe('激光链路编辑器', () => {
     })
     const config = structuredClone(fixtureSource.scenario) as ScenarioConfig
     Object.assign(config.jammers[0]!, { defaultPower: 1, bandwidth: 200 })
-    config.links[0] = emitted
+    const laserIndex = config.links.findIndex(item => item.type === 'LASER')
+    const replacement = { ...emitted, id: config.links[laserIndex]!.id }
+    config.links[laserIndex] = replacement
+    synchronizePlatformLinkIds(config, replacement.id)
     expect(inspectScenarioConfig(config, 'write').result.valid).toBe(true)
+    // 场景中已有 1 条激光链路时，再增加第 2 条须被写入校验拦截。
+    config.links.push({ ...emitted, id: 'L-LASER-EXTRA' })
+    synchronizePlatformLinkIds(config, 'L-LASER-EXTRA')
+    expect(inspectScenarioConfig(config, 'write').result.errors).toContainEqual(
+      expect.objectContaining({ code: 'LASER_LINK_LIMIT_EXCEEDED', message: '每个场景最多只能配置 1 条激光链路。' }),
+    )
     wrapper.unmount()
+  })
+
+  it('激光链路仅限无人机互联，隐藏具体机号选择，且已有激光链路时禁用再选', async () => {
+    const wrapper = mountEditor(link(), { editing: false })
+    await switchToLaser(wrapper)
+
+    expect(wrapper.find('[data-testid="link-source"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="link-target"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="link-direction"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="link-forward-data-rate"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="link-reverse-data-rate"]').exists()).toBe(false)
+    const summary = wrapper.get('[data-testid="laser-endpoint-summary"]').text()
+    expect(summary).toContain('无人机 ↔ 无人机')
+    expect(summary).not.toContain('U01')
+    expect(summary).not.toContain('UAV-01')
+
+    await wrapper.get('[data-testid="apply-link"]').trigger('click')
+    const emitted = wrapper.emitted('apply')![0]![0] as Link
+    expect(emitted.sourcePlatformId).toBe('UAV-01')
+    expect(emitted.targetPlatformId).toBe('AIR-01')
+    expect(emitted.direction).toBe('FORWARD')
+    wrapper.unmount()
+
+    // 无人机节点不足 2 个时提示错误并禁止确认。
+    const oneUav = (fixtureSource.scenario.platforms as Platform[]).filter(p => p.id === 'CMD-01' || p.id === 'UAV-01')
+    const lackUavWrapper = mountEditor(link('LASER'), { platforms: oneUav })
+    expect(lackUavWrapper.get('[data-testid="laser-endpoint-error"]').text()).toContain('激光链路仅支持无人机之间互联')
+    await lackUavWrapper.get('[data-testid="apply-link"]').trigger('click')
+    expect(lackUavWrapper.emitted('apply')).toBeUndefined()
+    lackUavWrapper.unmount()
+
+    // 场景已有其他激光链路时，链路类型下拉禁用激光选项。
+    const limitedWrapper = mountEditor(link('MICROWAVE'), { editing: false, laserLimitReached: true })
+    const laserOption = limitedWrapper.findAllComponents({ name: 'ElOption' }).find(opt => opt.props('value') === 'LASER')
+    expect(laserOption?.props('disabled')).toBe(true)
+    expect(laserOption?.props('label')).toContain('仅限 1 条')
+    limitedWrapper.unmount()
   })
 
   it('取消不改写原链路；重开旧激光链路保留历史字段，切回射频会清除 laser 并套用射频默认值', async () => {

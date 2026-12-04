@@ -1,4 +1,53 @@
-import type { HotLinkChainParams, HotLinkSettings, Link, LinkDirection } from '../../contracts/domain-models'
+import type { HotLinkChainParams, HotLinkSettings, HotLinkTrafficItem, HotLinkTrafficType, Link, LinkDirection } from '../../contracts/domain-models'
+
+/** 前向/返向热链支持的 link_calc traffic_type 业务类型选项。 */
+export const HOT_LINK_TRAFFIC_TYPE_OPTIONS: Record<'forward' | 'reverse', ReadonlyArray<{ value: HotLinkTrafficType; label: string }>> = {
+  forward: [
+    { value: 'kForwardSituation', label: '态势信息' },
+    { value: 'kForwardTarget', label: '目标指令' },
+  ],
+  reverse: [
+    { value: 'kReturnReconVideo', label: '侦察信息' },
+    { value: 'kReturnReconStatus', label: '状态信息' },
+  ],
+}
+
+/** 各业务类型的默认数据量（bit）与传输频次（次/秒），对齐 1112 模板基准。 */
+export const HOT_LINK_TRAFFIC_ITEM_DEFAULTS: Record<HotLinkTrafficType, Readonly<{
+  dataVolumeBits: number
+  transFrequencyHz: number
+}>> = {
+  kForwardSituation: { dataVolumeBits: 256, transFrequencyHz: 5 },
+  kForwardTarget: { dataVolumeBits: 256, transFrequencyHz: 10 },
+  kReturnReconVideo: { dataVolumeBits: 4096, transFrequencyHz: 5 },
+  kReturnReconStatus: { dataVolumeBits: 256, transFrequencyHz: 10 },
+}
+
+/** 单条热链 4 项业务参数的默认基准（与 1112 模板一致）。 */
+export const HOT_LINK_PARAM_DEFAULTS: Record<'forward' | 'reverse', Readonly<{
+  trafficTypes: readonly HotLinkTrafficType[]
+  dataVolumeBits: number
+  transFrequencyHz: number
+  rateBps: number
+}>> = {
+  forward: {
+    trafficTypes: ['kForwardSituation', 'kForwardTarget'],
+    dataVolumeBits: 256,
+    transFrequencyHz: 5,
+    rateBps: 16_000_000,
+  },
+  reverse: {
+    trafficTypes: ['kReturnReconVideo', 'kReturnReconStatus'],
+    dataVolumeBits: 4096,
+    transFrequencyHz: 5,
+    rateBps: 16_000_000,
+  },
+}
+
+const VALID_HOT_LINK_TRAFFIC_TYPES = new Set<string>([
+  ...HOT_LINK_TRAFFIC_TYPE_OPTIONS.forward.map(item => item.value),
+  ...HOT_LINK_TRAFFIC_TYPE_OPTIONS.reverse.map(item => item.value),
+])
 
 /**
  * 热链配置（全局）：每条热链是首尾相接的链路编号序列，后一条链路的源节点必须是前一条的目标节点。
@@ -39,6 +88,28 @@ export function hotLinkChainError(chain: readonly string[], links: readonly Chai
 function normalizeHotLinkParam(param: HotLinkChainParams | null | undefined): HotLinkChainParams | null {
   if (!param || typeof param !== 'object') return null
   const next: HotLinkChainParams = {}
+  if (Array.isArray(param.traffics)) {
+    const seen = new Set<HotLinkTrafficType>()
+    const items: HotLinkTrafficItem[] = []
+    for (const raw of param.traffics) {
+      if (!raw || typeof raw !== 'object') continue
+      if (typeof raw.trafficType !== 'string' || !VALID_HOT_LINK_TRAFFIC_TYPES.has(raw.trafficType)) continue
+      const trafficType = raw.trafficType as HotLinkTrafficType
+      if (seen.has(trafficType)) continue
+      seen.add(trafficType)
+      const item: HotLinkTrafficItem = { trafficType }
+      if (typeof raw.dataVolumeBits === 'number' && Number.isFinite(raw.dataVolumeBits)) item.dataVolumeBits = raw.dataVolumeBits
+      if (typeof raw.transFrequencyHz === 'number' && Number.isFinite(raw.transFrequencyHz)) item.transFrequencyHz = raw.transFrequencyHz
+      if (typeof raw.rateBps === 'number' && Number.isFinite(raw.rateBps)) item.rateBps = raw.rateBps
+      items.push(item)
+    }
+    if (items.length > 0) next.traffics = items
+  }
+  if (Array.isArray(param.trafficTypes)) {
+    const types = [...new Set(param.trafficTypes.filter((item): item is HotLinkTrafficType => typeof item === 'string' && VALID_HOT_LINK_TRAFFIC_TYPES.has(item)))]
+    if (types.length > 0) next.trafficTypes = types
+  }
+  if (typeof param.dataVolumeBits === 'number' && Number.isFinite(param.dataVolumeBits)) next.dataVolumeBits = param.dataVolumeBits
   if (typeof param.rateBps === 'number' && Number.isFinite(param.rateBps)) next.rateBps = param.rateBps
   else if (typeof param.rateMbps === 'number' && Number.isFinite(param.rateMbps)) next.rateMbps = param.rateMbps
   if (typeof param.transFrequencyHz === 'number' && Number.isFinite(param.transFrequencyHz)) next.transFrequencyHz = param.transFrequencyHz

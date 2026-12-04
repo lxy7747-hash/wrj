@@ -240,21 +240,93 @@ describe('1112 固定模板 + 受控替换生成器', () => {
     expect(natural.sea_state).toMatchObject({ sea_state_level: 5 })
   })
 
-  it('热链显式配置的前向/返向速率与传输频次优先写入 traffic_type，留空沿用链路速率和业务频次', () => {
+  it('热链显式配置的业务类型、数据量、速率与传输频次优先写入 traffic_type，留空沿用链路速率和业务配置', () => {
     const draft = createTemplateScenario()
     const uav2ForwardLink = draft.config.links.find(link => link.direction === 'FORWARD' && link.targetPlatformId === 'mission_uav_02')!
     uav2ForwardLink.forwardDataRate = 4
     draft.config.linkSettings!.hotLinks = {
       ...draft.config.linkSettings!.hotLinks!,
-      forwardParams: [{ rateBps: 2_500_000, transFrequencyHz: 12 }],
-      reverseParams: [{ rateMbps: 6, transFrequencyHz: 20 }],
+      forwardParams: [{
+        traffics: [
+          { trafficType: 'kForwardSituation', dataVolumeBits: 256, transFrequencyHz: 5, rateBps: 2_000_000 },
+          { trafficType: 'kForwardTarget', dataVolumeBits: 512, transFrequencyHz: 12, rateBps: 2_500_000 },
+        ],
+      }],
+      reverseParams: [{ dataVolumeBits: 8192, rateMbps: 6, transFrequencyHz: 20 }],
     }
     const pkg = buildMissionPackage(draft)
-    const traffic = directive<Array<Record<string, { forward: Array<{ trans_freq: number; rate_bps: number }>; return: Array<{ trans_freq: number; rate_bps: number }> }>>>(pkg, 'traffic_type')
-    expect(traffic[0]!.mission_uav_02!.forward[0]).toMatchObject({ rate_bps: 2_500_000, trans_freq: 12 })
-    expect(traffic[0]!.mission_uav_02!.return[0]).toMatchObject({ rate_bps: 6_000_000, trans_freq: 20 })
+    const traffic = directive<Array<Record<string, { forward: Array<{ traffice_type: string; data_volume_bits: number; trans_freq: number; rate_bps: number }>; return: Array<{ traffice_type: string; data_volume_bits: number; trans_freq: number; rate_bps: number }> }>>>(pkg, 'traffic_type')
+    expect(traffic[0]!.mission_uav_02!.forward).toEqual([
+      { traffice_type: 'kForwardSituation', data_volume_bits: 256, rate_bps: 2_000_000, trans_freq: 5 },
+      { traffice_type: 'kForwardTarget', data_volume_bits: 512, rate_bps: 2_500_000, trans_freq: 12 },
+    ])
+    expect(traffic[0]!.mission_uav_02!.return[0]).toMatchObject({ data_volume_bits: 8192, rate_bps: 6_000_000, trans_freq: 20 })
     // 未配热链参数的无人机仍沿用默认 16 Mbps 及业务自身传输频次。
     expect(traffic[1]!.mission_uav_03!.forward[0]).toMatchObject({ rate_bps: 16_000_000, trans_freq: 5 })
+  })
+
+  it('traffic_type 按平台与方向对同类型业务去重，命中热链的绑定业务优先', () => {
+    const draft = createTemplateScenario()
+    const satNode = draft.config.platforms.find(platform => platform.type === 'COMMUNICATION_SATELLITE')!
+    addSatelliteLink(draft, {
+      id: 'sat_forward_uav2_non_hot',
+      sourcePlatformId: 'rear_comm_vehicle',
+      targetPlatformId: 'mission_uav_02',
+      direction: 'FORWARD',
+      relayPlatformId: satNode.id,
+      inheritPortParameters: true,
+    })
+    const hotForwardLeafId = draft.config.linkSettings!.hotLinks!.forward[0]!.at(-1)!
+    const hotForwardLeaf = draft.config.links.find(link => link.id === hotForwardLeafId)!
+    const baseDemand = draft.config.informationDemand[0]!
+    draft.config.informationDemand.push(
+      // 非热链单链路业务：不应与 mission_uav_02 原有 kForwardSituation 重复输出，也不应覆盖原有数据量。
+      {
+        ...baseDemand,
+        id: 'INFO-DUP-NON-HOT',
+        informationType: '态势信息',
+        sourcePlatformId: 'rear_comm_vehicle',
+        destinationPlatformIds: ['mission_uav_02'],
+        direction: 'FORWARD',
+        linkId: 'sat_forward_uav2_non_hot',
+        volumeMb: 0.000256,
+        frequencyHz: 1,
+        enabled: true,
+      },
+      // 命中热链的绑定业务：应覆盖同类型全局业务且不重复。
+      {
+        ...baseDemand,
+        id: 'INFO-DUP-HOT',
+        informationType: '目标指令',
+        sourcePlatformId: hotForwardLeaf.sourcePlatformId,
+        destinationPlatformIds: [hotForwardLeaf.targetPlatformId],
+        direction: 'FORWARD',
+        linkId: hotForwardLeaf.id,
+        volumeMb: 0.000128,
+        frequencyHz: 8,
+        enabled: true,
+      },
+      // 机间同类型业务：不应导致 mission_uav_03.forward 出现两条 kForwardSituation。
+      {
+        ...baseDemand,
+        id: 'INFO-DUP-INTER-UAV',
+        informationType: '态势信息',
+        sourcePlatformId: 'mission_uav_02',
+        destinationPlatformIds: ['mission_uav_03'],
+        direction: 'FORWARD',
+        volumeMb: 0.000032,
+        frequencyHz: 5,
+        enabled: true,
+      },
+    )
+    const pkg = buildMissionPackage(draft)
+    const traffic = directive<Array<Record<string, { forward: Array<{ traffice_type: string; data_volume_bits: number; trans_freq: number }>; return: Array<{ traffice_type: string; data_volume_bits: number; trans_freq: number }> }>>>(pkg, 'traffic_type')
+    const uav2Forward = traffic.find(entry => entry.mission_uav_02)!.mission_uav_02!.forward
+    const uav3Forward = traffic.find(entry => entry.mission_uav_03)!.mission_uav_03!.forward
+    expect(uav2Forward.map(item => item.traffice_type)).toEqual(['kForwardSituation', 'kForwardTarget'])
+    expect(uav2Forward[0]!.data_volume_bits).toBe(256)
+    expect(uav2Forward[1]).toMatchObject({ traffice_type: 'kForwardTarget', data_volume_bits: 1024, trans_freq: 8 })
+    expect(uav3Forward.map(item => item.traffice_type)).toEqual(['kForwardSituation', 'kForwardTarget'])
   })
 
   it('旧链路排序不会出现在新运行包，已保存热链的执行脚本相同', () => {
@@ -719,7 +791,18 @@ describe('1112 固定模板 + 受控替换生成器', () => {
       initialPosition: draft.config.platforms.find(p => p.type === type)!.initialPosition,
       ...(satelliteType ? { satelliteType } : {}),
     }))
-    draft.config.links = snapshot.config.links
+    // 历史快照包含前/返向两条激光链路；按单条激光链路规则只保留第一条并同步平台 linkIds。
+    let seenLaser = false
+    draft.config.links = snapshot.config.links.filter(link => {
+      if (link.type !== 'LASER') return true
+      if (seenLaser) return false
+      seenLaser = true
+      return true
+    })
+    const keptLinkIds = new Set(draft.config.links.map(link => link.id))
+    for (const platform of draft.config.platforms) {
+      platform.linkIds = platform.linkIds.filter(id => keptLinkIds.has(id))
+    }
     draft.config.jammers = []
     draft.uiExtensions.jammers = []
     draft.config.jammingEnabled = false

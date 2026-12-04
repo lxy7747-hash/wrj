@@ -156,32 +156,76 @@ describe('场景参数弹框的真实编辑路径', () => {
     await typed.setProps({ modelValue: latest() })
     expect(wrapper.find('[data-testid="hot-link-forward-0"]').exists()).toBe(false)
 
-    // 按起点/终点快捷生成最短连通路径。
+    // 按起点/终点快捷生成最短连通路径时自动带出 1 条默认前向业务（态势信息）。
     select(wrapper, 'hot-link-forward-quick-start').vm.$emit('update:modelValue', source!.id)
     select(wrapper, 'hot-link-forward-quick-end').vm.$emit('update:modelValue', target!.id)
     await wrapper.get('[data-testid="hot-link-forward-quick-generate"]').trigger('click')
     expect(latest().hotLinks!.forward).toEqual([['L-F-1', 'L-F-2']])
+    expect(latest().hotLinks!.forwardParams).toEqual([{
+      traffics: [{
+        trafficType: 'kForwardSituation',
+        dataVolumeBits: 256,
+        transFrequencyHz: 5,
+        rateBps: 16_000_000,
+      }],
+    }])
     await typed.setProps({ modelValue: latest() })
 
-    // 由前向热链生成反方向返向热链：对应方向的链路存在时按相反顺序生成。
+    // 由前向热链生成反方向返向热链：带出 1 条默认返向业务（侦察信息）。
     await wrapper.get('[data-testid="hot-link-forward-0-reverse"]').trigger('click')
     expect(latest().hotLinks!.reverse).toEqual([['R-F-2', 'R-F-1']])
+    expect(latest().hotLinks!.reverseParams).toEqual([{
+      traffics: [{
+        trafficType: 'kReturnReconVideo',
+        dataVolumeBits: 4096,
+        transFrequencyHz: 5,
+        rateBps: 16_000_000,
+      }],
+    }])
     await typed.setProps({ modelValue: latest() })
 
-    // 热链卡片支持直接配置前向/返向速率（bit/s）与传输频次，清空后自动收敛不留冗余空项。
-    inputNumber(wrapper, 'hot-link-forward-0-rate').vm.$emit('update:modelValue', 4_000_000)
+    // 支持添加第 2 条不重复业务并分别配置数据量、频次、速率；已选类型在其他行禁用且填满后隐藏添加按钮。
+    await wrapper.get('[data-testid="hot-link-forward-0-add-traffic"]').trigger('click')
     await typed.setProps({ modelValue: latest() })
-    inputNumber(wrapper, 'hot-link-forward-0-freq').vm.$emit('update:modelValue', 12)
+    expect(wrapper.find('[data-testid="hot-link-forward-0-add-traffic"]').exists()).toBe(false)
+    expect(latest().hotLinks!.forwardParams).toEqual([{
+      traffics: [
+        { trafficType: 'kForwardSituation', dataVolumeBits: 256, transFrequencyHz: 5, rateBps: 16_000_000 },
+        { trafficType: 'kForwardTarget', dataVolumeBits: 256, transFrequencyHz: 10, rateBps: 16_000_000 },
+      ],
+    }])
+    const secondTypeOptions = select(wrapper, 'hot-link-forward-0-traffic-1-type').findAllComponents({ name: 'ElOption' })
+    expect(secondTypeOptions.find(opt => opt.props('value') === 'kForwardSituation')?.props('disabled')).toBe(true)
+    expect(secondTypeOptions.find(opt => opt.props('value') === 'kForwardTarget')?.props('disabled')).toBe(false)
+    // 即使强行触发已占用类型也不会产生重复。
+    select(wrapper, 'hot-link-forward-0-traffic-1-type').vm.$emit('update:modelValue', 'kForwardSituation')
     await typed.setProps({ modelValue: latest() })
-    expect(latest().hotLinks!.forwardParams).toEqual([{ rateBps: 4_000_000, transFrequencyHz: 12 }])
-    inputNumber(wrapper, 'hot-link-reverse-0-rate').vm.$emit('update:modelValue', 8_000_000)
+    expect(latest().hotLinks!.forwardParams![0]!.traffics!.map(item => item.trafficType)).toEqual(['kForwardSituation', 'kForwardTarget'])
+
+    inputNumber(wrapper, 'hot-link-forward-0-traffic-1-data-volume').vm.$emit('update:modelValue', 512)
     await typed.setProps({ modelValue: latest() })
-    expect(latest().hotLinks!.reverseParams).toEqual([{ rateBps: 8_000_000 }])
-    inputNumber(wrapper, 'hot-link-forward-0-rate').vm.$emit('update:modelValue', null)
+    inputNumber(wrapper, 'hot-link-forward-0-traffic-1-freq').vm.$emit('update:modelValue', 12)
     await typed.setProps({ modelValue: latest() })
-    inputNumber(wrapper, 'hot-link-forward-0-freq').vm.$emit('update:modelValue', null)
+    inputNumber(wrapper, 'hot-link-forward-0-traffic-1-rate').vm.$emit('update:modelValue', 4_000_000)
     await typed.setProps({ modelValue: latest() })
-    expect(latest().hotLinks!.forwardParams).toBeUndefined()
+    expect(latest().hotLinks!.forwardParams).toEqual([{
+      traffics: [
+        { trafficType: 'kForwardSituation', dataVolumeBits: 256, transFrequencyHz: 5, rateBps: 16_000_000 },
+        { trafficType: 'kForwardTarget', dataVolumeBits: 512, transFrequencyHz: 12, rateBps: 4_000_000 },
+      ],
+    }])
+    inputNumber(wrapper, 'hot-link-reverse-0-traffic-0-rate').vm.$emit('update:modelValue', 8_000_000)
+    await typed.setProps({ modelValue: latest() })
+    expect(latest().hotLinks!.reverseParams).toEqual([{
+      traffics: [{ trafficType: 'kReturnReconVideo', dataVolumeBits: 4096, transFrequencyHz: 5, rateBps: 8_000_000 }],
+    }])
+    // 删除第 1 条后保留剩余业务，并恢复“+ 添加业务”按钮。
+    await wrapper.get('[data-testid="hot-link-forward-0-traffic-0-remove"]').trigger('click')
+    await typed.setProps({ modelValue: latest() })
+    expect(latest().hotLinks!.forwardParams).toEqual([{
+      traffics: [{ trafficType: 'kForwardTarget', dataVolumeBits: 512, transFrequencyHz: 12, rateBps: 4_000_000 }],
+    }])
+    expect(wrapper.find('[data-testid="hot-link-forward-0-add-traffic"]').exists()).toBe(true)
 
     // 服务端指出热链字段问题时能展开分区定位到条目。
     typed.vm.revealField('hotLinks.forward[0]')
@@ -195,6 +239,49 @@ describe('场景参数弹框的真实编辑路径', () => {
     await threshold.setValue('1e-3')
     await wrapper.get('[data-testid="hot-link-forward-add"]').trigger('click')
     expect(wrapper.emitted('update:modelValue')).toHaveLength(writes)
+    wrapper.unmount()
+  })
+
+  it('手动新增热链并逐跳拼接时自动按路径重算默认速率，手动覆盖速率后不再被改写', async () => {
+    const config = scenario()
+    const [source, relay, target] = config.platforms
+    const seed = config.links[0]!
+    const links: Link[] = [
+      { ...seed, id: 'H-1', sourcePlatformId: source!.id, targetPlatformId: relay!.id, direction: 'FORWARD', forwardDataRate: 4 },
+      { ...seed, id: 'H-2', sourcePlatformId: relay!.id, targetPlatformId: target!.id, direction: 'FORWARD', forwardDataRate: 2 },
+    ]
+    const wrapper = mount(LinkSettingsPanel, {
+      props: { modelValue: readLinkSettings(config), dialogVisible: true, platforms: config.platforms, links, disabled: false, typeOptions },
+      global: { plugins: [ElementPlus], stubs: { ElDialog: dialogStub } },
+    })
+    const typed = wrapper as unknown as VueWrapper<{ $props: { modelValue: ScenarioLinkSettings } }>
+    const latest = () => wrapper.emitted('update:modelValue')!.at(-1)![0] as ScenarioLinkSettings
+
+    await wrapper.get('[data-testid="hot-link-settings"] > summary').trigger('click')
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="hot-link-forward-add"]').exists()).toBe(true)
+    })
+    await wrapper.get('[data-testid="hot-link-forward-add"]').trigger('click')
+    expect(latest().hotLinks!.forwardParams?.[0]?.traffics?.[0]?.rateBps).toBe(16_000_000)
+    await typed.setProps({ modelValue: latest() })
+
+    select(wrapper, 'hot-link-forward-0-next').vm.$emit('update:modelValue', 'H-1')
+    expect(latest().hotLinks!.forwardParams?.[0]?.traffics?.[0]?.rateBps).toBe(4_000_000)
+    await typed.setProps({ modelValue: latest() })
+
+    select(wrapper, 'hot-link-forward-0-next').vm.$emit('update:modelValue', 'H-2')
+    expect(latest().hotLinks!.forwardParams?.[0]?.traffics?.[0]?.rateBps).toBe(2_000_000)
+    await typed.setProps({ modelValue: latest() })
+
+    await wrapper.get('[data-testid="hot-link-forward-0-remove-last"]').trigger('click')
+    expect(latest().hotLinks!.forwardParams?.[0]?.traffics?.[0]?.rateBps).toBe(4_000_000)
+    await typed.setProps({ modelValue: latest() })
+
+    // 手动覆盖速率后，再次加跳保持自定义值
+    inputNumber(wrapper, 'hot-link-forward-0-traffic-0-rate').vm.$emit('update:modelValue', 3_000_000)
+    await typed.setProps({ modelValue: latest() })
+    select(wrapper, 'hot-link-forward-0-next').vm.$emit('update:modelValue', 'H-2')
+    expect(latest().hotLinks!.forwardParams?.[0]?.traffics?.[0]?.rateBps).toBe(3_000_000)
     wrapper.unmount()
   })
 
@@ -225,7 +312,7 @@ describe('场景参数弹框的真实编辑路径', () => {
     const legacyWithForward = { ...latest(), priority: legacy.priority }
     await typed.setProps({ modelValue: legacyWithForward })
     await wrapper.get('[data-testid="hot-link-forward-0-reverse"]').trigger('click')
-    expect(latest().hotLinks).toEqual({ forward: [['A']], reverse: [['R-A']] })
+    expect(latest().hotLinks).toMatchObject({ forward: [['A']], reverse: [['R-A']] })
     wrapper.unmount()
   })
 
