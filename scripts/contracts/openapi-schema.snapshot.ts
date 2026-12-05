@@ -6410,6 +6410,10 @@ export const OPENAPI_SCHEMA_SNAPSHOT: Readonly<Record<string, unknown>> = Object
         "type": "string",
         "format": "date-time"
       },
+      "updatedAt": {
+        "type": "string",
+        "format": "date-time"
+      },
       "officialLibraryChanged": {
         "const": false
       },

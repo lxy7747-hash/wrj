@@ -55,7 +55,7 @@ import { isMissionMessageSnapshot } from '../../features/situation/mission-messa
 import { unwrapSuccessData } from '../../stores/api-envelope'
 import { isQualityDataset } from '../../features/data-exchange/quality-records'
 import { saveDownload } from '../../features/shared/download'
-import { engineSwitchKey, latestMapSwitches, resolveRetainedOutageHopStatuses, resolveRetainedOutageStatuses, type EngineSwitchEntry } from '../../features/situation/engine-route-highlights'
+import { engineSwitchKey, resolveMapSwitchStates, resolveRetainedOutageDetails, resolveRetainedOutageHopStatuses, resolveRetainedOutageStatuses, type EngineSwitchEntry } from '../../features/situation/engine-route-highlights'
 import { appendUncoveredEngineMapLinks, resolveEngineFrameConfiguredLinks, selectMapFocusLinks, selectVisibleMapLinks, type EngineConfiguredLinkStatus, type SituationMapLink } from '../../features/situation/engine-link-statuses'
 import { createEngineLinkHoverLookup } from '../../features/situation/engine-link-hover'
 import { fileReceptionLinks, fileReceptionScenarioId, playbackFileSource } from '../../features/situation/file-reception'
@@ -954,6 +954,7 @@ const displayedStatusLinks = computed(() => displayedLinks.value.map(link => {
   if (link.file) title += `。设备启停证据：${link.file.status}`
   return { ...link, status, title }
 }))
+const retainedOutageDetails = computed(() => resolveRetainedOutageDetails(runtimeQualityStore.engineFrame, runtimeQualityStore.engineSwitches))
 const retainedOutageMapStatuses = computed(() => resolveRetainedOutageStatuses(runtimeQualityStore.engineFrame, runtimeQualityStore.engineSwitches))
 const runtimeMapStatuses = computed(() => {
   const map = new Map<string, UiLinkStatus>([...runtimeStatusMap.value.entries(), ...engineSegmentStatusMap.value.entries()]
@@ -963,16 +964,17 @@ const runtimeMapStatuses = computed(() => {
   }
   return map
 })
-/** 默认高亮最近一次切换；在“选路判定”中点击某条历史切换时，临时高亮该次切换的前后路径。 */
+/** 默认融合最近一次切换与 15 帧内全部驻留标红旧链路；在“选路判定”中点击某条历史切换时，临时高亮该次切换的前后路径。 */
 const selectedDecisionSwitchKey = ref<string | null>(null)
 const selectedDecisionSwitch = computed(() => (
   selectedDecisionSwitchKey.value
     ? runtimeQualityStore.engineSwitches.find(item => engineSwitchKey(item) === selectedDecisionSwitchKey.value) ?? null
     : null
 ))
-const engineSwitchMap = computed(() => latestMapSwitches(
+const engineSwitchMap = computed(() => resolveMapSwitchStates(
   runtimeQualityStore.engineFrame,
-  selectedDecisionSwitch.value ?? runtimeQualityStore.engineSwitches.at(-1),
+  runtimeQualityStore.engineSwitches,
+  selectedDecisionSwitch.value,
 ))
 const hasDecisionAlertDot = computed(() => runtimeQualityStore.engineSwitches.length > 0 || runtimeQualityStore.engineAlarms.length > 0)
 function handleSelectDecisionSwitch(entry: EngineSwitchEntry | null): void {
@@ -993,8 +995,18 @@ function handleSelectDecisionSwitch(entry: EngineSwitchEntry | null): void {
 }
 const selectedOldPathQuality = computed(() => {
   const id = selectedLinkId.value
-  if (engineSwitchMap.value.get(id) !== 'BEFORE') return undefined
-  return { lastReport: runtimeQualityStore.lastReportedQuality.get(id), switchStatus: retainedOutageMapStatuses.value.get(id) }
+  if (!id) return undefined
+  const retained = retainedOutageDetails.value.get(id)
+  const isSelectedBefore = engineSwitchMap.value.get(id) === 'BEFORE'
+  if (!retained && !isSelectedBefore) return undefined
+  const snapshot = retained?.snapshot
+    ?? selectedDecisionSwitch.value?.beforeSnapshots?.[id]
+    ?? runtimeQualityStore.lastReportedSegments.get(id)
+  return {
+    lastReport: runtimeQualityStore.lastReportedQuality.get(id),
+    switchStatus: retained?.status ?? retainedOutageMapStatuses.value.get(id),
+    ...(snapshot ? { snapshot } : {}),
+  }
 })
 const qualityLinks = computed(() => displayedLinks.value.map(link => ({
   ...(link.live ?? link), runtimeQuality: runtimeQualityViews.value.get(link.linkId) ?? null,

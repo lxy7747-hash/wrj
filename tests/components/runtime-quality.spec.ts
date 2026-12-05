@@ -144,6 +144,50 @@ describe('统一运行质量投影与展示', () => {
     expect(wrapper.find('[data-testid="link-detail-old-path"]').exists()).toBe(false)
   })
 
+  it('旧路径切出后当前帧无分段时，使用切换前快照完整展示切换前状态数值', async () => {
+    const currentFrame: EngineFrameSnapshot = {
+      kind: 'ENGINE_FRAME', runId: scope.runId, engineEpoch: 0, frameId: 20, simulationTime: 20, modelVersion: 'engine-v2', modulation: 'QPSK',
+      links: [], jammers: [], routing: { switches: [], alarms: [] }, events: [], initRouting: null,
+    }
+    wrapper = mount(LinkQualityDialog, { props: {
+      modelValue: true,
+      link: null,
+      configuredLink: configured,
+      engineFrame: currentFrame,
+      engineSegments: [],
+      oldPathQuality: {
+        switchStatus: 'DOWN',
+        snapshot: {
+          frameId: 12,
+          simulationTime: 12,
+          modelVersion: 'engine-v2',
+          modulation: 'QPSK',
+          segments: [{
+            linkId: 'segment-old', linkIds: [configured.id], sourceName: 'TX', sourcePlatformId: 'TX', sourcePort: 'TX-PORT', targetName: 'RX', targetPlatformId: 'RX', targetPort: 'RX-PORT',
+            status: 'DOWN', engineStatus: 'DOWN', error: null, distanceM: 18000,
+            losses: { freeSpaceDb: 112.5, seaMultipathDb: null, atmosphericDb: null, cloudRainDb: 1.4, jammingDb: 19.6, totalDb: 133.5 },
+            quality: { gxbDb: -11.2, ber: 2.4e-2, marginDb: -6.3, rxPowerDbw: -118, rxPowerDbm: -88, delayMs: 6.25 },
+            inputTrace: { eirpDbw: 40, gtDbk: -2, dataRateMbps: 16, frequencyGHz: 4.5, jammers: [] },
+          }],
+        },
+      },
+    }, global: { plugins: [pinia, ElementPlus], stubs: { ElDialog: dialogStub } } })
+
+    const oldBanner = wrapper.get('[data-testid="link-detail-old-path"]').text()
+    expect(oldBanner).toContain('原路径 · 已停用')
+    expect(oldBanner).toContain('停用时记录的状态：中断')
+    expect(oldBanner).toContain('切换前最后一次测量：帧 12')
+    const segmentsEl = wrapper.get('[data-testid="link-detail-engine-segments"]')
+    expect(segmentsEl.text()).toContain('切换前状态 · 来源帧 12')
+    expect(detail('引擎状态')).toBe('中断')
+    expect(detail('干信比(GXB)')).toBe('-11.20 dB')
+    expect(detail('误码率(BER)')).toBe('2.4e-2')
+    expect(detail('抗干扰余量')).toBe('-6.30 dB')
+    expect(detail('干扰损耗')).toBe('19.60 dB')
+    expect(detail('总复合损耗（引擎原值）')).toBe('133.50 dB')
+    expect(detail('时延')).toBe('6.250 ms')
+  })
+
   it('引擎分段详情展示同一来源帧号和仿真时刻，且错误优先于上游正常状态', async () => {
     const engineFrame: EngineFrameSnapshot = {
       kind: 'ENGINE_FRAME', runId: scope.runId, engineEpoch: 0, frameId: 18, simulationTime: 72.25, modelVersion: null, modulation: null,

@@ -68,8 +68,77 @@ describe('运行质量 Store', () => {
     expect(store.acceptEngineFrame(store.epoch, { ...measured, frameId: 6, simulationTime: 6, links: [] })).toBe(true)
     expect(store.engineConfiguredStatuses.has('L-001')).toBe(false)
     expect(store.lastReportedQuality.get('L-001')).toMatchObject({ status: 'DOWN', frameId: 5, simulationTime: 5, ber: segment.quality.ber })
+    expect(store.lastReportedSegments.get('L-001')).toMatchObject({ frameId: 5, simulationTime: 5 })
+    expect(store.lastReportedSegments.get('L-001')?.segments[0]?.quality.ber).toBe(segment.quality.ber)
     expect(store.acceptEngineFrame(store.epoch, { ...measured, engineEpoch: base.engineEpoch + 1, frameId: 0, simulationTime: 0, links: [] })).toBe(true)
     expect(store.lastReportedQuality.size).toBe(0)
+    expect(store.lastReportedSegments.size).toBe(0)
+  })
+
+  it('切出当帧已无旧链路段时，切换记录仍冻结切换前最后一帧的旧链路完整段级快照', () => {
+    const store = prepare()
+    const base = { ...adaptEngineFrameSnapshot(engineSample).data!, runId: scope().runId }
+    const oldSeg = {
+      ...base.links[0]!,
+      linkId: 'seg-old',
+      linkIds: ['L-001'],
+      sourcePlatformId: 'TX',
+      sourcePort: 'old_port',
+      targetPlatformId: 'RX',
+      targetPort: 'old_port',
+      status: 'DOWN' as const,
+      error: null,
+      quality: { ...base.links[0]!.quality, gxbDb: -10.5, ber: 0.028 },
+    }
+    const newSeg = {
+      ...oldSeg,
+      linkId: 'seg-new',
+      linkIds: ['L-002'],
+      sourcePort: 'new_port',
+      targetPort: 'new_port',
+      status: 'UP' as const,
+      quality: { ...base.links[0]!.quality, gxbDb: 12.5, ber: 0 },
+    }
+    expect(store.acceptEngineFrame(store.epoch, {
+      ...base,
+      frameId: 10,
+      simulationTime: 10,
+      links: [oldSeg],
+      routing: { switches: [], alarms: [] },
+    })).toBe(true)
+    expect(store.acceptEngineFrame(store.epoch, {
+      ...base,
+      frameId: 11,
+      simulationTime: 11,
+      links: [newSeg],
+      routing: {
+        switches: [{
+          pathId: 'P-NEW',
+          oldPathId: 'P-OLD',
+          direction: 'FORWARD',
+          sourceName: 'TX',
+          sourcePlatformId: 'TX',
+          targetName: 'RX',
+          targetPlatformId: 'RX',
+          transTypes: [],
+          oldNodes: [
+            { platformId: 'TX', platformName: 'TX', inPort: null, outPort: 'old_port' },
+            { platformId: 'RX', platformName: 'RX', inPort: 'old_port', outPort: null },
+          ],
+          nodes: [
+            { platformId: 'TX', platformName: 'TX', inPort: null, outPort: 'new_port' },
+            { platformId: 'RX', platformName: 'RX', inPort: 'new_port', outPort: null },
+          ],
+          reasons: [{ linkId: 'seg-old', reasons: ['ber_switch'] }],
+        }],
+        alarms: [],
+      },
+    })).toBe(true)
+
+    const sw = store.engineSwitches.at(-1)!
+    expect(sw.beforeSnapshots?.['L-001']?.frameId).toBe(10)
+    expect(sw.beforeSnapshots?.['L-001']?.segments[0]?.quality).toMatchObject({ gxbDb: -10.5, ber: 0.028 })
+    expect(sw.resolution?.beforeHopStatuses).toEqual({ 'TX->RX': 'DOWN' })
   })
 
   it('只有整条热链质量的帧也有数据，下一帧缺项时清空热链质量', () => {

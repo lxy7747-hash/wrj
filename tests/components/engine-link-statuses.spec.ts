@@ -2,7 +2,15 @@ import { describe, expect, it } from 'vitest'
 import type { EngineFrameSnapshot, EngineLinkSegment, Link, Platform, UiLinkStatus } from '../../src/contracts/domain-models'
 import { createEngineLinkHoverLookup } from '../../src/features/situation/engine-link-hover'
 import { appendUncoveredEngineMapLinks, resolveEngineFrameConfiguredLinks, selectVisibleMapLinks } from '../../src/features/situation/engine-link-statuses'
-import { resolveEngineSwitchHighlights, resolveRetainedOutageHopStatuses, resolveRetainedOutageStatuses, OUTAGE_LINK_RETENTION_SECONDS, type EngineSwitchEntry } from '../../src/features/situation/engine-route-highlights'
+import {
+  OUTAGE_LINK_RETENTION_FRAMES,
+  resolveEngineSwitchHighlights,
+  resolveMapSwitchStates,
+  resolveRetainedOutageDetails,
+  resolveRetainedOutageHopStatuses,
+  resolveRetainedOutageStatuses,
+  type EngineSwitchEntry,
+} from '../../src/features/situation/engine-route-highlights'
 
 function makeLink(id: string, sourcePlatformId: string, targetPlatformId: string, relayPlatformId: string | null = null): Link {
   return {
@@ -172,11 +180,20 @@ describe('resolveEngineFrameConfiguredLinks', () => {
     expect(retained.get('sat_uav02')).toBe('DOWN')
     expect(retained.get('sat_uav03')).toBe('DOWN')
 
-    // 离开干扰活跃期且超过短时窗口（> 15s）后，旧红线自动消退
-    const frameExitedWindow = { ...makeFrame([]), frameId: 1202 + OUTAGE_LINK_RETENTION_SECONDS + 1, simulationTime: 1202 + OUTAGE_LINK_RETENTION_SECONDS + 1 }
-    expect(resolveRetainedOutageStatuses(frameExitedWindow, switches).size).toBe(0)
+    // 15 帧内多次切换的旧链路均在地图切换态中标为 BEFORE，且按帧数边界驻留（第 15 帧仍在，第 16 帧消失）
+    const frameAt15 = { ...makeFrame([]), frameId: 1202 + OUTAGE_LINK_RETENTION_FRAMES, simulationTime: 1202 + OUTAGE_LINK_RETENTION_FRAMES * 2 }
+    expect(resolveRetainedOutageStatuses(frameAt15, switches).get('sat_uav02')).toBe('DOWN')
+    expect(resolveRetainedOutageStatuses(frameAt15, switches).get('sat_uav03')).toBe('DOWN')
+    const mapSwitchesAt15 = resolveMapSwitchStates(frameAt15, switches)
+    expect(mapSwitchesAt15.get('sat_uav02')).toBe('BEFORE')
+    expect(mapSwitchesAt15.get('sat_uav03')).toBe('BEFORE')
+    expect(mapSwitchesAt15.get('mw_uav03')).toBe('AFTER')
 
-    // 仍在干扰活跃期（如存在正在压制的干扰机）时，即使超过短时窗口也继续保留标红
+    const frameExitedWindow = { ...makeFrame([]), frameId: 1202 + OUTAGE_LINK_RETENTION_FRAMES + 1, simulationTime: 1202 + 5 }
+    expect(resolveRetainedOutageStatuses(frameExitedWindow, switches).size).toBe(0)
+    expect(resolveMapSwitchStates(frameExitedWindow, switches).has('sat_uav03')).toBe(false)
+
+    // 即使干扰机仍在持续压制，超过 15 帧后旧红线也必须自动消失，不再无限驻留
     const activeJammerFrame: EngineFrameSnapshot = {
       ...makeFrame([]),
       frameId: 1260,
@@ -193,34 +210,33 @@ describe('resolveEngineFrameConfiguredLinks', () => {
         actions: [{ action: 'JAM_ON', targetName: 'mission_uav_03', targetPlatformId: 'mission_uav_03', mode: 'BARRAGE', engineMode: 'broadband', jamFreqHz: 4.5e9 }],
       }],
     }
-    expect(resolveRetainedOutageStatuses(activeJammerFrame, switches).get('sat_uav03')).toBe('DOWN')
+    expect(resolveRetainedOutageStatuses(activeJammerFrame, switches).size).toBe(0)
 
-    // 干扰站关闭压制（JAM_OFF）后，超出短时窗口的旧红线自动清除
-    const jamOffFrame: EngineFrameSnapshot = {
-      ...activeJammerFrame,
-      frameId: 1265,
-      simulationTime: 1265,
-      jammers: [{
-        ...activeJammerFrame.jammers[0]!,
-        deviceStatus: 'OFF',
-        actions: [{ action: 'JAM_OFF', targetName: 'mission_uav_03', targetPlatformId: 'mission_uav_03', mode: 'BARRAGE', engineMode: 'broadband', jamFreqHz: null }],
-      }],
-    }
-    expect(resolveRetainedOutageStatuses(jamOffFrame, switches).size).toBe(0)
-
-    // 1300s 仍处于干扰活跃期内 uav02 微波受扰切回卫星：sat_uav02 清除标红，mw_uav02 与仍在受扰的 sat_uav03 标红
-    switches.push(makeSwitch(1300, 1300, 'mission_uav_02', ['mw_uav02'], ['sat_uav02'], ['ber_switch']))
+    // 1300 帧 uav02 微波受扰切回卫星：sat_uav02 清除标红，仅刚切出的 mw_uav02 标红驻留 15 帧（1202 的 sat_uav03 已过期）
+    const mwBeforeSeg = makeSegment({
+      linkId: 'seg-mw-uav02',
+      linkIds: ['mw_uav02'],
+      sourcePlatformId: 'rear_comm_vehicle',
+      targetPlatformId: 'mission_uav_02',
+      status: 'DOWN',
+      quality: { gxbDb: -9.5, ber: 0.031, marginDb: -5.2, rxPowerDbw: -115, rxPowerDbm: -85, delayMs: 4.2 },
+      losses: { freeSpaceDb: 120, seaMultipathDb: null, atmosphericDb: null, cloudRainDb: null, jammingDb: 18.5, totalDb: 138.5 },
+    })
+    switches.push({
+      ...makeSwitch(1300, 1300, 'mission_uav_02', ['mw_uav02'], ['sat_uav02'], ['ber_switch']),
+      beforeSnapshots: {
+        mw_uav02: { frameId: 1299, simulationTime: 1299, segments: [mwBeforeSeg] },
+      },
+    })
     const frameBack = { ...activeJammerFrame, frameId: 1305, simulationTime: 1305 }
     const retainedBack = resolveRetainedOutageStatuses(frameBack, switches)
     expect(retainedBack.has('sat_uav02')).toBe(false)
     expect(retainedBack.get('mw_uav02')).toBe('DOWN')
-    expect(retainedBack.get('sat_uav03')).toBe('DOWN')
-
-    // 若 1305s 已无活跃干扰，仅保留刚切出（5s <= 15s）的 mw_uav02，1202s 的 sat_uav03 已自动消退
-    const frameBackQuiet = { ...makeFrame([]), frameId: 1305, simulationTime: 1305 }
-    const retainedBackQuiet = resolveRetainedOutageStatuses(frameBackQuiet, switches)
-    expect(retainedBackQuiet.get('mw_uav02')).toBe('DOWN')
-    expect(retainedBackQuiet.has('sat_uav03')).toBe(false)
+    expect(retainedBack.has('sat_uav03')).toBe(false)
+    const detail = resolveRetainedOutageDetails(frameBack, switches).get('mw_uav02')
+    expect(detail?.snapshot?.frameId).toBe(1299)
+    expect(detail?.snapshot?.segments[0]?.quality.ber).toBe(0.031)
+    expect(detail?.snapshot?.segments[0]?.losses.jammingDb).toBe(18.5)
   })
 
   it('补齐引擎帧中未被配置链路覆盖的动态路由段（如天通卫星连中继机），并避免与已覆盖跳段重复', () => {

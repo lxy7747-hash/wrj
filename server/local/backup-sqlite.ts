@@ -9,7 +9,23 @@ import { BackupValidationCache } from './backup-validation-cache.js'
 
 const RESTORED_TABLES = ['scenarios', 'scenario_templates', 'users'] as const
 const ALL_TABLES = [...RESTORED_TABLES, 'audit_logs']
-export const legacyBackupColumn = (table: string) => table === 'users' ? 'display_name' : table === 'scenarios' ? 'created_at' : undefined
+export const legacyBackupColumns = (table: string): readonly string[] => (
+  table === 'users' ? ['display_name']
+    : table === 'scenarios' ? ['created_at', 'updated_at']
+      : []
+)
+export function missingLegacyBackupColumns(table: string, backupSql: string, currentSql: string): readonly string[] | null {
+  if (backupSql === currentSql) return []
+  const optional = legacyBackupColumns(table)
+  for (let start = optional.length - 1; start >= 0; start -= 1) {
+    const missing = optional.slice(start)
+    const token = `${missing.map(column => `, ${column} TEXT`).join('')})`
+    if (currentSql.includes(token) && backupSql === currentSql.replace(token, ')')) {
+      return missing
+    }
+  }
+  return null
+}
 const validId = (id: string) => /^[A-Za-z0-9_-]{1,80}$/.test(id)
 const unavailable = (): AdminResult<never> => ({ ok: false, code: 'ATOMIC_REPLACE_FAILED', status: 503,
   message: '备份存储不可用或数据库被占用，未确认操作成功。请检查磁盘与数据库后重试。' })
@@ -122,10 +138,9 @@ export class BackupSqliteStorage implements BackupStorage {
     const expected = this.db.prepare(schemaSql).all()
     const actual = snapshot.prepare(schemaSql).all().map(row => {
       const current = expected.find(item => item.name === row.name)
-      const addedColumn = legacyBackupColumn(String(row.name))
+      const missing = current ? missingLegacyBackupColumns(String(row.name), String(row.sql), String(current.sql)) : null
       // 旧备份可缺少末尾新增的可空列；其余结构仍须逐字匹配。
-      return addedColumn && row.sql === String(current?.sql).replace(`, ${addedColumn} TEXT)`, ')')
-        ? { ...row, sql: current!.sql } : row
+      return missing && missing.length > 0 ? { ...row, sql: current!.sql } : row
     })
     if (expected.some(row => row.type !== 'table' || !ALL_TABLES.includes(String(row.name)))
       || expected.length !== ALL_TABLES.length
@@ -141,6 +156,7 @@ export class BackupSqliteStorage implements BackupStorage {
     for (const table of ['scenarios', 'scenario_templates']) {
       for (const row of snapshot.prepare(`SELECT * FROM ${table}`).all()) {
         if (table === 'scenarios' && row.created_at != null && !isRfc3339DateTime(row.created_at)) throw new Error('备份场景创建时间无效。')
+        if (table === 'scenarios' && row.updated_at != null && !isRfc3339DateTime(row.updated_at)) throw new Error('备份场景修改时间无效。')
         // 仅整理校验副本；备份文件及恢复复制的原始行保持不变。
         const parsedExtensions: unknown = row.ui_extensions_json === null ? undefined : JSON.parse(String(row.ui_extensions_json))
         const { config, uiExtensions } = normalizeStoredScenario(JSON.parse(String(row.config_json)) as unknown, parsedExtensions)
@@ -186,10 +202,10 @@ export class BackupSqliteStorage implements BackupStorage {
         // 审计日志保留当前历史；整组数据在一个事务内替换，已有连接无需重开或替换数据库文件。
         for (const table of RESTORED_TABLES) {
           this.db.exec(`DELETE FROM main.${table}`)
-          const addedColumn = legacyBackupColumn(table)
-          const needsNull = addedColumn && this.db.prepare(`PRAGMA main.table_info(${table})`).all().some(row => row.name === addedColumn)
-            && !this.db.prepare(`PRAGMA restore_source.table_info(${table})`).all().some(row => row.name === addedColumn)
-          this.db.exec(`INSERT INTO main.${table} SELECT *${needsNull ? ', NULL' : ''} FROM restore_source.${table}`)
+          const mainColumns = new Set(this.db.prepare(`PRAGMA main.table_info(${table})`).all().map(row => String(row.name)))
+          const sourceColumns = new Set(this.db.prepare(`PRAGMA restore_source.table_info(${table})`).all().map(row => String(row.name)))
+          const missingCount = legacyBackupColumns(table).filter(column => mainColumns.has(column) && !sourceColumns.has(column)).length
+          this.db.exec(`INSERT INTO main.${table} SELECT *${', NULL'.repeat(missingCount)} FROM restore_source.${table}`)
         }
         this.validate(this.db)
         this.db.exec('COMMIT')

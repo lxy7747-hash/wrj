@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { EngineFrameSnapshot, EngineLinkSegment, Link, Platform, UiLinkStatus } from '../../contracts/domain-models'
 import { inferEngineSegmentMedium, isBeyondLineOfSightError, type EngineConfiguredLinkStatus } from '../../features/situation/engine-link-statuses'
+import type { EngineLinkPreSwitchSnapshot } from '../../features/situation/engine-route-highlights'
 import { formatCommunicationPortLabel } from '../../features/situation/file-message-links'
 import type { PositionUpdate } from '../../features/situation/position-updates'
 import { scenarioPlatformLabel } from '../../features/scenarios/scenario-basic'
@@ -24,7 +25,11 @@ const props = defineProps<{
   modelValue: boolean
   link: SituationLinkView | null
   configuredLink?: Link | null
-  oldPathQuality?: { lastReport?: EngineConfiguredLinkStatus; switchStatus?: UiLinkStatus }
+  oldPathQuality?: {
+    lastReport?: EngineConfiguredLinkStatus
+    switchStatus?: UiLinkStatus
+    snapshot?: EngineLinkPreSwitchSnapshot
+  }
   directions?: readonly Pick<Link, 'id' | 'direction'>[]
   runtimeQuality?: RuntimeLinkQualityView | null
   engineSegments?: EngineLinkSegment[]
@@ -59,7 +64,31 @@ function engineSegmentDelay(segment: EngineLinkSegment): { label: string; value:
 
 const runtimeMeasurement = computed(() => props.runtimeQuality?.measurement ?? null)
 const runPortsForFrame = computed(() => !props.engineFrame || props.engineFrame.runId === props.runPorts?.runId ? props.runPorts : undefined)
-const engineSegments = computed(() => props.engineSegments ?? [])
+const usingOldPathSnapshot = computed(() => (
+  (props.engineSegments?.length ?? 0) === 0
+  && Boolean(props.oldPathQuality?.snapshot?.segments.length)
+))
+const engineSegments = computed(() => (
+  props.engineSegments?.length
+    ? props.engineSegments
+    : (props.oldPathQuality?.snapshot?.segments ?? [])
+))
+const segmentSourceFrameId = computed(() => (
+  usingOldPathSnapshot.value ? props.oldPathQuality?.snapshot?.frameId : props.engineFrame?.frameId
+))
+const segmentSourceSimulationTime = computed(() => (
+  usingOldPathSnapshot.value ? props.oldPathQuality?.snapshot?.simulationTime : props.engineFrame?.simulationTime
+))
+const segmentModelVersion = computed(() => (
+  usingOldPathSnapshot.value
+    ? (props.oldPathQuality?.snapshot?.modelVersion ?? props.engineFrame?.modelVersion)
+    : props.engineFrame?.modelVersion
+))
+const segmentModulation = computed(() => (
+  usingOldPathSnapshot.value
+    ? (props.oldPathQuality?.snapshot?.modulation ?? props.engineFrame?.modulation)
+    : props.engineFrame?.modulation
+))
 const selectedLinkId = computed(() => props.configuredLink?.id ?? props.runtimeQuality?.linkId ?? props.link?.linkId
   ?? props.fileLink?.linkId ?? engineSegments.value[0]?.linkIds[0] ?? '')
 const headerLinkType = computed(() => {
@@ -271,15 +300,22 @@ function reasonLabel(reason: string): string {
           · 帧 {{ oldPathQuality.lastReport.frameId }} · {{ reportTime(oldPathQuality.lastReport.simulationTime) }}
           <span v-if="oldPathQuality.lastReport.ber != null"> · 误码率(BER)：{{ formatBer(oldPathQuality.lastReport.ber) }}</span>
         </p>
+        <p v-else-if="oldPathQuality.snapshot">
+          切换前最后一次测量：帧 {{ oldPathQuality.snapshot.frameId }} · {{ reportTime(oldPathQuality.snapshot.simulationTime) }}
+        </p>
         <p v-else>最后一次链路质量：暂无测量记录</p>
       </div>
 
       <div v-if="engineSegments.length" class="link-quality-dialog__body link-quality-dialog__runtime" data-testid="link-detail-engine-segments">
         <p class="engine-meta-bar">
-          <span class="engine-meta-bar__main">来源帧 {{ engineFrame?.frameId ?? '暂无数据' }} · 源仿真时刻 {{ engineFrame ? reportTime(engineFrame.simulationTime) : '暂无数据' }}</span>
-          <span class="engine-meta-bar__note">以下是各段质量，不代表整条链路。</span>
+          <span class="engine-meta-bar__main">
+            {{ usingOldPathSnapshot ? '切换前状态 · ' : '' }}来源帧 {{ segmentSourceFrameId ?? '暂无数据' }} · 源仿真时刻 {{ segmentSourceSimulationTime != null ? reportTime(segmentSourceSimulationTime) : '暂无数据' }}
+          </span>
+          <span class="engine-meta-bar__note">
+            {{ usingOldPathSnapshot ? '当前链路已切出，以下为切换前最后一次实测状态数值。' : '以下是各段质量，不代表整条链路。' }}
+          </span>
         </p>
-        <article v-for="(segment, index) in engineSegments" :key="`${engineFrame?.runId}:${engineFrame?.engineEpoch}:${segment.linkId}:${index}`" class="engine-segment">
+        <article v-for="(segment, index) in engineSegments" :key="`${engineFrame?.runId}:${engineFrame?.engineEpoch}:${segmentSourceFrameId ?? 'live'}:${segment.linkId}:${index}`" class="engine-segment">
           <strong>{{ endpointLabel(segment.sourcePlatformId, segment.sourceName, segment.sourcePort) }} → {{ endpointLabel(segment.targetPlatformId, segment.targetName, segment.targetPort) }}</strong>
           <section
             v-if="segmentEvidence(segment).shouldShow"
@@ -337,8 +373,8 @@ function reasonLabel(reason: string): string {
                         <div><dt>高度</dt><dd>{{ endpoint.position.altitude }} m</dd></div>
                         <div><dt>速度</dt><dd>{{ endpoint.position.speed }} m/s</dd></div>
                       </dl>
-                      <p v-if="engineFrame && Math.abs(endpoint.position.time - engineFrame.simulationTime) > 1e-6" class="link-frame-check__notice">
-                        仿真时刻与链路帧不一致
+                      <p v-if="segmentSourceSimulationTime != null && Math.abs(endpoint.position.time - segmentSourceSimulationTime) > 1e-6" class="link-frame-check__notice">
+                        {{ usingOldPathSnapshot ? '节点位置为当前画面时刻，链路指标为切换前快照时刻' : '仿真时刻与链路帧不一致' }}
                       </p>
                     </template>
                     <p v-else class="link-frame-check__notice">暂无运行位置记录</p>
@@ -347,10 +383,10 @@ function reasonLabel(reason: string): string {
                 <section aria-label="计算器回传输入">
                   <h4>计算器回传输入</h4>
                   <dl class="link-frame-check__fields">
-                    <div><dt>来源帧</dt><dd>{{ engineFrame?.frameId ?? '未提供' }}</dd></div>
-                    <div><dt>仿真时刻</dt><dd>{{ engineFrame ? `${engineFrame.simulationTime} 秒` : '未提供' }}</dd></div>
-                    <div><dt>模型版本</dt><dd>{{ engineFrame?.modelVersion ?? '未提供' }}</dd></div>
-                    <div><dt>调制方式</dt><dd>{{ engineFrame?.modulation ?? '未提供' }}</dd></div>
+                    <div><dt>来源帧</dt><dd>{{ segmentSourceFrameId ?? '未提供' }}</dd></div>
+                    <div><dt>仿真时刻</dt><dd>{{ segmentSourceSimulationTime != null ? `${segmentSourceSimulationTime} 秒` : '未提供' }}</dd></div>
+                    <div><dt>模型版本</dt><dd>{{ segmentModelVersion ?? '未提供' }}</dd></div>
+                    <div><dt>调制方式</dt><dd>{{ segmentModulation ?? '未提供' }}</dd></div>
                     <div v-for="[label, reading] in frameCommunicationRows(segment.inputTrace, segment.distanceM)" :key="label"><dt>{{ label }}</dt><dd>{{ frameParameterText(reading) }}</dd></div>
                     <div><dt title="G/T">接收品质因数（dB/K）</dt><dd>{{ frameParameterText(segment.inputTrace.gtDbk) }}</dd></div>
                   </dl>

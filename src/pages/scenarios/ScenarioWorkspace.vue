@@ -26,18 +26,23 @@ const canWrite = computed(() => auth.authorize('SCENARIO_DRAFT_WRITE').allowed)
 const selectedScenes = ref<ScenarioDraft[]>([])
 watch(() => store.scenes, () => { selectedScenes.value = [] })
 
-type CreatedAtSortOrder = 'ascending' | 'descending'
+type UpdatedAtSortOrder = 'ascending' | 'descending'
 
-function createdAtTimestamp(createdAt: ScenarioDraft['createdAt']): number | null {
-  if (!createdAt) return null
-  const timestamp = Date.parse(createdAt)
+function scenarioModifiedAt(scene: ScenarioDraft): ScenarioDraft['updatedAt'] {
+  return scene.updatedAt ?? scene.createdAt
+}
+
+function modifiedAtTimestamp(scene: ScenarioDraft): number | null {
+  const modifiedAt = scenarioModifiedAt(scene)
+  if (!modifiedAt) return null
+  const timestamp = Date.parse(modifiedAt)
   return Number.isFinite(timestamp) ? timestamp : null
 }
 
-function sortScenariosByCreatedAt(scenes: readonly ScenarioDraft[], order: CreatedAtSortOrder): ScenarioDraft[] {
+function sortScenariosByModifiedAt(scenes: readonly ScenarioDraft[], order: UpdatedAtSortOrder): ScenarioDraft[] {
   return [...scenes].sort((left, right) => {
-    const leftTime = createdAtTimestamp(left.createdAt)
-    const rightTime = createdAtTimestamp(right.createdAt)
+    const leftTime = modifiedAtTimestamp(left)
+    const rightTime = modifiedAtTimestamp(right)
     if (leftTime === null && rightTime === null) return 0
     if (leftTime === null) return 1
     if (rightTime === null) return -1
@@ -46,20 +51,20 @@ function sortScenariosByCreatedAt(scenes: readonly ScenarioDraft[], order: Creat
   })
 }
 
-const createdAtSortOrder = ref<CreatedAtSortOrder>('descending')
+const updatedAtSortOrder = ref<UpdatedAtSortOrder>('descending')
 const searchKeyword = ref('')
 const displayedScenes = computed(() => {
-  const sorted = sortScenariosByCreatedAt(store.scenes, createdAtSortOrder.value)
+  const sorted = sortScenariosByModifiedAt(store.scenes, updatedAtSortOrder.value)
   const keyword = searchKeyword.value.trim().toLowerCase()
   if (!keyword) return sorted
   return sorted.filter(scene => scene.config.scenario.name.toLowerCase().includes(keyword))
 })
 const lockedSceneCount = computed(() => store.scenes.filter(scene => scene.locked).length)
-const tableDefaultSort = computed(() => ({ prop: 'createdAt', order: createdAtSortOrder.value }))
+const tableDefaultSort = computed(() => ({ prop: 'updatedAt', order: updatedAtSortOrder.value }))
 
-function handleSortChange({ prop, order }: { prop?: string | null; order?: CreatedAtSortOrder | null }): void {
-  if (prop !== 'createdAt') return
-  createdAtSortOrder.value = order === 'ascending' ? 'ascending' : 'descending'
+function handleSortChange({ prop, order }: { prop?: string | null; order?: UpdatedAtSortOrder | null }): void {
+  if (prop !== 'updatedAt') return
+  updatedAtSortOrder.value = order === 'ascending' ? 'ascending' : 'descending'
 }
 const canSelectForDeletion = (scene: ScenarioDraft) => canWrite.value && !busy.value && !scene.locked
 const sceneSelectionDisabled = computed(() => busy.value || simulationStore.pending || simulationStore.selectingScene
@@ -334,7 +339,7 @@ onMounted(() => { void refreshScenes() })
               匹配 {{ displayedScenes.length }} / {{ store.scenes.length }} 个场景
             </template>
             <template v-else>
-              按创建时间{{ createdAtSortOrder === 'ascending' ? '升序' : '降序' }}排列
+              按修改时间{{ updatedAtSortOrder === 'ascending' ? '升序' : '降序' }}排列
             </template>
           </span>
         </div>
@@ -360,9 +365,9 @@ onMounted(() => { void refreshScenes() })
           <el-table-column prop="config.scenario.name" label="场景名称" min-width="220" show-overflow-tooltip>
             <template #default="{ row }"><span class="scene-name-cell">{{ row.config.scenario.name }}</span></template>
           </el-table-column>
-          <el-table-column prop="createdAt" label="创建时间" width="184" sortable="custom" :sort-orders="['descending', 'ascending']">
+          <el-table-column prop="updatedAt" label="修改时间" width="184" sortable="custom" :sort-orders="['descending', 'ascending']">
             <template #default="{ row }">
-              <span :class="row.createdAt ? 'scene-time-cell' : 'scene-muted-cell'">{{ row.createdAt ? formatDateTime(row.createdAt) : '暂无数据' }}</span>
+              <span :class="scenarioModifiedAt(row) ? 'scene-time-cell' : 'scene-muted-cell'">{{ scenarioModifiedAt(row) ? formatDateTime(scenarioModifiedAt(row)!) : '暂无数据' }}</span>
             </template>
           </el-table-column>
           <el-table-column prop="revision" label="修订" width="88" align="center">

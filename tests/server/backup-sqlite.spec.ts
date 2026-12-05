@@ -345,18 +345,20 @@ it.each(['platforms', 'speed'])('D1 兼容不放过真正的 %s 错误，拒绝�
 })
 
 
-it('主库备份保留场景创建时间，旧备份缺少显示名或创建时间列仍可恢复', async () => {
+it('主库备份保留场景创建与修改时间，旧备份缺少显示名或时间列仍可恢复', async () => {
   const { auth, backups, db, scenes } = setup()
   const before = db.prepare('SELECT user_id,username,role,status,password_salt,password_hash FROM users').all()
   const createdAt = '2026-11-17T06:30:45.123Z'
-  db.prepare('UPDATE scenarios SET created_at=?').run(createdAt)
+  const updatedAt = '2026-11-18T09:15:20.456Z'
+  db.prepare('UPDATE scenarios SET created_at=?, updated_at=?').run(createdAt, updatedAt)
   expect(backups.backup('LEGACY-NAMES').ok).toBe(true)
-  db.exec('UPDATE scenarios SET created_at=NULL')
+  db.exec('UPDATE scenarios SET created_at=NULL, updated_at=NULL')
   expect(backups.restore('LEGACY-NAMES')).toMatchObject({ ok: true, data: { result: 'SUCCESS' } })
   expect(scenes.load()?.createdAt).toBe(createdAt)
+  expect(scenes.load()?.updatedAt).toBe(updatedAt)
   const file = join(backups.directory, 'LEGACY-NAMES.db')
   const old = new DatabaseSync(file)
-  old.exec('ALTER TABLE users DROP COLUMN display_name; ALTER TABLE scenarios DROP COLUMN created_at')
+  old.exec('ALTER TABLE users DROP COLUMN display_name; ALTER TABLE scenarios DROP COLUMN updated_at; ALTER TABLE scenarios DROP COLUMN created_at')
   old.close()
   const bytes = readFileSync(file)
   const catalog = new DatabaseSync(join(backups.directory, 'catalog.db'))
@@ -367,6 +369,7 @@ it('主库备份保留场景创建时间，旧备份缺少显示名或创建时�
   expect(db.prepare('SELECT user_id,username,role,status,password_salt,password_hash FROM users').all()).toEqual(before)
   expect(auth.list()[0]!.displayName).toBe('admin')
   expect(scenes.load()).not.toHaveProperty('createdAt')
+  expect(scenes.load()).not.toHaveProperty('updatedAt')
   expect(await auth.verify('admin', password)).toBe(true)
   expect(readFileSync(file)).toEqual(bytes)
 })

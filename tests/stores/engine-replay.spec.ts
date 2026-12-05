@@ -74,6 +74,28 @@ it('回放兼容旧事件，校验切换的两侧段数和链路编号', () => {
   expect(isEngineReplaySnapshot(data)).toBe(false)
 })
 
+it('回放校验切换前的完整链路段及可选元数据', () => {
+  const replay = engineReplayAt(10)
+  const latest = replay.engineSwitches.at(-1)!
+  const prior = engineReplayAt(5).engineFrame!
+  const segment = prior.links[0]!
+  const snapshot = { frameId: prior.frameId, simulationTime: prior.simulationTime, segments: [segment] }
+  const withSnapshot = (value: unknown) => ({
+    ...replay,
+    engineSwitches: [{ ...latest, beforeSnapshots: { [segment.linkId]: value } }],
+  })
+  expect(isEngineReplaySnapshot(withSnapshot(snapshot))).toBe(true)
+  expect(isEngineReplaySnapshot(withSnapshot({ ...snapshot, modelVersion: null, modulation: 'QPSK' }))).toBe(true)
+  for (const patch of [
+    { segments: [null] },
+    { segments: [{ ...segment, quality: null }] },
+    { modelVersion: 1 },
+    { modulation: [] },
+  ]) {
+    expect(isEngineReplaySnapshot(withSnapshot({ ...snapshot, ...patch }))).toBe(false)
+  }
+})
+
 it('历史质量、选路、告警随时间推进和回退，暂停冻结，不连接实时引擎', async () => {
   const fetch = source(), store = useReplayStore(), live = useRuntimeQualityStore()
   expect(isMissionResultSnapshot(ENGINE_RESULT)).toBe(true)

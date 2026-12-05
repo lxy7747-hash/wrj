@@ -152,9 +152,11 @@ class ScenarioDocument {
   // 先提交数据库再更新内存和撤销栈，落盘失败不能留下“保存成功”的半成品。
   private commit(draft: ScenarioDraft, undo = false): ScenarioProjectionResult<ScenarioDraft> {
     draft = { ...draft, config: withScenarioBasicDefaults(draft.config) }
-    const createdAt = this.draft === null ? this.now() : this.draft.createdAt
+    const timestamp = this.now()
+    const createdAt = this.draft === null ? timestamp : this.draft.createdAt
     if (createdAt === undefined) delete draft.createdAt
     else draft.createdAt = createdAt
+    draft.updatedAt = timestamp
     const previous = this.draft?.config
     if (!this.storage && !this.sourceCoordinator && draft.config.links.some(link => readLinkParameterSource(link) !== undefined)) {
       return { ok: false, code: 'ATOMIC_REPLACE_FAILED', status: 503, fieldPath: 'links', message: '参数来源需要可原子登记的来源存储。' }

@@ -129,9 +129,17 @@ const selectedEngineSegments = computed(() => engineHistory.value?.engineFrame?.
 ) ?? [])
 const selectedOldPathQuality = computed(() => {
   const view = sceneLinkView.value, id = selectedLinkId.value
-  if (view?.switches.get(id) !== 'BEFORE') return undefined
+  if (!view || !id) return undefined
+  const retained = view.retainedOutages.get(id)
+  const isSelectedBefore = configuredLinkSwitches.value?.get(id) === 'BEFORE'
+  if (!retained && !isSelectedBefore) return undefined
   const lastReport = view.segmentStatuses.get(id)
-  return { lastReport, switchStatus: lastReport ? undefined : view.statuses.get(id) }
+  const snapshot = retained?.snapshot ?? selectedDecisionSwitch.value?.beforeSnapshots?.[id]
+  return {
+    lastReport,
+    switchStatus: retained?.status ?? (lastReport ? undefined : view.statuses.get(id)),
+    ...(snapshot ? { snapshot } : {}),
+  }
 })
 const linkNodePositions = computed<PositionUpdate[]>(() => mapNodes.value.map(node => ({
   time: typeof node.time === 'number' ? node.time : mapTimeS.value,

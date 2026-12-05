@@ -1,6 +1,6 @@
 import type { EngineFrameSnapshot, Link } from '../../contracts/domain-models'
-import { isEngineFrameId, isEngineFrameSnapshot } from '../data-exchange/engine-frame-snapshot'
-import type { EngineRouteResolution, EngineSwitchEntry } from '../situation/engine-route-highlights'
+import { isEngineFrameId, isEngineFrameSnapshot, isEngineLinkSegment } from '../data-exchange/engine-frame-snapshot'
+import type { EngineLinkPreSwitchSnapshot, EngineRouteResolution, EngineSwitchEntry } from '../situation/engine-route-highlights'
 
 export type EngineReplayTimelineMarkerKind = 'DETECTION' | 'JAMMING' | 'ALARM' | 'SWITCH'
 
@@ -58,6 +58,28 @@ function isRouteResolution(value: EngineRouteResolution | undefined, nodeCount: 
     && value.linkIds.every(id => typeof id === 'string' && id.length > 0) && new Set(value.linkIds).size === value.linkIds.length
 }
 
+function isPreSwitchSnapshots(
+  value: Record<string, EngineLinkPreSwitchSnapshot> | undefined,
+  maxTime: number,
+): boolean {
+  if (value === undefined) return true
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  return Object.entries(value).every(([linkId, item]) => (
+    linkId.length > 0
+    && Boolean(item)
+    && typeof item === 'object'
+    && isEngineFrameId(item.frameId)
+    && typeof item.simulationTime === 'number'
+    && Number.isFinite(item.simulationTime)
+    && item.simulationTime >= 0
+    && item.simulationTime <= maxTime
+    && Array.isArray(item.segments)
+    && item.segments.length > 0
+    && item.segments.every(isEngineLinkSegment)
+    && [item.modelVersion, item.modulation].every(value => value === undefined || value === null || typeof value === 'string')
+  ))
+}
+
 export function isEngineReplaySnapshot(value: unknown): value is EngineReplaySnapshot {
   if (!value || typeof value !== 'object') return false
   const v = value as EngineReplaySnapshot
@@ -80,6 +102,9 @@ export function isEngineReplaySnapshot(value: unknown): value is EngineReplaySna
   // Reuse the frame's nested payload validation for historical event rows.
   return isEngineFrameSnapshot({ ...v.engineFrame, events: v.engineEvents.map(item => item.event),
     routing: { switches: v.engineSwitches.map(item => item.route), alarms: v.engineAlarms.map(item => item.alarm) } })
-    && v.engineSwitches.every(({ route, resolution }) => resolution === undefined || (
-      isRouteResolution(resolution?.before, route.oldNodes.length) && isRouteResolution(resolution?.after, route.nodes.length)))
+    && v.engineSwitches.every(({ route, resolution, beforeSnapshots }) => (
+      (resolution === undefined || (
+        isRouteResolution(resolution?.before, route.oldNodes.length) && isRouteResolution(resolution?.after, route.nodes.length)))
+      && isPreSwitchSnapshots(beforeSnapshots, v.time)
+    ))
 }

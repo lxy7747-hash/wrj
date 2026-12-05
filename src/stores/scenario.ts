@@ -76,8 +76,11 @@ export function readScenarioDraft(payload: unknown): ScenarioDraft | undefined {
   const config = dropRetiredScenarioFields(structuredClone(draft.config))
   const uiExtensions = dropRetiredUiExtensionFields(structuredClone(draft.uiExtensions))
   const hasCreatedAt = Object.hasOwn(data, 'createdAt')
-  if (keys.length !== (hasCreatedAt ? 6 : 5) || !keys.every((key) => ['config', 'uiExtensions', 'revision', 'officialLibraryChanged', 'locked', 'createdAt'].includes(key))) return undefined
+  const hasUpdatedAt = Object.hasOwn(data, 'updatedAt')
+  const expectedKeyCount = 5 + (hasCreatedAt ? 1 : 0) + (hasUpdatedAt ? 1 : 0)
+  if (keys.length !== expectedKeyCount || !keys.every((key) => ['config', 'uiExtensions', 'revision', 'officialLibraryChanged', 'locked', 'createdAt', 'updatedAt'].includes(key))) return undefined
   if (hasCreatedAt && (typeof draft.createdAt !== 'string' || !Number.isFinite(Date.parse(draft.createdAt)))) return undefined
+  if (hasUpdatedAt && (typeof draft.updatedAt !== 'string' || !Number.isFinite(Date.parse(draft.updatedAt)))) return undefined
   if (!Number.isInteger(draft.revision) || (draft.revision ?? -1) < 0 || draft.officialLibraryChanged !== false || typeof draft.locked !== 'boolean') return undefined
   if (typeof uiExtensions !== 'object' || uiExtensions === null || !Array.isArray(uiExtensions.jammers) || !Array.isArray(uiExtensions.sensors)) return undefined
   restoreRequiredMotionFields(config, uiExtensions)

@@ -5,7 +5,17 @@ import { isEngineFrameSnapshot } from '../features/data-exchange/engine-frame-sn
 import { adaptRuntimeLinkQuality, type RuntimeLinkQualityData } from '../features/data-exchange/runtime-link-quality'
 import { RuntimeLinkDecisionTracker, type RuntimeLinkStatus, type RuntimeRouteCandidate, type RuntimeRouteDecision } from '../features/data-exchange/runtime-link-decisions'
 import { consecutiveQualitySamples, isQualityDataset } from '../features/data-exchange/quality-records'
-import { buildFrameRouteEvidence, resolveEngineSwitchHighlightsWithEvidence, ROUTE_EVIDENCE_FRAME_LIMIT, type EngineRouteEvidenceFrame, type EngineSwitchEntry } from '../features/situation/engine-route-highlights'
+import {
+  buildFrameRouteEvidence,
+  buildSwitchBeforeSnapshots,
+  collectFrameSegmentsByLinkId,
+  resolveEngineSwitchHighlightsWithEvidence,
+  resolveRouteHopStatusesFromSegments,
+  ROUTE_EVIDENCE_FRAME_LIMIT,
+  type EngineLinkPreSwitchSnapshot,
+  type EngineRouteEvidenceFrame,
+  type EngineSwitchEntry,
+} from '../features/situation/engine-route-highlights'
 import { resolveEngineFrameConfiguredLinks, type EngineConfiguredLinkStatus } from '../features/situation/engine-link-statuses'
 import { useAuthStore } from './auth'
 import { useSimulationStore } from './simulation'
@@ -164,8 +174,9 @@ export const useRuntimeQualityStore = defineStore('runtime-quality', () => {
     const config = simulation.run?.fileSource ? undefined : simulation.selectedScene?.config
     return resolveEngineFrameConfiguredLinks(engineFrame.value, config?.links ?? [], config?.linkSettings?.linkCalc)
   })
-  // 每条已配置链路只留一份摘要，切出后仍能查看上次上报的质量及来源时刻。
+  // 每条已配置链路只留一份摘要与最近一次完整段级快照，切出后仍能查看切换前完整指标。
   const lastReportedQuality = shallowReactive(new Map<string, EngineConfiguredLinkStatus>())
+  const lastReportedSegments = shallowReactive(new Map<string, EngineLinkPreSwitchSnapshot>())
   const engineFrameReceivedAt = ref<number | null>(null)
   const presentationPaused = ref(false)
   let presentationTimes: readonly number[] | null = null
@@ -195,7 +206,7 @@ export const useRuntimeQualityStore = defineStore('runtime-quality', () => {
   // 数据校验失败的较新源帧同样已被处理；不能让更早的成功帧回写 ERROR。
   let latestMeta: RuntimeQualityFrameMeta | null = null
   const decisionTracker = new RuntimeLinkDecisionTracker()
-  const clearEngine = () => { engineFrame.value = null; lastReportedQuality.clear(); engineFrameReceivedAt.value = null; engineEvents.value = []; engineSwitches.value = []; engineAlarms.value = []; routeEvidenceHistory = []; knownRoutesByPathId = new Map() }
+  const clearEngine = () => { engineFrame.value = null; lastReportedQuality.clear(); lastReportedSegments.clear(); engineFrameReceivedAt.value = null; engineEvents.value = []; engineSwitches.value = []; engineAlarms.value = []; routeEvidenceHistory = []; knownRoutesByPathId = new Map() }
 
   const resetCurrentDecisions = () => {
     decisionTracker.reset()
@@ -466,6 +477,7 @@ export const useRuntimeQualityStore = defineStore('runtime-quality', () => {
     engineFrameReceivedAt.value = receivedAt
     engineFrame.value = frame
     for (const [id, quality] of engineConfiguredStatuses.value) lastReportedQuality.set(id, quality)
+    for (const [id, segmentSnapshot] of collectFrameSegmentsByLinkId(frame)) lastReportedSegments.set(id, segmentSnapshot)
     snapshot.value = null; importedDataset.value = null; importedSwitchEvents.value = []
     routeCandidates.value = []; routeDecisions.value = []; decisionEvents.value = []
     latestMeta = null
@@ -488,11 +500,18 @@ export const useRuntimeQualityStore = defineStore('runtime-quality', () => {
         || (Boolean(seg.sourcePlatformId) && Boolean(seg.targetPlatformId)
           && routeNodeIds.has(seg.sourcePlatformId!) && routeNodeIds.has(seg.targetPlatformId!)),
       )
+      const rawResolution = resolveEngineSwitchHighlightsWithEvidence(frame, route.oldNodes, route.nodes, routeEvidenceHistory)
+      const beforeSnapshots = buildSwitchBeforeSnapshots(rawResolution.before.linkIds, frame, lastReportedSegments)
+      const fallbackHopStatuses = !rawResolution.beforeHopStatuses && beforeSnapshots
+        ? resolveRouteHopStatusesFromSegments(Object.values(beforeSnapshots).flatMap(item => item.segments), route.oldNodes)
+        : undefined
+      const resolution = fallbackHopStatuses ? { ...rawResolution, beforeHopStatuses: fallbackHopStatuses } : rawResolution
       return {
         ...meta,
         route,
-        resolution: resolveEngineSwitchHighlightsWithEvidence(frame, route.oldNodes, route.nodes, routeEvidenceHistory),
+        resolution,
         ...(relevantLinks.length ? { frameLinks: relevantLinks } : {}),
+        ...(beforeSnapshots ? { beforeSnapshots } : {}),
       }
     })
     engineSwitches.value = [...engineSwitches.value, ...frozenSwitches].slice(-200)
@@ -543,5 +562,5 @@ export const useRuntimeQualityStore = defineStore('runtime-quality', () => {
     return [auth.principal?.userId ?? '', auth.requestEpoch, auth.runtimeMode, simulation.run?.taskId ?? '', simulation.run?.runId ?? '', simulation.run?.scenarioId ?? '', simulation.run?.startedAt ?? '', simulation.selectedScene?.config.scenario.id ?? '', simulation.selectedScene?.revision ?? 0]
   }, () => { if (!active() && (scope.value !== null || bindings.value.length || snapshot.value !== null || errors.value.length)) reset() }, { flush: 'sync' })
 
-  return { scope, bindings, snapshot, source, engineFrame, engineConfiguredStatuses, lastReportedQuality, engineFrameReceivedAt, engineEvents, engineSwitches, engineAlarms, presentationPaused, setPresentationPaused, setPresentationTimes, importedSwitchEvents, importedDataset, linkStatuses, routeCandidates, routeDecisions, decisionEvents, errors, state, epoch, activate, bindLinks, acceptFrame, acceptDataset, acceptEngineFrame, resetToSafeEmpty: reset }
+  return { scope, bindings, snapshot, source, engineFrame, engineConfiguredStatuses, lastReportedQuality, lastReportedSegments, engineFrameReceivedAt, engineEvents, engineSwitches, engineAlarms, presentationPaused, setPresentationPaused, setPresentationTimes, importedSwitchEvents, importedDataset, linkStatuses, routeCandidates, routeDecisions, decisionEvents, errors, state, epoch, activate, bindLinks, acceptFrame, acceptDataset, acceptEngineFrame, resetToSafeEmpty: reset }
 })

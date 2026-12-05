@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import latest from '../fixtures/engine-frame/websocket-latest.json'
 import alarmSample from '../fixtures/engine-frame/websocket-new/fream_chenge3.json'
 import { adaptEngineFrameSnapshot } from '../../src/features/data-exchange/engine-frame-snapshot'
-import { latestMapSwitches, resolveRetainedOutageStatuses } from '../../src/features/situation/engine-route-highlights'
+import { latestMapSwitches, resolveRetainedOutageStatuses, type EngineSwitchEntry } from '../../src/features/situation/engine-route-highlights'
 const { EngineFrameSqliteStorage } = await import('../../server/local/' + 'engine-frame-sqlite.js')
 const { createEngineFrameArchive } = await import('../../server/local/' + 'engine-frame-archive.js')
 const { mkdtemp, rm, readFile, writeFile, readdir } = await import('node:fs/' + 'promises')
@@ -173,6 +173,13 @@ it('回放保留各条旧链路的中断，区分同帧切换，回退时不带�
   expect(await outages(1)).toEqual({ 'A-old': 'DOWN' })
   expect(await outages(0)).toEqual({})
   expect(await outages(2)).toEqual(all)
+  const historyAt4 = await database.replay(scope, 4)
+  const switchA = historyAt4.engineSwitches.find((item: EngineSwitchEntry) => item.route.targetPlatformId === 'A')
+  expect(switchA?.beforeSnapshots?.['A-old']?.frameId).toBe(0)
+  expect(switchA?.beforeSnapshots?.['A-old']?.segments[0]?.linkId).toBe('A-old')
+  const switchB = historyAt4.engineSwitches.find((item: EngineSwitchEntry) => item.route.targetPlatformId === 'B')
+  expect(switchB?.beforeSnapshots?.['B-old']?.frameId).toBe(1)
+  expect(switchB?.beforeSnapshots?.['B-old']?.segments[0]?.linkId).toBe('B-old')
 })
 
 it.each(['append', 'complete'] as const)('数据库 %s 失败保留文件与待写帧，停止重试后只存一份', async method => {

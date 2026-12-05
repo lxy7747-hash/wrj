@@ -457,7 +457,7 @@ export interface ScenarioSnapshot { format: 'wrj.scenario.snapshot'; version: 1;
 export type ScenarioImportConfig = Omit<ScenarioConfig, 'schemaVersion'> & { schemaVersion: string };
 export type ScenarioImportSnapshot = Omit<ScenarioSnapshot, 'version' | 'config'> & { version: number; config: ScenarioImportConfig };
 export interface ScenarioDraftUpdate { config: ScenarioConfig; uiExtensions: ScenarioUiExtensions; expectedRevision: number; }
-export interface ScenarioDraft { config: ScenarioConfig; uiExtensions: ScenarioUiExtensions; revision: number; createdAt?: Iso8601Utc; officialLibraryChanged: false; locked: boolean; }
+export interface ScenarioDraft { config: ScenarioConfig; uiExtensions: ScenarioUiExtensions; revision: number; createdAt?: Iso8601Utc; updatedAt?: Iso8601Utc; officialLibraryChanged: false; locked: boolean; }
 export interface ScenarioTemplate { templateId: Identifier; name: string; version: string; official: boolean; config: ScenarioConfig; referenceCount: number; uiExtensions?: ScenarioDraft['uiExtensions']; }
 export interface ScriptContract { scriptId: Identifier; taskId: TaskId; scenarioId: ScenarioId; configVersion: string; target: 'AFSIM 2.9.0'; checksum: string; preview: string; generatedTime: Iso8601Utc; }
 export interface ScenarioValidationRequest { config: ScenarioConfig; }

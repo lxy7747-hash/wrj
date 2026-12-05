@@ -701,21 +701,23 @@ it('D1 校验版本更新后重新校验旧版本登记的 INVALID，不沿用�
 })
 
 
-it('完整备份恢复显示名和场景创建时间；缺少新增列的旧备份仍有效且文件不改写', () => {
+it('完整备份恢复显示名和场景创建/修改时间；缺少新增列的旧备份仍有效且文件不改写', () => {
   const f = setup()
   const admin = f.auth.list()[0]!
   f.auth.save({ ...admin, displayName: '原显示名' })
   const createdAt = '2026-11-17T06:30:45.123Z'
+  const updatedAt = '2026-11-18T09:15:20.456Z'
   const scenarios = new DatabaseSync(f.path)
   try {
-    scenarios.prepare('UPDATE scenarios SET created_at=?').run(createdAt)
+    scenarios.prepare('UPDATE scenarios SET created_at=?, updated_at=?').run(createdAt, updatedAt)
     expect(f.backup.backup('NAMES').ok).toBe(true)
-    scenarios.exec('UPDATE scenarios SET created_at=NULL')
+    scenarios.exec('UPDATE scenarios SET created_at=NULL, updated_at=NULL')
   } finally { scenarios.close() }
   f.auth.save({ ...admin, displayName: '改后显示名' })
   expect(f.backup.restore('NAMES')).toMatchObject({ ok: true, data: { result: 'SUCCESS' } })
   expect(f.auth.list()[0]!.displayName).toBe('原显示名')
   expect(f.scenario.load()?.createdAt).toBe(createdAt)
+  expect(f.scenario.load()?.updatedAt).toBe(updatedAt)
   const file = join(f.backup.directory, 'NAMES.system.db')
   const snapshot = new DatabaseSync(file)
   const tables = JSON.parse(String(snapshot.prepare('SELECT payload FROM snapshot').get()!.payload))
@@ -723,8 +725,8 @@ it('完整备份恢复显示名和场景创建时间；缺少新增列的旧备�
   users.sql = users.sql.replace(', display_name TEXT)', ')')
   for (const row of users.rows) delete row.display_name
   const scenes = tables.find((table: { scope: string; table: string }) => table.scope === 'main' && table.table === 'scenarios')
-  scenes.sql = scenes.sql.replace(', created_at TEXT)', ')')
-  for (const row of scenes.rows) delete row.created_at
+  scenes.sql = scenes.sql.replace(', created_at TEXT, updated_at TEXT)', ')')
+  for (const row of scenes.rows) { delete row.created_at; delete row.updated_at }
   snapshot.prepare('UPDATE snapshot SET payload=?').run(JSON.stringify(tables))
   snapshot.close()
   const before = readFileSync(file)
@@ -735,6 +737,7 @@ it('完整备份恢复显示名和场景创建时间；缺少新增列的旧备�
   expect(f.backup.restore('NAMES')).toMatchObject({ ok: true, data: { result: 'SUCCESS' } })
   expect(f.auth.list()[0]!.displayName).toBe(admin.username)
   expect(f.scenario.load()).not.toHaveProperty('createdAt')
+  expect(f.scenario.load()).not.toHaveProperty('updatedAt')
   expect(readFileSync(file)).toEqual(before)
 })
 

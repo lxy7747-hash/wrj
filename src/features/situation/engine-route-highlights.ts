@@ -14,9 +14,20 @@ export type EngineSwitchHighlights = {
 }
 
 export const ROUTE_EVIDENCE_FRAME_LIMIT = 200
-/** 无活跃干扰时，受扰/劣化切出的旧链路标红短时保留窗口（秒），与顶部切链浮框口径一致。 */
-export const OUTAGE_LINK_RETENTION_SECONDS = 15
+/** 受扰/劣化切出的旧链路在界面上标红驻留的帧数上限，超过后自动消失。 */
+export const OUTAGE_LINK_RETENTION_FRAMES = 15
+/** @deprecated 兼容既有导出名；实际按帧数差（OUTAGE_LINK_RETENTION_FRAMES）驻留。 */
+export const OUTAGE_LINK_RETENTION_SECONDS = OUTAGE_LINK_RETENTION_FRAMES
 export type ConfiguredLinkSwitchState = 'BEFORE' | 'AFTER' | 'BOTH'
+
+/** 切出旧链路在切换前（或切换当帧）冻结的完整段级指标快照。 */
+export interface EngineLinkPreSwitchSnapshot {
+  frameId: number
+  simulationTime: number
+  segments: EngineLinkSegment[]
+  modelVersion?: string | null
+  modulation?: string | null
+}
 
 const UNDETECTED_STATUSES = new Set(['OFF', 'NOT_DETECTED', 'UNDETECTED', 'NO_TARGET', 'NONE', 'IDLE'])
 
@@ -58,6 +69,8 @@ export interface EngineSwitchEntry {
   resolution?: EngineSwitchHighlights
   /** 切换发生当帧与该路由相关的链路段快照，用于跨帧保留触发阈值实测值。 */
   frameLinks?: readonly EngineLinkSegment[]
+  /** 按旧链路 ID 冻结的切换前完整段级指标快照，供停用驻留期点击查看切换前状态数值。 */
+  beforeSnapshots?: Record<string, EngineLinkPreSwitchSnapshot>
 }
 
 /** 稳定标识一条切换记录，供面板选中高亮与地图联动对照。 */
@@ -77,11 +90,89 @@ export function latestMapSwitches(frame: EngineFrameSnapshot | null, latest?: En
   return states
 }
 
+/** 将单帧内的链路段按关联链路 ID 分组，生成可冻结的段级快照索引。 */
+export function collectFrameSegmentsByLinkId(frame: EngineFrameSnapshot): Map<string, EngineLinkPreSwitchSnapshot> {
+  const grouped = new Map<string, EngineLinkSegment[]>()
+  for (const segment of frame.links) {
+    const ids = new Set<string>(segment.linkIds.filter(id => Boolean(id)))
+    if (segment.linkId) ids.add(segment.linkId)
+    for (const id of ids) {
+      const list = grouped.get(id)
+      if (list) list.push(segment)
+      else grouped.set(id, [segment])
+    }
+  }
+  const snapshots = new Map<string, EngineLinkPreSwitchSnapshot>()
+  for (const [id, segments] of grouped) {
+    snapshots.set(id, {
+      frameId: frame.frameId,
+      simulationTime: frame.simulationTime,
+      segments: segments.map(segment => structuredClone(segment)),
+      ...(frame.modelVersion !== undefined ? { modelVersion: frame.modelVersion } : {}),
+      ...(frame.modulation !== undefined ? { modulation: frame.modulation } : {}),
+    })
+  }
+  return snapshots
+}
+
+/** 为切出旧链路构建冻结的切换前快照：优先取切换当帧的旧段，若当帧已不再上报则回退至切换前最近一帧。 */
+export function buildSwitchBeforeSnapshots(
+  beforeLinkIds: readonly string[],
+  eventFrame: EngineFrameSnapshot | null | undefined,
+  priorSnapshots?: ReadonlyMap<string, EngineLinkPreSwitchSnapshot>,
+): Record<string, EngineLinkPreSwitchSnapshot> | undefined {
+  if (!beforeLinkIds.length) return undefined
+  const current = eventFrame ? collectFrameSegmentsByLinkId(eventFrame) : undefined
+  const result: Record<string, EngineLinkPreSwitchSnapshot> = {}
+  for (const linkId of beforeLinkIds) {
+    const candidate = current?.get(linkId) ?? priorSnapshots?.get(linkId)
+    if (!candidate?.segments.length) continue
+    result[linkId] = {
+      frameId: candidate.frameId,
+      simulationTime: candidate.simulationTime,
+      segments: candidate.segments.map(segment => structuredClone(segment)),
+      ...(candidate.modelVersion !== undefined ? { modelVersion: candidate.modelVersion } : {}),
+      ...(candidate.modulation !== undefined ? { modulation: candidate.modulation } : {}),
+    }
+  }
+  return Object.keys(result).length > 0 ? result : undefined
+}
+
+/** 汇总地图的切换状态标注：选中历史切换时展示该条记录，否则融合最近一次切换与 15 帧内全部驻留标红旧链路。 */
+export function resolveMapSwitchStates(
+  frame: EngineFrameSnapshot | null | undefined,
+  switches: readonly EngineSwitchEntry[],
+  selectedSwitch?: EngineSwitchEntry | null,
+): Map<string, ConfiguredLinkSwitchState> {
+  if (!frame) return new Map()
+  if (selectedSwitch) return latestMapSwitches(frame, selectedSwitch)
+  const latest = switches.at(-1)
+  const states = latestMapSwitches(frame, latest)
+  if (latest && frame.frameId - latest.frameId > OUTAGE_LINK_RETENTION_FRAMES) {
+    for (const [id, state] of states) {
+      if (state === 'BEFORE') states.delete(id)
+    }
+  }
+  for (const id of resolveRetainedOutageStatuses(frame, switches).keys()) {
+    if (!states.has(id)) states.set(id, 'BEFORE')
+  }
+  return states
+}
+
 type RetainedOutageRecord = {
   linkIds: string[]
   status: 'DOWN' | 'DEGRADED'
+  frameId: number
   simulationTime: number
   hopStatuses?: Record<string, UiLinkStatus>
+  beforeSnapshots?: Record<string, EngineLinkPreSwitchSnapshot>
+}
+
+export interface RetainedOutageDetail {
+  status: 'DOWN' | 'DEGRADED'
+  frameId: number
+  simulationTime: number
+  snapshot?: EngineLinkPreSwitchSnapshot
 }
 
 function collectRetainedOutages(
@@ -90,7 +181,6 @@ function collectRetainedOutages(
 ): RetainedOutageRecord[] {
   if (!frame || !switches.length) return []
 
-  const activeInterference = hasActiveFrameInterference(frame)
   const byFlow = new Map<string, RetainedOutageRecord>()
 
   for (const entry of switches) {
@@ -125,16 +215,18 @@ function collectRetainedOutages(
       byFlow.set(flowKey, {
         linkIds: brokenBefore,
         status: outageStatus,
+        frameId: entry.frameId,
         simulationTime: entry.simulationTime,
         hopStatuses: resolved.beforeHopStatuses,
+        beforeSnapshots: entry.beforeSnapshots,
       })
     } else {
       byFlow.delete(flowKey)
     }
   }
 
-  return [...byFlow.values()].filter(({ simulationTime }) => (
-    activeInterference || frame.simulationTime - simulationTime <= OUTAGE_LINK_RETENTION_SECONDS
+  return [...byFlow.values()].filter(({ frameId }) => (
+    frame.frameId >= frameId && frame.frameId - frameId <= OUTAGE_LINK_RETENTION_FRAMES
   ))
 }
 
@@ -142,8 +234,8 @@ function collectRetainedOutages(
  * 引擎因受扰/误码超限（ber_switch / alarm_switch，排除纯超视距交接 bey_switch）切出旧链路后，
  * 后续帧 frame.links 只上报新激活路径，旧链路会从当前帧中消失。
  * 按（方向 + 源/目标平台）保留最近一次因质量/干扰切出的旧链路异常状态（DOWN / DEGRADED）：
- * - 在干扰活跃期内，或切出后短时窗口（OUTAGE_LINK_RETENTION_SECONDS）内保持标红呈现；
- * - 脱离干扰活跃期且超过短时窗口后自动消退，避免已离开干扰区仍永久标红。
+ * - 严格按帧数差驻留 OUTAGE_LINK_RETENTION_FRAMES（15 帧）后自动消失，不受场景内其他干扰持续活跃影响；
+ * - 若期间该链路被后续切换重新启用，立即清除其标红驻留状态。
  */
 export function resolveRetainedOutageStatuses(
   frame: EngineFrameSnapshot | null | undefined,
@@ -154,6 +246,31 @@ export function resolveRetainedOutageStatuses(
     for (const id of linkIds) {
       const existing = result.get(id)
       if (!existing || status === 'DOWN') result.set(id, status)
+    }
+  }
+  return result
+}
+
+/** 提取 15 帧驻留期内各标红旧链路的状态与切换前完整指标快照，供点击弹窗直接回显切换前数值。 */
+export function resolveRetainedOutageDetails(
+  frame: EngineFrameSnapshot | null | undefined,
+  switches: readonly EngineSwitchEntry[],
+): Map<string, RetainedOutageDetail> {
+  const result = new Map<string, RetainedOutageDetail>()
+  for (const record of collectRetainedOutages(frame, switches)) {
+    for (const id of record.linkIds) {
+      const snapshot = record.beforeSnapshots?.[id]
+      const existing = result.get(id)
+      if (!existing || record.frameId > existing.frameId || (record.frameId === existing.frameId && record.status === 'DOWN')) {
+        result.set(id, {
+          status: record.status,
+          frameId: record.frameId,
+          simulationTime: record.simulationTime,
+          ...(snapshot ? { snapshot } : existing?.snapshot ? { snapshot: existing.snapshot } : {}),
+        })
+      } else if (!existing.snapshot && snapshot) {
+        result.set(id, { ...existing, snapshot })
+      }
     }
   }
   return result
@@ -250,27 +367,24 @@ function resolveRouteFromEvidence(nodes: EnginePathNode[], evidence: EngineRoute
   return { linkIds, totalHops, resolvedHops }
 }
 
-function resolveRouteHopStatuses(
-  eventFrame: EngineFrameSnapshot | null | undefined,
+export function resolveRouteHopStatusesFromSegments(
+  segments: readonly EngineLinkSegment[] | null | undefined,
   nodes: readonly EnginePathNode[],
 ): Record<string, UiLinkStatus> | undefined {
-  if (!eventFrame?.links.length || nodes.length < 2) return undefined
+  if (!segments?.length || nodes.length < 2) return undefined
   const result: Record<string, UiLinkStatus> = {}
   for (let i = 1; i < nodes.length; i += 1) {
     const source = nodes[i - 1]!
     const target = nodes[i]!
     if (!source.platformId || !target.platformId) continue
-    const exactPortMatches = source.outPort && target.inPort
-      ? eventFrame.links.filter(seg =>
+    const candidates = source.outPort && target.inPort
+      ? segments.filter(seg =>
           seg.sourcePlatformId === source.platformId
           && seg.targetPlatformId === target.platformId
           && seg.sourcePort === source.outPort
           && seg.targetPort === target.inPort,
         )
-      : []
-    const candidates = exactPortMatches.length > 0
-      ? exactPortMatches
-      : eventFrame.links.filter(seg =>
+      : segments.filter(seg =>
           seg.sourcePlatformId === source.platformId
           && seg.targetPlatformId === target.platformId,
         )
@@ -285,6 +399,13 @@ function resolveRouteHopStatuses(
         : 'UP'
   }
   return Object.keys(result).length > 0 ? result : undefined
+}
+
+function resolveRouteHopStatuses(
+  eventFrame: EngineFrameSnapshot | null | undefined,
+  nodes: readonly EnginePathNode[],
+): Record<string, UiLinkStatus> | undefined {
+  return resolveRouteHopStatusesFromSegments(eventFrame?.links, nodes)
 }
 
 /** 历史证据由近及远，找到所需跳段即停止。显式歧义（null）同样终止该跳的回查。 */

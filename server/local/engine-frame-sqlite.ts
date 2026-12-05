@@ -4,7 +4,16 @@ import { isAbsolute } from 'node:path'
 import type { EngineFrameEvent, EngineFrameSnapshot, EngineRouteAlarm, EngineRouteSwitch } from '../../src/contracts/domain-models.js'
 import { isEngineFrameSnapshot } from '../../src/features/data-exchange/engine-frame-snapshot.js'
 import { formatCommunicationPortLabel } from '../../src/features/situation/file-message-links.js'
-import { buildFrameRouteEvidence, resolveSwitchFromPriorFrames, ROUTE_EVIDENCE_FRAME_LIMIT, type EngineSwitchHighlights } from '../../src/features/situation/engine-route-highlights.js'
+import {
+  buildFrameRouteEvidence,
+  buildSwitchBeforeSnapshots,
+  collectFrameSegmentsByLinkId,
+  resolveRouteHopStatusesFromSegments,
+  resolveSwitchFromPriorFrames,
+  ROUTE_EVIDENCE_FRAME_LIMIT,
+  type EngineLinkPreSwitchSnapshot,
+  type EngineSwitchHighlights,
+} from '../../src/features/situation/engine-route-highlights.js'
 import { isEngineReplaySnapshot, type EngineReplaySnapshot, type EngineReplayTimelineMarker } from '../../src/features/replays/engine-replay.js'
 import type { EngineFrameArchiveScope } from './engine-frame-archive.js'
 import type { EngineLinkBinding } from './engine-frame-csv.js'
@@ -151,7 +160,7 @@ export class EngineFrameSqliteStorage {
   private readonly db: DatabaseSync
   // Node 22.14 的迭代器不保留 Statement；持有引用，避免扫描大归档时被 GC 提前释放。
   private readonly framePayloads: ReturnType<DatabaseSync['prepare']>
-  private switchResolutions = new Map<string, EngineSwitchHighlights>()
+  private switchResolutions = new Map<string, { resolution: EngineSwitchHighlights; beforeSnapshots?: Record<string, EngineLinkPreSwitchSnapshot> }>()
   private tail: Promise<unknown> = Promise.resolve()
   constructor(path: string) {
     if (!isAbsolute(path)) throw new Error('引擎历史数据库路径必须为绝对路径。')
@@ -285,15 +294,23 @@ export class EngineFrameSqliteStorage {
     })
   }
 
-  private *priorRouteEvidence(frame: EngineFrameSnapshot) {
+  private *priorRouteEvidence(frame: EngineFrameSnapshot, priorSnapshots: Map<string, EngineLinkPreSwitchSnapshot>) {
     const frames = this.db.prepare(`SELECT payload,digest FROM engine_frames WHERE run_id=? AND engine_epoch=? AND frame_id<?
       ORDER BY frame_id DESC LIMIT ?`)
     for (const row of frames.iterate(frame.runId, frame.engineEpoch, frame.frameId, ROUTE_EVIDENCE_FRAME_LIMIT)) {
-      yield buildFrameRouteEvidence(readVerifiedFrame(row))
+      const priorFrame = readVerifiedFrame(row)
+      for (const [id, snapshot] of collectFrameSegmentsByLinkId(priorFrame)) {
+        if (!priorSnapshots.has(id)) priorSnapshots.set(id, snapshot)
+      }
+      yield buildFrameRouteEvidence(priorFrame)
     }
   }
 
-  private switchResolution(current: EngineFrameSnapshot, frameId: number, itemIndex: number): EngineSwitchHighlights {
+  private switchResolution(
+    current: EngineFrameSnapshot,
+    frameId: number,
+    itemIndex: number,
+  ): { resolution: EngineSwitchHighlights; beforeSnapshots?: Record<string, EngineLinkPreSwitchSnapshot> } {
     let eventFrame = current
     if (frameId !== current.frameId) {
       const row = this.db.prepare('SELECT payload,digest FROM engine_frames WHERE run_id=? AND engine_epoch=? AND frame_id=?')
@@ -303,7 +320,14 @@ export class EngineFrameSqliteStorage {
     }
     const route = eventFrame.routing.switches[itemIndex]
     if (!route) throw new Error('历史帧中缺少对应的切换记录。')
-    return resolveSwitchFromPriorFrames(eventFrame, route.oldNodes, route.nodes, this.priorRouteEvidence(eventFrame))
+    const priorSnapshots = new Map<string, EngineLinkPreSwitchSnapshot>()
+    const rawResolution = resolveSwitchFromPriorFrames(eventFrame, route.oldNodes, route.nodes, this.priorRouteEvidence(eventFrame, priorSnapshots))
+    const beforeSnapshots = buildSwitchBeforeSnapshots(rawResolution.before.linkIds, eventFrame, priorSnapshots)
+    const fallbackHopStatuses = !rawResolution.beforeHopStatuses && beforeSnapshots
+      ? resolveRouteHopStatusesFromSegments(Object.values(beforeSnapshots).flatMap(item => item.segments), route.oldNodes)
+      : undefined
+    const resolution = fallbackHopStatuses ? { ...rawResolution, beforeHopStatuses: fallbackHopStatuses } : rawResolution
+    return { resolution, ...(beforeSnapshots ? { beforeSnapshots } : {}) }
   }
 
   replay(scope: EngineFrameArchiveScope, time: number, requestedEpoch?: number): Promise<EngineReplaySnapshot> {
@@ -318,7 +342,7 @@ export class EngineFrameSqliteStorage {
       const next = this.db.prepare('SELECT MIN(simulation_time) AS time FROM engine_frames WHERE run_id=? AND engine_epoch=? AND simulation_time>?').get(scope.runId, engineEpoch, time)!
       let historyTruncated = false
       // 连续播放复用重叠的切换记录，只缓存本次返回的最多 200 条。
-      const nextSwitchResolutions = new Map<string, EngineSwitchHighlights>()
+      const nextSwitchResolutions = new Map<string, { resolution: EngineSwitchHighlights; beforeSnapshots?: Record<string, EngineLinkPreSwitchSnapshot> }>()
       const items = (kind: string) => {
         const rows = this.db.prepare(`SELECT f.frame_id AS frameId,f.simulation_time AS simulationTime,i.item_index AS itemIndex,i.payload
           FROM engine_frames f JOIN engine_items i ON i.frame_sequence=f.sequence
@@ -331,9 +355,13 @@ export class EngineFrameSqliteStorage {
           if (kind !== 'route' || !engineFrame) return entry
           const index = Number(item.itemIndex)
           const key = JSON.stringify([scope.runId, engineEpoch, frameId, index])
-          const resolution = this.switchResolutions.get(key) ?? this.switchResolution(engineFrame, frameId, index)
-          nextSwitchResolutions.set(key, resolution)
-          return { ...entry, resolution: structuredClone(resolution) }
+          const resolved = this.switchResolutions.get(key) ?? this.switchResolution(engineFrame, frameId, index)
+          nextSwitchResolutions.set(key, resolved)
+          return {
+            ...entry,
+            resolution: structuredClone(resolved.resolution),
+            ...(resolved.beforeSnapshots ? { beforeSnapshots: structuredClone(resolved.beforeSnapshots) } : {}),
+          }
         })
       }
       const timelineRows = this.db.prepare(`SELECT f.frame_id AS frameId,f.simulation_time AS simulationTime,i.kind,i.item_index AS itemIndex,i.payload

@@ -262,36 +262,43 @@ it('删除取消不发请求，确认删除刷新列表；存储失败保留场�
   expect(success).toHaveBeenCalledWith('场景已删除。')
 })
 
-it('列表按北京时间显示创建时间到秒，旧场景没有时间时显示暂无数据', async () => {
+it('列表按北京时间显示修改时间到秒，优先展示 updatedAt，缺 updatedAt 时回退 createdAt，均缺失显示暂无数据', async () => {
   const { wrapper, scenes, store, fetchSpy } = await setup()
-  const { createdAt: _unused, ...legacy } = scenes.list()[0]!
-  const recent = structuredClone(legacy)
-  recent.config.scenario.id = 'SCN-TIMED'
-  recent.config.scenario.name = '带创建时间的场景'
+  const { createdAt: _unusedCreated, updatedAt: _unusedUpdated, ...legacy } = scenes.list()[0]!
+  const edited = structuredClone(legacy)
+  edited.config.scenario.id = 'SCN-TIMED'
+  edited.config.scenario.name = '带修改时间的场景'
+  const fallbackOnly = structuredClone(legacy)
+  fallbackOnly.config.scenario.id = 'SCN-CREATED-ONLY'
+  fallbackOnly.config.scenario.name = '仅含旧创建时间的场景'
   fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data: [
-    legacy, { ...recent, createdAt: '2026-11-17T05:14:09.123Z' },
+    legacy,
+    { ...edited, createdAt: '2026-11-16T01:00:00.000Z', updatedAt: '2026-11-17T05:14:09.123Z' },
+    { ...fallbackOnly, createdAt: '2026-11-15T02:03:04.000Z' },
   ] }), { status: 200 }))
   expect(await store.loadScenes()).toBe(true)
   await flushPromises()
-  expect(wrapper.findAll('th').some(header => header.text() === '创建时间')).toBe(true)
+  expect(wrapper.findAll('th').some(header => header.text() === '修改时间')).toBe(true)
   expect(wrapper.text()).toContain('2026-11-17 13:14:09')
+  expect(wrapper.text()).toContain('2026-11-15 10:03:04')
   expect(wrapper.text()).toContain('暂无数据')
 })
 
-it('默认按创建时间降序排列，支持表头升序/降序切换，无时间旧场景始终排在末尾且刷新/返回不丢失', async () => {
+it('默认按修改时间降序排列，支持表头升序/降序切换，无时间旧场景始终排在末尾且刷新/返回不丢失', async () => {
   const { wrapper, scenes, store, fetchSpy } = await setup()
-  const { createdAt: _unused, ...legacy } = scenes.list()[0]!
-  const makeScene = (id: `SCN-${string}`, name: string, createdAt?: string): ScenarioDraft => {
+  const { createdAt: _unusedCreated, updatedAt: _unusedUpdated, ...legacy } = scenes.list()[0]!
+  const makeScene = (id: `SCN-${string}`, name: string, updatedAt?: string, createdAt?: string): ScenarioDraft => {
     const draft = structuredClone(legacy) as ScenarioDraft
     draft.config.scenario.id = id
     draft.config.scenario.name = name
     if (createdAt !== undefined) draft.createdAt = createdAt
+    if (updatedAt !== undefined) draft.updatedAt = updatedAt
     return draft
   }
-  const older = makeScene('SCN-OLDER', '最早创建场景', '2026-11-16T08:00:00Z')
-  const sameA = makeScene('SCN-SAME-A', '同时刻场景甲', '2026-11-17T05:14:09.123Z')
-  const newer = makeScene('SCN-NEWER', '最新创建场景', '2026-11-18T12:30:00.000Z')
-  const sameB = makeScene('SCN-SAME-B', '同时刻场景乙', '2026-11-17T05:14:09.123Z')
+  const older = makeScene('SCN-OLDER', '最早修改场景', '2026-11-16T08:00:00Z', '2026-11-16T08:00:00Z')
+  const sameA = makeScene('SCN-SAME-A', '同时刻场景甲', '2026-11-17T05:14:09.123Z', '2026-11-10T01:00:00Z')
+  const newer = makeScene('SCN-NEWER', '最新修改场景', '2026-11-18T12:30:00.000Z', '2026-11-01T00:00:00Z')
+  const sameB = makeScene('SCN-SAME-B', '同时刻场景乙', undefined, '2026-11-17T05:14:09.123Z')
   const payload = [legacy, older, sameA, newer, sameB]
 
   const originalFetch = fetchSpy.getMockImplementation()!
@@ -304,17 +311,17 @@ it('默认按创建时间降序排列，支持表头升序/降序切换，无时
 
   const rowNames = () => wrapper.findAll('[data-testid="scene-table"] .el-table__body-wrapper tbody tr')
     .map(row => row.findAll('td')[2]!.text())
-  const createdAtHeader = () => wrapper.findAll('[data-testid="scene-table"] th')
-    .find(header => header.text() === '创建时间')!
+  const updatedAtHeader = () => wrapper.findAll('[data-testid="scene-table"] th')
+    .find(header => header.text() === '修改时间')!
 
-  // 默认按创建时间降序排列（最新在前，同时刻保持相对顺序，无创建时间排末尾）
-  expect(createdAtHeader().classes()).toContain('descending')
-  expect(rowNames()).toEqual(['最新创建场景', '同时刻场景甲', '同时刻场景乙', '最早创建场景', '跨海通联演示'])
+  // 默认按修改时间降序排列（最新在前，同时刻保持相对顺序，无时间排末尾）
+  expect(updatedAtHeader().classes()).toContain('descending')
+  expect(rowNames()).toEqual(['最新修改场景', '同时刻场景甲', '同时刻场景乙', '最早修改场景', '跨海通联演示'])
 
   // 列表刷新后仍保持降序排列
   await wrapper.findAll('button').find(button => button.text() === '刷新')!.trigger('click')
   await flushPromises()
-  expect(rowNames()).toEqual(['最新创建场景', '同时刻场景甲', '同时刻场景乙', '最早创建场景', '跨海通联演示'])
+  expect(rowNames()).toEqual(['最新修改场景', '同时刻场景甲', '同时刻场景乙', '最早修改场景', '跨海通联演示'])
 
   // 排序后点击行操作仍对应正确的场景，返回列表后保持降序与指示器高亮
   await wrapper.get('[data-testid="scene-edit-SCN-001"]').trigger('click')
@@ -322,20 +329,20 @@ it('默认按创建时间降序排列，支持表头升序/降序切换，无时
   expect(store.draft?.config.scenario.id).toBe('SCN-001')
   await wrapper.get('[data-testid="editor"]').findAll('button').find(b => b.text() === '返回')!.trigger('click')
   await flushPromises()
-  expect(createdAtHeader().classes()).toContain('descending')
-  expect(rowNames()).toEqual(['最新创建场景', '同时刻场景甲', '同时刻场景乙', '最早创建场景', '跨海通联演示'])
+  expect(updatedAtHeader().classes()).toContain('descending')
+  expect(rowNames()).toEqual(['最新修改场景', '同时刻场景甲', '同时刻场景乙', '最早修改场景', '跨海通联演示'])
 
-  // 第 1 次点击：切换为按创建时间升序（最早在前，无创建时间仍排末尾）
-  await createdAtHeader().trigger('click')
+  // 第 1 次点击：切换为按修改时间升序（最早在前，无时间仍排末尾）
+  await updatedAtHeader().trigger('click')
   await flushPromises()
-  expect(createdAtHeader().classes()).toContain('ascending')
-  expect(rowNames()).toEqual(['最早创建场景', '同时刻场景甲', '同时刻场景乙', '最新创建场景', '跨海通联演示'])
+  expect(updatedAtHeader().classes()).toContain('ascending')
+  expect(rowNames()).toEqual(['最早修改场景', '同时刻场景甲', '同时刻场景乙', '最新修改场景', '跨海通联演示'])
 
   // 第 2 次点击：切回降序（最新在前）
-  await createdAtHeader().trigger('click')
+  await updatedAtHeader().trigger('click')
   await flushPromises()
-  expect(createdAtHeader().classes()).toContain('descending')
-  expect(rowNames()).toEqual(['最新创建场景', '同时刻场景甲', '同时刻场景乙', '最早创建场景', '跨海通联演示'])
+  expect(updatedAtHeader().classes()).toContain('descending')
+  expect(rowNames()).toEqual(['最新修改场景', '同时刻场景甲', '同时刻场景乙', '最早修改场景', '跨海通联演示'])
 })
 
 it.each([false, true])('批量删除跳过锁定场景、只刷新一次并报告结果（部分失败 %s）', async partialFailure => {

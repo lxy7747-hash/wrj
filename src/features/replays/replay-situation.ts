@@ -5,7 +5,7 @@ import type {
 } from '../../contracts/domain-models'
 import { createEngineLinkHoverLookup } from '../situation/engine-link-hover'
 import { appendUncoveredEngineMapLinks, resolveEngineFrameConfiguredLinks, selectMapFocusLinks, selectVisibleMapLinks, type SituationMapLink, type EngineConfiguredLinkStatus } from '../situation/engine-link-statuses'
-import { latestMapSwitches, resolveRetainedOutageHopStatuses, resolveRetainedOutageStatuses, type ConfiguredLinkSwitchState } from '../situation/engine-route-highlights'
+import { resolveMapSwitchStates, resolveRetainedOutageDetails, resolveRetainedOutageHopStatuses, resolveRetainedOutageStatuses, type ConfiguredLinkSwitchState, type RetainedOutageDetail } from '../situation/engine-route-highlights'
 import { selectFileMessageLinks, type FileMessageLink } from '../situation/file-message-links'
 import { platformMapSide, type SituationMapNode } from '../situation/initial-nodes'
 import type { LiveMessageFlowLane } from '../situation/live-message-flows'
@@ -20,6 +20,7 @@ export interface ReplayConfiguredLinkView {
   statuses: Map<string, UiLinkStatus>
   switches: Map<string, ConfiguredLinkSwitchState>
   segmentStatuses: Map<string, EngineConfiguredLinkStatus>
+  retainedOutages: Map<string, RetainedOutageDetail>
 }
 
 /**
@@ -89,6 +90,7 @@ export function selectReplayConfiguredLinks(
       statuses: new Map(),
       switches: new Map(),
       segmentStatuses: new Map(),
+      retainedOutages: new Map(),
     }
   }
 
@@ -96,6 +98,7 @@ export function selectReplayConfiguredLinks(
   const statuses = new Map<string, UiLinkStatus>(
     [...segmentStatuses.entries()].map(([id, value]) => [id, value.status]),
   )
+  const retainedOutages = resolveRetainedOutageDetails(frame, engineHistory.engineSwitches)
   for (const [id, status] of resolveRetainedOutageStatuses(frame, engineHistory.engineSwitches)) {
     if (!statuses.has(id)) statuses.set(id, status)
   }
@@ -108,9 +111,9 @@ export function selectReplayConfiguredLinks(
     frame,
     hoverFor,
   )
-  const switches = latestMapSwitches(frame, engineHistory.engineSwitches.at(-1))
+  const switches = resolveMapSwitchStates(frame, engineHistory.engineSwitches)
 
-  return { configuredLinks: visible.links, focusLinks, statuses: visible.statuses, switches, segmentStatuses }
+  return { configuredLinks: visible.links, focusLinks, statuses: visible.statuses, switches, segmentStatuses, retainedOutages }
 }
 
 /**

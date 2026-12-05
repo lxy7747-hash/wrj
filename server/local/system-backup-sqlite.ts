@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path'
 import type { BackupRecord, BackupPlan, BackupPlanStatus, BackupExecution, RestoreResult } from '../../src/contracts/domain-models.js'
 import type { AdminResult, BackupStorage } from '../admin/projection.js'
 import { isBackupPlan, isBackupPlanStatus } from '../../src/features/admin/backup-plan.js'
-import { BackupSqliteStorage, legacyBackupColumn } from './backup-sqlite.js'
+import { BackupSqliteStorage, missingLegacyBackupColumns } from './backup-sqlite.js'
 import { SYSTEM_BACKUP_SCOPES, SYSTEM_SCOPES, SYSTEM_TABLES, reconcileEquipmentReferences, retainedParameterConflict, validateSystemSnapshot, validateSystemSnapshotStructure, type BackupScope } from './system-backup-validation.js'
 import { BackupValidationCache, fileFingerprint } from './backup-validation-cache.js'
 
@@ -147,12 +147,16 @@ export class SystemBackupSqliteStorage implements BackupStorage {
       if (!allowed.has(key) || !sql || !Array.isArray(table.rows)) throw new Error('备份结构不兼容。')
       provided.add(key)
       if (table.sql === sql) return table
-      const addedColumn = table.scope === 'main' ? legacyBackupColumn(table.table) : undefined
-      if (!addedColumn || table.sql !== sql.replace(`, ${addedColumn} TEXT)`, ')')) throw new Error('备份结构不兼容。')
+      const missingColumns = table.scope === 'main' ? missingLegacyBackupColumns(table.table, table.sql, sql) : null
+      if (!missingColumns || missingColumns.length === 0) throw new Error('备份结构不兼容。')
       // 只转换校验后的内存副本，旧备份文件及其校验和保持原样。
       return { ...table, sql, rows: table.rows.map(row => {
-        if (typeof row !== 'object' || row === null || Array.isArray(row) || Object.hasOwn(row, addedColumn)) throw new Error('备份字段不完整。')
-        return { ...row, [addedColumn]: null }
+        if (typeof row !== 'object' || row === null || Array.isArray(row) || missingColumns.some(column => Object.hasOwn(row, column))) {
+          throw new Error('备份字段不完整。')
+        }
+        const filled: Record<string, SQLInputValue> = { ...row }
+        for (const column of missingColumns) filled[column] = null
+        return filled
       }) }
     })
     const missing = expected.filter(key => !provided.has(key))

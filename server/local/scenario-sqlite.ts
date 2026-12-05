@@ -30,8 +30,12 @@ export class ScenarioSqliteStorage implements ScenarioStorage {
           revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1)
         ) STRICT;
       `)
-      if (!this.db.prepare('PRAGMA table_info(scenarios)').all().some(row => row.name === 'created_at')) {
+      const columns = new Set(this.db.prepare('PRAGMA table_info(scenarios)').all().map(row => String(row.name)))
+      if (!columns.has('created_at')) {
         this.db.exec('ALTER TABLE scenarios ADD COLUMN created_at TEXT')
+      }
+      if (!columns.has('updated_at')) {
+        this.db.exec('ALTER TABLE scenarios ADD COLUMN updated_at TEXT')
       }
       this.db.exec('COMMIT')
       if (sources) {
@@ -65,6 +69,8 @@ export class ScenarioSqliteStorage implements ScenarioStorage {
       || !Number.isSafeInteger(row.revision) || Number(row.revision) < 1) throw new Error('场景存储结构不正确。')
     const createdAt = row.created_at
     if (createdAt !== null && !isRfc3339DateTime(createdAt)) throw new Error('场景创建时间不正确。')
+    const updatedAt = row.updated_at
+    if (updatedAt !== null && updatedAt !== undefined && !isRfc3339DateTime(updatedAt)) throw new Error('场景修改时间不正确。')
     const config: unknown = dropRetiredScenarioFields(JSON.parse(row.config_json))
     const uiExtensions: unknown = dropRetiredUiExtensionFields(JSON.parse(row.ui_extensions_json))
     restoreRequiredMotionFields(config, uiExtensions)
@@ -79,6 +85,7 @@ export class ScenarioSqliteStorage implements ScenarioStorage {
       uiExtensions: { jammers: extensions.jammers!, sensors: extensions.sensors! },
       revision: Number(row.revision),
       ...(createdAt === null ? {} : { createdAt }),
+      ...(updatedAt === null || updatedAt === undefined ? {} : { updatedAt }),
       // 运行期锁不写入场景库；真实 Mission 的未结清记录由服务启动层恢复保护。
       locked: false,
       officialLibraryChanged: false,
@@ -112,11 +119,12 @@ export class ScenarioSqliteStorage implements ScenarioStorage {
         this.syncParameterSources(current?.config, draft)
       }
       this.db.prepare(`
-        INSERT INTO scenarios (id, name, config_json, ui_extensions_json, revision, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO scenarios (id, name, config_json, ui_extensions_json, revision, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET name = excluded.name, config_json = excluded.config_json,
-          ui_extensions_json = excluded.ui_extensions_json, revision = excluded.revision
-      `).run(draft.config.scenario.id, draft.config.scenario.name, JSON.stringify(dropRetiredScenarioFields(structuredClone(draft.config))), JSON.stringify(dropRetiredUiExtensionFields(structuredClone(draft.uiExtensions))), draft.revision, draft.createdAt ?? null)
+          ui_extensions_json = excluded.ui_extensions_json, revision = excluded.revision,
+          updated_at = excluded.updated_at
+      `).run(draft.config.scenario.id, draft.config.scenario.name, JSON.stringify(dropRetiredScenarioFields(structuredClone(draft.config))), JSON.stringify(dropRetiredUiExtensionFields(structuredClone(draft.uiExtensions))), draft.revision, draft.createdAt ?? null, draft.updatedAt ?? null)
       this.db.exec('COMMIT')
       return true
     } catch (error) {

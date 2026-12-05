@@ -217,7 +217,7 @@ const isSnapPath = (v: unknown) => snapObj(v) && typeof v.pathId === 'string' &&
   && snapOptional(v, 'parameters', isSnapPathParams)
 const isSnapTraceJammer = (j: unknown) => snapFields(j, TRACE_JAMMER_NAMES, snapStr) && snapFields(j, TRACE_JAMMER_NUMS, snapNum)
   && validTraceJammerParameters(j) && snapOptional(j, 'engineMode', snapStr)
-const isSnapLink = (v: unknown) => snapObj(v) && typeof v.linkId === 'string' && v.linkId.length > 0 && snapStrings(v.linkIds)
+export const isEngineLinkSegment = (v: unknown): v is EngineLinkSegment => snapObj(v) && typeof v.linkId === 'string' && v.linkId.length > 0 && snapStrings(v.linkIds)
   && snapFields(v, LINK_ENDPOINTS, snapStr)
   && typeof v.status === 'string' && (v.status === 'UP' || v.status === 'DEGRADED' || v.status === 'DOWN' || v.status === 'UNKNOWN')
   && snapNum(v.distanceM)
@@ -258,7 +258,7 @@ export function isEngineFrameSnapshot(value: unknown): value is EngineFrameSnaps
     || !isEngineFrameId(value.frameId)
     || typeof value.simulationTime !== 'number' || !Number.isFinite(value.simulationTime) || value.simulationTime < 0
     || !snapStr(value.modelVersion) || !snapStr(value.modulation) || !snapOptional(value, 'wallTimeMs', snapNum)) return false
-  return snapArray(value.links, isSnapLink)
+  return snapArray(value.links, isEngineLinkSegment)
     && snapOptional(value, 'pathQuality', isSnapPathQuality)
     && snapArray(value.jammers, isSnapJammer)
     && (value.initRouting === null || snapArray(value.initRouting, isSnapPath))

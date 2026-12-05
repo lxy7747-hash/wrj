@@ -42,6 +42,7 @@ export function validateSystemSnapshot(db: DatabaseSync, scopes: readonly Backup
   }
   for (const table of ['scenarios', 'scenario_templates']) for (const row of db.prepare(`SELECT * FROM main.${table}`).all()) {
     if (table === 'scenarios' && row.created_at != null && !isRfc3339DateTime(row.created_at)) throw new Error('场景创建时间无效。')
+    if (table === 'scenarios' && row.updated_at != null && !isRfc3339DateTime(row.updated_at)) throw new Error('场景修改时间无效。')
     // 仅整理校验副本；旧字段在恢复后的正常读取中按同样规则处理。
     const parsedExtensions: unknown = row.ui_extensions_json === null ? undefined : JSON.parse(String(row.ui_extensions_json))
     const { config: stored, uiExtensions } = normalizeStoredScenario(JSON.parse(String(row.config_json)) as unknown, parsedExtensions)

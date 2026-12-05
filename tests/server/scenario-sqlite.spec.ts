@@ -301,23 +301,57 @@ describe('SQLite 场景开发持久化', () => {
     expect((await second.api.get('/api/v1/scenarios').set(headers).expect(200)).body.data).toEqual([savedB])
   })
 
-  it('已有旧库自动补列，保留原始数据且场景改名不补造创建时间', async () => {
+  it('已有旧库自动补列，保留原始数据；场景编辑保存不补造创建时间但更新修改时间', async () => {
     const path = await databasePath()
     const old = new ScenarioSqliteStorage(path)
     try { expect(old.save(draft(), undefined)).toBe(true) } finally { old.close() }
     const db = new DatabaseSync(path)
     try {
-      db.exec('ALTER TABLE scenarios DROP COLUMN created_at')
+      db.exec('ALTER TABLE scenarios DROP COLUMN updated_at; ALTER TABLE scenarios DROP COLUMN created_at')
       const before = db.prepare('SELECT * FROM scenarios').get()
       const { api } = await start(path)
-      expect(db.prepare('SELECT * FROM scenarios').get()).toEqual({ ...before, created_at: null })
+      expect(db.prepare('SELECT * FROM scenarios').get()).toEqual({ ...before, created_at: null, updated_at: null })
       const existing = (await api.get(endpoint).set(headers).expect(200)).body.data
       expect(existing).not.toHaveProperty('createdAt')
+      expect(existing).not.toHaveProperty('updatedAt')
       existing.config.scenario.name = '旧场景改名'
       const saved = (await api.put(endpoint).set(headers).send(update(existing, existing.revision)).expect(200)).body.data
       expect(saved).not.toHaveProperty('createdAt')
-      expect(db.prepare('SELECT created_at FROM scenarios').get()?.created_at).toBeNull()
+      expect(typeof saved.updatedAt).toBe('string')
+      expect(db.prepare('SELECT created_at, updated_at FROM scenarios').get()).toEqual({ created_at: null, updated_at: saved.updatedAt })
     } finally { db.close() }
+  })
+
+  it('每次编辑并保存场景都会刷新 updatedAt，同时保持原 createdAt 不变', async () => {
+    const path = await databasePath()
+    const storage = new ScenarioSqliteStorage(path)
+    const ticks = ['2026-12-04T09:00:00.000Z', '2026-12-04T09:05:30.000Z', '2026-12-04T09:12:45.000Z']
+    let tickIndex = 0
+    try {
+      const projection = new ScenarioProjection(storage, undefined, () => ticks[tickIndex++]!)
+      const created = projection.create(update(draft(), 0))
+      expect(created.ok).toBe(true)
+      if (!created.ok) return
+      expect(created.data.createdAt).toBe('2026-12-04T09:00:00.000Z')
+      expect(created.data.updatedAt).toBe('2026-12-04T09:00:00.000Z')
+
+      const edit1 = structuredClone(created.data)
+      edit1.config.scenario.name = '第一次编辑'
+      const saved1 = projection.save('SCN-001', update(edit1, created.data.revision))
+      expect(saved1.ok).toBe(true)
+      if (!saved1.ok) return
+      expect(saved1.data.createdAt).toBe('2026-12-04T09:00:00.000Z')
+      expect(saved1.data.updatedAt).toBe('2026-12-04T09:05:30.000Z')
+
+      const edit2 = structuredClone(saved1.data)
+      edit2.config.scenario.name = '第二次编辑'
+      const saved2 = projection.save('SCN-001', update(edit2, saved1.data.revision))
+      expect(saved2.ok).toBe(true)
+      if (!saved2.ok) return
+      expect(saved2.data.createdAt).toBe('2026-12-04T09:00:00.000Z')
+      expect(saved2.data.updatedAt).toBe('2026-12-04T09:12:45.000Z')
+      expect(storage.load('SCN-001')?.updatedAt).toBe('2026-12-04T09:12:45.000Z')
+    } finally { storage.close() }
   })
 
   it('运行锁只作用于对应场景，禁止删除或写入；模板按新编号创建不覆盖来源', async () => {
