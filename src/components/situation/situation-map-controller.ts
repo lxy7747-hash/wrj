@@ -891,7 +891,12 @@ export function createSituationMapController(options: SituationMapControllerOpti
     focusTarget(target): void {
       if (!map) return
       const focusZoom = MAP_CONFIG.defaults.zoom
-      const linkFocusMaxZoom = MAP_CONFIG.zoom.linkFocusMax
+      const linkFocusMaxZoomForBounds = (bounds: L.LatLngBounds): number => {
+        const spanMeters = bounds.getSouthWest().distanceTo(bounds.getNorthEast())
+        return Number.isFinite(spanMeters) && spanMeters > 0 && spanMeters < MAP_CONFIG.zoom.shortLinkSpanMeters
+          ? MAP_CONFIG.zoom.shortLinkFocusMax
+          : MAP_CONFIG.zoom.linkFocusMax
+      }
       const animation = { animate: true, duration: 0.45 }
 
       if (target.kind === 'node') {
@@ -918,8 +923,9 @@ export function createSituationMapController(options: SituationMapControllerOpti
             focusedTarget = target
             if (drawn.some(candidate => candidate.id === configured.id)) renderBusinessLayers()
             const rendered = connectionLayers.get(layerGroups.links)?.get(`configured:${configured.id}`)
-            map.fitBounds(L.latLngBounds(rendered?.drawing.points ?? path.legs.flatMap(leg => leg.points)), {
-              padding: [...MAP_CONFIG.fitPadding], maxZoom: linkFocusMaxZoom, ...animation,
+            const bounds = L.latLngBounds(rendered?.drawing.points ?? path.legs.flatMap(leg => leg.points))
+            map.fitBounds(bounds, {
+              padding: [...MAP_CONFIG.fitPadding], maxZoom: linkFocusMaxZoomForBounds(bounds), ...animation,
             })
             return
           }
@@ -928,13 +934,15 @@ export function createSituationMapController(options: SituationMapControllerOpti
 
       if (!currentFrame && target.kind === 'link') {
         const link = fileLinks.find(candidate => candidate.id === target.targetId)
+          ?? fileMessageLinks.find(candidate => candidate.id === target.targetId)
         const source = currentNodes.find(node => node.platformId === link?.sourcePlatformId)
         const destination = currentNodes.find(node => node.platformId === link?.targetPlatformId)
         if (source && destination) {
           focusedTarget = target
           renderBusinessLayers()
-          map.fitBounds(L.latLngBounds(sampleConnectionCurve(source, destination, 0, currentNodes)), {
-            padding: [...MAP_CONFIG.fitPadding], maxZoom: linkFocusMaxZoom, ...animation,
+          const bounds = L.latLngBounds(sampleConnectionCurve(source, destination, 0, currentNodes))
+          map.fitBounds(bounds, {
+            padding: [...MAP_CONFIG.fitPadding], maxZoom: linkFocusMaxZoomForBounds(bounds), ...animation,
           })
         }
         return
@@ -959,9 +967,10 @@ export function createSituationMapController(options: SituationMapControllerOpti
         if (points.length > 0) {
           focusedTarget = target
           renderBusinessLayers()
-          map.fitBounds(L.latLngBounds(points), {
+          const bounds = L.latLngBounds(points)
+          map.fitBounds(bounds, {
             padding: [...MAP_CONFIG.fitPadding],
-            maxZoom: linkFocusMaxZoom,
+            maxZoom: linkFocusMaxZoomForBounds(bounds),
             ...animation,
           })
         }

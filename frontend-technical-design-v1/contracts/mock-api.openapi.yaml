@@ -20707,6 +20707,213 @@
           }
         }
       },
+      "EngineCandidatePath": {
+        "type": "object",
+        "required": [
+          "pathId",
+          "nodes",
+          "hops",
+          "ber",
+          "gxbDb",
+          "marginDb",
+          "delayMs",
+          "rateBps"
+        ],
+        "properties": {
+          "pathId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "platformName",
+                "platformId",
+                "inPort",
+                "outPort"
+              ],
+              "properties": {
+                "platformName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "platformId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "inPort": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "outPort": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "hops": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "ber": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "gxbDb": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "marginDb": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "delayMs": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "rateBps": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        }
+      },
+      "EngineCandidateJammerContext": {
+        "type": "object",
+        "required": [
+          "jammerName",
+          "powerW",
+          "eirpDbw",
+          "jamFreqGHz",
+          "jamBandwidthHz"
+        ],
+        "properties": {
+          "jammerName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "powerW": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "eirpDbw": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "jamFreqGHz": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "jamBandwidthHz": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        }
+      },
+      "EngineCandidatePathDecision": {
+        "type": "object",
+        "required": [
+          "simTimeS",
+          "uavName",
+          "direction",
+          "trafficTypes",
+          "candidateCount",
+          "candidates",
+          "newSelected",
+          "switchReason",
+          "jammerContext"
+        ],
+        "properties": {
+          "simTimeS": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "uavName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "direction": {
+            "enum": [
+              "FORWARD",
+              "REVERSE"
+            ]
+          },
+          "trafficTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "candidateCount": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EngineCandidatePath"
+            }
+          },
+          "newSelected": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "switchReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "jammerContext": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EngineCandidateJammerContext"
+            }
+          }
+        }
+      },
       "EngineFrameSnapshot": {
         "type": "object",
         "required": [
@@ -20768,6 +20975,12 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/EnginePathQuality"
+            }
+          },
+          "candiPaths": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EngineCandidatePathDecision"
             }
           },
           "jammers": {

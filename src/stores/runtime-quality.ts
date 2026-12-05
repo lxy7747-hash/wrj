@@ -9,6 +9,7 @@ import {
   buildFrameRouteEvidence,
   buildSwitchBeforeSnapshots,
   collectFrameSegmentsByLinkId,
+  matchCandidateDecisionForSwitch,
   resolveEngineSwitchHighlightsWithEvidence,
   resolveRouteHopStatusesFromSegments,
   ROUTE_EVIDENCE_FRAME_LIMIT,
@@ -183,6 +184,7 @@ export const useRuntimeQualityStore = defineStore('runtime-quality', () => {
   let pendingEngineFrames: Array<{ frame: EngineFrameSnapshot; receivedAt: number }> = []
   const engineEvents = ref<{ frameId: number; simulationTime: number; event: EngineFrameSnapshot['events'][number] }[]>([])
   const engineSwitches = ref<EngineSwitchEntry[]>([])
+  const engineCandidateDecisions = ref<{ frameId: number; simulationTime: number; decision: NonNullable<EngineFrameSnapshot['candiPaths']>[number] }[]>([])
   const engineAlarms = ref<{ frameId: number; simulationTime: number; alarm: EngineFrameSnapshot['routing']['alarms'][number]; context?: EngineAlarmContext }[]>([])
   const source = computed(() => engineFrame.value ? 'ENGINE_FRAME' : snapshot.value?.source ?? null)
   /** Events recorded by the imported source; never populated from local route decisions. */
@@ -206,7 +208,7 @@ export const useRuntimeQualityStore = defineStore('runtime-quality', () => {
   // 数据校验失败的较新源帧同样已被处理；不能让更早的成功帧回写 ERROR。
   let latestMeta: RuntimeQualityFrameMeta | null = null
   const decisionTracker = new RuntimeLinkDecisionTracker()
-  const clearEngine = () => { engineFrame.value = null; lastReportedQuality.clear(); lastReportedSegments.clear(); engineFrameReceivedAt.value = null; engineEvents.value = []; engineSwitches.value = []; engineAlarms.value = []; routeEvidenceHistory = []; knownRoutesByPathId = new Map() }
+  const clearEngine = () => { engineFrame.value = null; lastReportedQuality.clear(); lastReportedSegments.clear(); engineFrameReceivedAt.value = null; engineEvents.value = []; engineSwitches.value = []; engineCandidateDecisions.value = []; engineAlarms.value = []; routeEvidenceHistory = []; knownRoutesByPathId = new Map() }
 
   const resetCurrentDecisions = () => {
     decisionTracker.reset()
@@ -506,15 +508,23 @@ export const useRuntimeQualityStore = defineStore('runtime-quality', () => {
         ? resolveRouteHopStatusesFromSegments(Object.values(beforeSnapshots).flatMap(item => item.segments), route.oldNodes)
         : undefined
       const resolution = fallbackHopStatuses ? { ...rawResolution, beforeHopStatuses: fallbackHopStatuses } : rawResolution
+      const candidateDecision = matchCandidateDecisionForSwitch(frame.candiPaths, route)
       return {
         ...meta,
         route,
         resolution,
         ...(relevantLinks.length ? { frameLinks: relevantLinks } : {}),
         ...(beforeSnapshots ? { beforeSnapshots } : {}),
+        ...(candidateDecision ? { candidateDecision } : {}),
       }
     })
     engineSwitches.value = [...engineSwitches.value, ...frozenSwitches].slice(-200)
+    if (frame.candiPaths?.length) {
+      engineCandidateDecisions.value = [
+        ...engineCandidateDecisions.value,
+        ...frame.candiPaths.map(decision => ({ ...meta, decision })),
+      ].slice(-200)
+    }
     for (const route of frame.initRouting ?? []) {
       if (route.pathId) knownRoutesByPathId.set(route.pathId, { direction: route.direction, sourcePlatformId: route.sourcePlatformId, targetPlatformId: route.targetPlatformId })
     }
@@ -535,8 +545,8 @@ export const useRuntimeQualityStore = defineStore('runtime-quality', () => {
     engineAlarms.value = [...engineAlarms.value, ...frozenAlarms].slice(-200)
     routeEvidenceHistory = [...routeEvidenceHistory, { runId: frame.runId, engineEpoch: frame.engineEpoch, frameId: frame.frameId, simulationTime: frame.simulationTime, hops: buildFrameRouteEvidence(frame) }].slice(-ROUTE_EVIDENCE_FRAME_LIMIT)
     errors.value = []
-    state.value = frame.links.length || frame.pathQuality?.length || frame.jammers.length || frame.events.length
-      || frame.initRouting?.length || engineSwitches.value.length || engineAlarms.value.length ? 'SUCCESS' : 'EMPTY'
+    state.value = frame.links.length || frame.pathQuality?.length || frame.candiPaths?.length || frame.jammers.length || frame.events.length
+      || frame.initRouting?.length || engineSwitches.value.length || engineCandidateDecisions.value.length || engineAlarms.value.length ? 'SUCCESS' : 'EMPTY'
   }
 
   function drainPresentation(): void {
@@ -562,5 +572,5 @@ export const useRuntimeQualityStore = defineStore('runtime-quality', () => {
     return [auth.principal?.userId ?? '', auth.requestEpoch, auth.runtimeMode, simulation.run?.taskId ?? '', simulation.run?.runId ?? '', simulation.run?.scenarioId ?? '', simulation.run?.startedAt ?? '', simulation.selectedScene?.config.scenario.id ?? '', simulation.selectedScene?.revision ?? 0]
   }, () => { if (!active() && (scope.value !== null || bindings.value.length || snapshot.value !== null || errors.value.length)) reset() }, { flush: 'sync' })
 
-  return { scope, bindings, snapshot, source, engineFrame, engineConfiguredStatuses, lastReportedQuality, lastReportedSegments, engineFrameReceivedAt, engineEvents, engineSwitches, engineAlarms, presentationPaused, setPresentationPaused, setPresentationTimes, importedSwitchEvents, importedDataset, linkStatuses, routeCandidates, routeDecisions, decisionEvents, errors, state, epoch, activate, bindLinks, acceptFrame, acceptDataset, acceptEngineFrame, resetToSafeEmpty: reset }
+  return { scope, bindings, snapshot, source, engineFrame, engineConfiguredStatuses, lastReportedQuality, lastReportedSegments, engineFrameReceivedAt, engineEvents, engineSwitches, engineCandidateDecisions, engineAlarms, presentationPaused, setPresentationPaused, setPresentationTimes, importedSwitchEvents, importedDataset, linkStatuses, routeCandidates, routeDecisions, decisionEvents, errors, state, epoch, activate, bindLinks, acceptFrame, acceptDataset, acceptEngineFrame, resetToSafeEmpty: reset }
 })

@@ -1,4 +1,4 @@
-import type { EngineFrameSnapshot, EngineJammer, EngineLinkSegment, EnginePathNode, EngineRoute, EngineRouteSwitch, UiLinkStatus } from '../../contracts/domain-models'
+import type { EngineCandidatePathDecision, EngineFrameSnapshot, EngineJammer, EngineLinkSegment, EnginePathNode, EngineRoute, EngineRouteSwitch, UiLinkStatus } from '../../contracts/domain-models'
 
 export type EngineRouteResolution = {
   linkIds: string[]
@@ -71,6 +71,27 @@ export interface EngineSwitchEntry {
   frameLinks?: readonly EngineLinkSegment[]
   /** 按旧链路 ID 冻结的切换前完整段级指标快照，供停用驻留期点击查看切换前状态数值。 */
   beforeSnapshots?: Record<string, EngineLinkPreSwitchSnapshot>
+  /** 同帧匹配的候选路径比选明细（来自 candi_paths）。 */
+  candidateDecision?: EngineCandidatePathDecision
+}
+
+/** 按路径 ID 或方向 + 无人机平台名匹配同帧 candi_paths 候选比选明细。 */
+export function matchCandidateDecisionForSwitch(
+  candiPaths: readonly EngineCandidatePathDecision[] | undefined,
+  route: Pick<EngineRouteSwitch, 'pathId' | 'direction' | 'sourcePlatformId' | 'targetPlatformId'>,
+): EngineCandidatePathDecision | undefined {
+  if (!candiPaths?.length) return undefined
+  const bySelected = candiPaths.find(item =>
+    item.direction === route.direction
+    && Boolean(item.newSelected)
+    && item.newSelected === route.pathId,
+  )
+  if (bySelected) return bySelected
+  const uavId = route.direction === 'REVERSE' ? route.sourcePlatformId : route.targetPlatformId
+  const normalize = (value: string | null | undefined) => value?.replace(/[^a-z0-9]/gi, '').toLowerCase() ?? ''
+  const targetNorm = normalize(uavId)
+  if (!targetNorm) return undefined
+  return candiPaths.find(item => item.direction === route.direction && normalize(item.uavName) === targetNorm)
 }
 
 /** 稳定标识一条切换记录，供面板选中高亮与地图联动对照。 */

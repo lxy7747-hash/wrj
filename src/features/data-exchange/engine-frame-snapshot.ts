@@ -1,4 +1,4 @@
-import type { EngineFrameSnapshot, EngineJammer, EngineLinkSegment, EnginePathNode, EngineRoute, EngineRouteSwitch, ValidationIssue } from '../../contracts/domain-models'
+import type { EngineCandidateJammerContext, EngineCandidatePath, EngineCandidatePathDecision, EngineFrameSnapshot, EngineJammer, EngineLinkSegment, EnginePathNode, EngineRoute, EngineRouteSwitch, ValidationIssue } from '../../contracts/domain-models'
 
 /** websocketNew 正常帧号每次递增 5，对应仿真推进 5 秒；与 WS 信封 sequence 独立。 */
 export const ENGINE_FRAME_ID_STEP = 5
@@ -151,11 +151,60 @@ export function adaptEngineFrameSnapshot(value: unknown): { data: EngineFrameSna
       } }),
     }
   }))
+  const rawCandiPaths = Array.isArray(input.candi_paths)
+    ? input.candi_paths
+    : Array.isArray(calc.candi_paths)
+      ? calc.candi_paths
+      : Array.isArray(manager.candi_paths)
+        ? manager.candi_paths
+        : undefined
+  const candiPaths: EngineCandidatePathDecision[] | undefined = rawCandiPaths
+    ? rawCandiPaths.map((value): EngineCandidatePathDecision => {
+      const item = record(value)
+      const dirRaw = text(item.direction)?.toUpperCase()
+      const direction: 'FORWARD' | 'REVERSE' = dirRaw === 'RT' || dirRaw === 'REVERSE' || dirRaw === 'RETURN' ? 'REVERSE' : 'FORWARD'
+      return {
+        simTimeS: number(item.sim_time_s),
+        uavName: text(item.uav_name),
+        direction,
+        trafficTypes: texts(item.traffic_type ?? item.traffic_types),
+        candidateCount: number(item.candidate_count),
+        candidates: list(item.candidates).map((candidateValue): EngineCandidatePath => {
+          const candidate = record(candidateValue)
+          return {
+            pathId: text(candidate.path_id),
+            nodes: nodes(candidate.path_nodes),
+            hops: number(candidate.hops),
+            ber: number(candidate.ber),
+            gxbDb: number(candidate.gxb_db),
+            marginDb: number(candidate.margin_db),
+            delayMs: number(candidate.delay_ms),
+            rateBps: number(candidate.rate_bps),
+          }
+        }),
+        newSelected: text(item.new_selected),
+        switchReason: text(item.switch_reason),
+        jammerContext: list(item.jammer_context).map((jammerValue): EngineCandidateJammerContext => {
+          const jammer = record(jammerValue)
+          return {
+            jammerName: text(jammer.jammer_name),
+            powerW: number(jammer.power_w),
+            eirpDbw: number(jammer.eirp_dbw),
+            jamFreqGHz: number(jammer.jam_freq_ghz),
+            jamBandwidthHz: number(jammer.jam_bandwidth_hz),
+          }
+        }),
+      }
+    })
+    : undefined
   return { data: {
     // 运行身份和重启轮次由服务端连接所有者覆盖，不信任外部消息中的身份。
     kind: 'ENGINE_FRAME', runId: '', engineEpoch: 0, frameId: frameId!, simulationTime: frameId!, modelVersion: text(calc.model_version), modulation: text(calc.modulation),
     wallTimeMs: number(input.wall_time_ms),
-    links, jammers, ...(pathQuality === undefined ? {} : { pathQuality }), initRouting: manager.init_routing_result == null ? null : routes(manager.init_routing_result, false),
+    links, jammers,
+    ...(pathQuality === undefined ? {} : { pathQuality }),
+    ...(candiPaths === undefined ? {} : { candiPaths }),
+    initRouting: manager.init_routing_result == null ? null : routes(manager.init_routing_result, false),
     routing: { switches, alarms: [...list(manager.alarm), ...list(routing.alarm)].map(value => { const item = record(value); return {
       pathId: text(item.path_id) ?? text(item.pathid), linkId: text(item.link_id) ?? text(item.linkid), message: text(item.message),
     } }) },
@@ -251,6 +300,21 @@ const isSnapEvent = (e: unknown) => snapObj(e) && snapFields(e, EVENT_TEXTS, sna
   && snapOptional(e, 'newPathId', snapStr) && snapOptional(e, 'oldPathId', snapStr)
   && EVENT_STRING_LISTS.every(k => snapStrings(e[k]))
 
+const isSnapCandidatePath = (c: unknown) => snapObj(c)
+  && snapStr(c.pathId) && isSnapPathNodes(c.nodes)
+  && ['hops', 'ber', 'gxbDb', 'marginDb', 'delayMs', 'rateBps'].every(k => snapNum(c[k]))
+const isSnapCandidateJammer = (j: unknown) => snapObj(j)
+  && snapStr(j.jammerName)
+  && ['powerW', 'eirpDbw', 'jamFreqGHz', 'jamBandwidthHz'].every(k => snapNum(j[k]))
+export const isEngineCandidatePathDecision = (d: unknown): d is EngineCandidatePathDecision => snapObj(d)
+  && snapNum(d.simTimeS) && snapStr(d.uavName)
+  && (d.direction === 'FORWARD' || d.direction === 'REVERSE')
+  && snapStrings(d.trafficTypes) && snapNum(d.candidateCount)
+  && snapArray(d.candidates, isSnapCandidatePath)
+  && snapStr(d.newSelected) && snapStr(d.switchReason)
+  && snapArray(d.jammerContext, isSnapCandidateJammer)
+const isSnapCandiPaths = (v: unknown) => snapArray(v, isEngineCandidatePathDecision)
+
 /** 校验已归一化的 WS 载荷，不允许数字字符串或畸形嵌套越过前端信任边界。 */
 export function isEngineFrameSnapshot(value: unknown): value is EngineFrameSnapshot {
   if (!snapObj(value) || value.kind !== 'ENGINE_FRAME' || typeof value.runId !== 'string' || !value.runId.trim()
@@ -260,6 +324,7 @@ export function isEngineFrameSnapshot(value: unknown): value is EngineFrameSnaps
     || !snapStr(value.modelVersion) || !snapStr(value.modulation) || !snapOptional(value, 'wallTimeMs', snapNum)) return false
   return snapArray(value.links, isEngineLinkSegment)
     && snapOptional(value, 'pathQuality', isSnapPathQuality)
+    && snapOptional(value, 'candiPaths', isSnapCandiPaths)
     && snapArray(value.jammers, isSnapJammer)
     && (value.initRouting === null || snapArray(value.initRouting, isSnapPath))
     && snapObj(value.routing) && snapArray(value.routing.switches, isSnapSwitch)

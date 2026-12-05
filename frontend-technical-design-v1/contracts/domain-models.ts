@@ -688,6 +688,37 @@ export interface EnginePathQuality {
   pathId: string | null;
   gxbDb: number | null; ber: number | null; marginDb: number | null; delayMs: number | null; rateBps: number | null;
 }
+/** 引擎切换时上报的单条候选路径及其聚合指标。 */
+export interface EngineCandidatePath {
+  pathId: string | null;
+  nodes: EnginePathNode[];
+  hops: number | null;
+  ber: number | null;
+  gxbDb: number | null;
+  marginDb: number | null;
+  delayMs: number | null;
+  rateBps: number | null;
+}
+/** 引擎切换时刻上报的干扰机上下文快照。 */
+export interface EngineCandidateJammerContext {
+  jammerName: string | null;
+  powerW: number | null;
+  eirpDbw: number | null;
+  jamFreqGHz: number | null;
+  jamBandwidthHz: number | null;
+}
+/** 引擎切换时上报的候选路径比选与选路明细（candi_paths）。 */
+export interface EngineCandidatePathDecision {
+  simTimeS: number | null;
+  uavName: string | null;
+  direction: 'FORWARD' | 'REVERSE';
+  trafficTypes: string[];
+  candidateCount: number | null;
+  candidates: EngineCandidatePath[];
+  newSelected: string | null;
+  switchReason: string | null;
+  jammerContext: EngineCandidateJammerContext[];
+}
 export interface EngineFrameSnapshot {
   /** frameId 保留上游非负秒值（可含小数）；simulationTime 为内部秒数，新帧按 frame_id 取值，历史归档保留已存秒值。 */
   kind: 'ENGINE_FRAME'; runId: string; engineEpoch: number; frameId: number; simulationTime: number;
@@ -696,6 +727,7 @@ export interface EngineFrameSnapshot {
   modelVersion: string | null; modulation: string | null;
   links: EngineLinkSegment[]; jammers: EngineJammer[];
   pathQuality?: EnginePathQuality[];
+  candiPaths?: EngineCandidatePathDecision[];
   routing: { switches: EngineRouteSwitch[]; alarms: EngineRouteAlarm[] };
   events: EngineFrameEvent[]; initRouting: EngineRoute[] | null;
 }

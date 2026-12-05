@@ -8,6 +8,7 @@ import {
   buildFrameRouteEvidence,
   buildSwitchBeforeSnapshots,
   collectFrameSegmentsByLinkId,
+  matchCandidateDecisionForSwitch,
   resolveRouteHopStatusesFromSegments,
   resolveSwitchFromPriorFrames,
   ROUTE_EVIDENCE_FRAME_LIMIT,
@@ -160,7 +161,8 @@ export class EngineFrameSqliteStorage {
   private readonly db: DatabaseSync
   // Node 22.14 的迭代器不保留 Statement；持有引用，避免扫描大归档时被 GC 提前释放。
   private readonly framePayloads: ReturnType<DatabaseSync['prepare']>
-  private switchResolutions = new Map<string, { resolution: EngineSwitchHighlights; beforeSnapshots?: Record<string, EngineLinkPreSwitchSnapshot> }>()
+  private readonly priorFramePayloads: ReturnType<DatabaseSync['prepare']>
+  private switchResolutions = new Map<string, { resolution: EngineSwitchHighlights; beforeSnapshots?: Record<string, EngineLinkPreSwitchSnapshot>; candidateDecision?: NonNullable<EngineFrameSnapshot['candiPaths']>[number] }>()
   private tail: Promise<unknown> = Promise.resolve()
   constructor(path: string) {
     if (!isAbsolute(path)) throw new Error('引擎历史数据库路径必须为绝对路径。')
@@ -184,6 +186,8 @@ export class EngineFrameSqliteStorage {
         ) STRICT;`)
       this.migrateFrameIds(path)
       this.framePayloads = this.db.prepare('SELECT payload FROM engine_frames WHERE run_id=? ORDER BY sequence')
+      this.priorFramePayloads = this.db.prepare(`SELECT payload,digest FROM engine_frames WHERE run_id=? AND engine_epoch=? AND frame_id<?
+        ORDER BY frame_id DESC LIMIT ?`)
     } catch (error) { this.db.close(); throw error }
   }
 
@@ -295,9 +299,7 @@ export class EngineFrameSqliteStorage {
   }
 
   private *priorRouteEvidence(frame: EngineFrameSnapshot, priorSnapshots: Map<string, EngineLinkPreSwitchSnapshot>) {
-    const frames = this.db.prepare(`SELECT payload,digest FROM engine_frames WHERE run_id=? AND engine_epoch=? AND frame_id<?
-      ORDER BY frame_id DESC LIMIT ?`)
-    for (const row of frames.iterate(frame.runId, frame.engineEpoch, frame.frameId, ROUTE_EVIDENCE_FRAME_LIMIT)) {
+    for (const row of this.priorFramePayloads.iterate(frame.runId, frame.engineEpoch, frame.frameId, ROUTE_EVIDENCE_FRAME_LIMIT)) {
       const priorFrame = readVerifiedFrame(row)
       for (const [id, snapshot] of collectFrameSegmentsByLinkId(priorFrame)) {
         if (!priorSnapshots.has(id)) priorSnapshots.set(id, snapshot)
@@ -310,7 +312,7 @@ export class EngineFrameSqliteStorage {
     current: EngineFrameSnapshot,
     frameId: number,
     itemIndex: number,
-  ): { resolution: EngineSwitchHighlights; beforeSnapshots?: Record<string, EngineLinkPreSwitchSnapshot> } {
+  ): { resolution: EngineSwitchHighlights; beforeSnapshots?: Record<string, EngineLinkPreSwitchSnapshot>; candidateDecision?: NonNullable<EngineFrameSnapshot['candiPaths']>[number] } {
     let eventFrame = current
     if (frameId !== current.frameId) {
       const row = this.db.prepare('SELECT payload,digest FROM engine_frames WHERE run_id=? AND engine_epoch=? AND frame_id=?')
@@ -327,7 +329,12 @@ export class EngineFrameSqliteStorage {
       ? resolveRouteHopStatusesFromSegments(Object.values(beforeSnapshots).flatMap(item => item.segments), route.oldNodes)
       : undefined
     const resolution = fallbackHopStatuses ? { ...rawResolution, beforeHopStatuses: fallbackHopStatuses } : rawResolution
-    return { resolution, ...(beforeSnapshots ? { beforeSnapshots } : {}) }
+    const candidateDecision = matchCandidateDecisionForSwitch(eventFrame.candiPaths, route)
+    return {
+      resolution,
+      ...(beforeSnapshots ? { beforeSnapshots } : {}),
+      ...(candidateDecision ? { candidateDecision } : {}),
+    }
   }
 
   replay(scope: EngineFrameArchiveScope, time: number, requestedEpoch?: number): Promise<EngineReplaySnapshot> {
@@ -342,7 +349,7 @@ export class EngineFrameSqliteStorage {
       const next = this.db.prepare('SELECT MIN(simulation_time) AS time FROM engine_frames WHERE run_id=? AND engine_epoch=? AND simulation_time>?').get(scope.runId, engineEpoch, time)!
       let historyTruncated = false
       // 连续播放复用重叠的切换记录，只缓存本次返回的最多 200 条。
-      const nextSwitchResolutions = new Map<string, { resolution: EngineSwitchHighlights; beforeSnapshots?: Record<string, EngineLinkPreSwitchSnapshot> }>()
+      const nextSwitchResolutions = new Map<string, { resolution: EngineSwitchHighlights; beforeSnapshots?: Record<string, EngineLinkPreSwitchSnapshot>; candidateDecision?: NonNullable<EngineFrameSnapshot['candiPaths']>[number] }>()
       const items = (kind: string) => {
         const rows = this.db.prepare(`SELECT f.frame_id AS frameId,f.simulation_time AS simulationTime,i.item_index AS itemIndex,i.payload
           FROM engine_frames f JOIN engine_items i ON i.frame_sequence=f.sequence
@@ -361,6 +368,7 @@ export class EngineFrameSqliteStorage {
             ...entry,
             resolution: structuredClone(resolved.resolution),
             ...(resolved.beforeSnapshots ? { beforeSnapshots: structuredClone(resolved.beforeSnapshots) } : {}),
+            ...(resolved.candidateDecision ? { candidateDecision: structuredClone(resolved.candidateDecision) } : {}),
           }
         })
       }

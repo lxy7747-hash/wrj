@@ -27,6 +27,7 @@ export function fileCommunicationType(type: string, name = ''): FileCommunicatio
   if (type === 'WSF_RADIO_TRANSCEIVER' && ['sat_link', 'sat_link_a', 'sat_link_b'].includes(name)) return 'SAT'
   if (type === 'WSF_RADIO_TRANSCEIVER' && name === 'microwave_link') return 'MICROWAVE'
   if (type === 'WSF_RADIO_TRANSCEIVER' && ['c_band_uplink', 'c_band_downlink', 'l_band_uplink', 'l_band_downlink'].includes(name)) return 'DATALINK'
+  if (type === 'WSF_RADIO_TRANSCEIVER' && (name === 'lazer_link' || name === 'laser_link')) return 'LASER'
   return type === 'WSF_COMM_TRANSCEIVER' && name === 'fiber_link' ? 'FIBER' : null
 }
 
@@ -40,7 +41,7 @@ function isCompatibleResolvedType(record: FileCommunicationConnection): boolean 
   if (!isFileCommunicationType(type)) return false
   const source = record.sourceType, target = record.targetType
   if (source === 'WSF_RADIO_TRANSCEIVER' && target === 'WSF_RADIO_TRANSCEIVER') {
-    if (type !== 'SAT' && type !== 'MICROWAVE' && type !== 'DATALINK') return false
+    if (type !== 'SAT' && type !== 'MICROWAVE' && type !== 'DATALINK' && type !== 'LASER') return false
     const nativeTypes = [
       fileCommunicationType(source, record.source.communicationName),
       fileCommunicationType(target, record.target.communicationName),

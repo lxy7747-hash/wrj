@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { EngineFrameSnapshot, EngineLinkSegment, Link, Platform, UiLinkStatus } from '../../src/contracts/domain-models'
 import { createEngineLinkHoverLookup } from '../../src/features/situation/engine-link-hover'
-import { appendUncoveredEngineMapLinks, resolveEngineFrameConfiguredLinks, selectVisibleMapLinks } from '../../src/features/situation/engine-link-statuses'
+import { appendUncoveredActiveRouteMapLinks, appendUncoveredEngineMapLinks, appendUncoveredLiveMessageMapLinks, resolveEngineFrameConfiguredLinks, selectVisibleMapLinks } from '../../src/features/situation/engine-link-statuses'
 import {
   OUTAGE_LINK_RETENTION_FRAMES,
   resolveEngineSwitchHighlights,
@@ -361,5 +361,126 @@ describe('resolveEngineFrameConfiguredLinks', () => {
       'rear_comm_vehicle->tiantong_sat': 'UP',
       'tiantong_sat->mission_uav_03': 'DOWN',
     })
+  })
+
+  it('实时事件日志出现未预配的机间激光转发时，在活跃窗内动态补齐地图激光链路，静默超时后自动退出', () => {
+    const platforms: Platform[] = [
+      { id: 'mission_uav_05', name: '无人机-05', type: 'AIRBORNE_MISSION_CLUSTER', category: 'air', initialPosition: { longitude: 118.5581, latitude: 24.74156, altitude: 3000 }, waypoints: [], linkIds: [], sensorIds: [], jammerIds: [] },
+      { id: 'mission_uav_03', name: '无人机-03', type: 'AIRBORNE_MISSION_CLUSTER', category: 'air', initialPosition: { longitude: 118.5661, latitude: 24.74156, altitude: 3000 }, waypoints: [], linkIds: [], sensorIds: [], jammerIds: [] },
+    ]
+    const config = { platforms, linkSettings: undefined }
+    const active = appendUncoveredLiveMessageMapLinks(
+      config,
+      [],
+      new Map(),
+      {
+        latestSimTime: 1350,
+        lanes: [{
+          id: '["LASER","mission_uav_05","mission_uav_03","FORWARD"]',
+          type: 'LASER',
+          sourcePlatformId: 'mission_uav_05',
+          targetPlatformId: 'mission_uav_03',
+          sourceDeviceId: 'lazer_link',
+          targetDeviceId: 'lazer_link',
+          direction: 'FORWARD',
+          messageTypes: ['kForwardSituation', 'kForwardTarget'],
+          records: [],
+          firstTimeS: 1338.21,
+          lastTimeS: 1348.21,
+          messageCount: 6,
+          latestDeliveryTimeS: 1348.21,
+          latestDelayS: 0.001,
+        }],
+      },
+    )
+    expect(active.links).toHaveLength(1)
+    expect(active.links[0]).toMatchObject({
+      type: 'LASER',
+      direction: 'FORWARD',
+      sourcePlatformId: 'mission_uav_05',
+      targetPlatformId: 'mission_uav_03',
+      displayLabel: '动态转发链路',
+    })
+    expect(active.statuses.get(active.links[0]!.id)).toBe('UP')
+
+    // 静默超过 15 秒后不再驻留
+    const expired = appendUncoveredLiveMessageMapLinks(
+      config,
+      [],
+      new Map(),
+      {
+        latestSimTime: 1370,
+        lanes: [{
+          id: '["LASER","mission_uav_05","mission_uav_03","FORWARD"]',
+          type: 'LASER',
+          sourcePlatformId: 'mission_uav_05',
+          targetPlatformId: 'mission_uav_03',
+          sourceDeviceId: 'lazer_link',
+          targetDeviceId: 'lazer_link',
+          direction: 'FORWARD',
+          messageTypes: ['kForwardSituation'],
+          records: [],
+          firstTimeS: 1338.21,
+          lastTimeS: 1348.21,
+          messageCount: 6,
+          latestDeliveryTimeS: 1348.21,
+          latestDelayS: 0.001,
+        }],
+      },
+    )
+    expect(expired.links).toEqual([])
+  })
+
+  it('LinkCalcManager 未在 link_calc.links 上报激光段时，从生效切换路由补齐激光链路并复用场景配置 ID', () => {
+    const platforms: Platform[] = [
+      { id: 'rear_comm_vehicle', name: '后方', type: 'REAR_COMMAND_NODE', category: 'ground', initialPosition: { longitude: 118.5, latitude: 24.8, altitude: 0 }, waypoints: [], linkIds: [], sensorIds: [], jammerIds: [] },
+      { id: 'tiantong_sat', name: '天通卫星', type: 'COMMUNICATION_SATELLITE', satelliteType: 'TIANTONG', category: 'space', initialPosition: { longitude: 120, latitude: 0, altitude: 35786000 }, waypoints: [], linkIds: [], sensorIds: [], jammerIds: [] },
+      { id: 'mission_uav_05', name: '无人机-05', type: 'AIRBORNE_MISSION_CLUSTER', category: 'air', initialPosition: { longitude: 121.3, latitude: 24.539, altitude: 3000 }, waypoints: [], linkIds: [], sensorIds: [], jammerIds: [] },
+      { id: 'mission_uav_03', name: '无人机-03', type: 'AIRBORNE_MISSION_CLUSTER', category: 'air', initialPosition: { longitude: 121.3, latitude: 24.519, altitude: 3000 }, waypoints: [], linkIds: [], sensorIds: [], jammerIds: [] },
+    ]
+    const configuredLaser: Link = {
+      ...makeLink('laser_mission_uav_05_mission_uav_03', 'mission_uav_05', 'mission_uav_03'),
+      type: 'LASER',
+      direction: 'FORWARD',
+    }
+    const frame = makeFrame([])
+    const sw: EngineSwitchEntry = {
+      frameId: 110,
+      simulationTime: 110,
+      route: {
+        pathId: 'P-LASER-1',
+        oldPathId: 'P-SAT-1',
+        direction: 'FORWARD',
+        sourceName: 'rear_comm_vehicle',
+        targetName: 'mission_uav_03',
+        sourcePlatformId: 'rear_comm_vehicle',
+        targetPlatformId: 'mission_uav_03',
+        transTypes: ['kForwardSituation'],
+        oldNodes: [],
+        nodes: [
+          { platformName: 'rear_comm_vehicle', platformId: 'rear_comm_vehicle', inPort: null, outPort: 'sat_link_a' },
+          { platformName: 'tiantong_sat', platformId: 'tiantong_sat', inPort: 'sat_link', outPort: 'sat_link' },
+          { platformName: 'mission_uav_05', platformId: 'mission_uav_05', inPort: 'sat_link', outPort: 'lazer_link' },
+          { platformName: 'mission_uav_03', platformId: 'mission_uav_03', inPort: 'lazer_link', outPort: null },
+        ],
+        parameters: { delay: null, transFrequency: null, dataContent: null },
+        reasons: [{ linkId: null, reasons: ['ber_switch'] }],
+      },
+    }
+    const withConfigured = appendUncoveredActiveRouteMapLinks(
+      { platforms, links: [configuredLaser], linkSettings: undefined },
+      [],
+      new Map(),
+      frame,
+      [sw],
+    )
+    expect(withConfigured.links).toHaveLength(1)
+    expect(withConfigured.links[0]).toMatchObject({
+      id: 'laser_mission_uav_05_mission_uav_03',
+      type: 'LASER',
+      sourcePlatformId: 'mission_uav_05',
+      targetPlatformId: 'mission_uav_03',
+    })
+    expect(withConfigured.statuses.get('laser_mission_uav_05_mission_uav_03')).toBe('UP')
   })
 })

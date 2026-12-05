@@ -1036,4 +1036,123 @@ describe('EngineFramePanel', () => {
     expect(items[2]!.text()).toContain('任务机：作业无人机-02 · 干扰站：地面干扰站')
     expect(items[2]!.text()).not.toContain('路径：')
   })
+
+  it('选路判定卡片关联 candi_paths 展示候选路径比选、已选中标记、承载业务与干扰背景', () => {
+    const runtime = useRuntimeQualityStore()
+    const decision = {
+      simTimeS: 125.3,
+      uavName: 'N3',
+      direction: 'FORWARD' as const,
+      trafficTypes: ['kForwardSituation', 'kForwardTarget'],
+      candidateCount: 2,
+      candidates: [
+        {
+          pathId: 'P-CAND-1',
+          nodes: [node('N1', '', 'laser_link'), node('N3', 'laser_link', '')],
+          hops: 1,
+          ber: 0.000123,
+          gxbDb: -999,
+          marginDb: 4.32,
+          delayMs: 12.45,
+          rateBps: 2000000,
+        },
+        {
+          pathId: 'P-CAND-2',
+          nodes: [node('N1', '', 'mw_link'), node('N2', 'mw_link', 'mw_link'), node('N3', 'mw_link', '')],
+          hops: 2,
+          ber: 0.0045,
+          gxbDb: -2.7,
+          marginDb: 1.1,
+          delayMs: 18.2,
+          rateBps: 500000,
+        },
+      ],
+      newSelected: 'P-CAND-1',
+      switchReason: 'BER',
+      jammerContext: [{
+        jammerName: 'JAM-01',
+        powerW: 150,
+        eirpDbw: 52.4,
+        jamFreqGHz: 8.2,
+        jamBandwidthHz: 10000000,
+      }],
+    }
+    runtime.engineSwitches = [{
+      frameId: 125.3,
+      simulationTime: 125.3,
+      route: {
+        ...switchRoute(
+          [node('N1', '', 'mw_link'), node('N3', 'mw_link', '')],
+          [node('N1', '', 'laser_link'), node('N3', 'laser_link', '')],
+        ),
+        pathId: 'P-CAND-1',
+        sourcePlatformId: 'N1',
+        targetPlatformId: 'N3',
+        transTypes: [],
+      },
+      candidateDecision: decision,
+    }]
+    runtime.engineCandidateDecisions = [{ frameId: 125.3, simulationTime: 125.3, decision }]
+    wrapper = mount(EngineFramePanel, { props: { section: 'decisions' }, global: { plugins: [pinia, ElementPlus] } })
+    const switchCard = wrapper.get('.decision-card--switch')
+    expect(switchCard.text()).toContain('前向态势')
+    expect(switchCard.text()).toContain('前向目标')
+    const candidateDetails = switchCard.get('[data-testid="switch-candidate-details"]')
+    expect(candidateDetails.text()).toContain('候选路径比选（2 条）')
+    expect(candidateDetails.text()).toContain('链路劣化切换')
+    const cards = candidateDetails.findAll('[data-testid="decision-candidate-card"]')
+    expect(cards).toHaveLength(2)
+    expect(cards[0]!.classes()).toContain('is-selected')
+    expect(cards[0]!.get('[data-testid="selected-candidate-badge"]').text()).toBe('已选中')
+    expect(cards[0]!.text()).toContain('无干扰')
+    expect(cards[0]!.text()).toContain('2 Mbps')
+    expect(cards[0]!.text()).toContain('12.45 ms')
+    expect(cards[1]!.text()).toContain('-2.7 dB')
+    expect(cards[1]!.text()).toContain('500 kbps')
+    const jammerBox = candidateDetails.get('[data-testid="candidate-jammer-context"]')
+    expect(jammerBox.text()).toContain('切换时干扰背景（1 台）')
+    expect(jammerBox.text()).toContain('JAM-01')
+    expect(jammerBox.text()).toContain('52.4 dBW')
+    expect(jammerBox.text()).toContain('8.2 GHz')
+    expect(jammerBox.text()).toContain('10 MHz')
+    expect(wrapper.find('[data-testid="standalone-candidate-decisions"]').exists()).toBe(false)
+  })
+
+  it('独立上报 candi_paths 时在候选选路明细分组展示并支持方向筛选', async () => {
+    const runtime = useRuntimeQualityStore()
+    runtime.engineCandidateDecisions = [{
+      frameId: 20,
+      simulationTime: 20,
+      decision: {
+        simTimeS: 20,
+        uavName: 'N3',
+        direction: 'REVERSE',
+        trafficTypes: ['kReturnReconVideo'],
+        candidateCount: 1,
+        candidates: [{
+          pathId: 'P-RT-1',
+          nodes: [node('N3', '', 'sat_link'), node('N1', 'sat_link', '')],
+          hops: 1,
+          ber: 0.00005,
+          gxbDb: -999,
+          marginDb: 6.2,
+          delayMs: 35.5,
+          rateBps: 4000000,
+        }],
+        newSelected: 'P-RT-1',
+        switchReason: 'BEYOND',
+        jammerContext: [],
+      },
+    }]
+    wrapper = mount(EngineFramePanel, { props: { section: 'decisions' }, global: { plugins: [pinia, ElementPlus] } })
+    const standalone = wrapper.get('[data-testid="standalone-candidate-decisions"]')
+    expect(standalone.text()).toContain('返向')
+    expect(standalone.text()).toContain('超视距切换')
+    expect(standalone.text()).toContain('已选中')
+    expect(standalone.text()).toContain('4 Mbps')
+    const fwdRadio = wrapper.findAll('.decision-filters__direction .el-radio-button').find(item => item.text() === '前向')!
+    await fwdRadio.get('input').setValue(true)
+    await flushPromises()
+    expect(standalone.text()).toContain('暂无符合筛选条件的候选选路明细')
+  })
 })

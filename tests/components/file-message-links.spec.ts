@@ -88,6 +88,34 @@ describe('文件消息链路投影', () => {
     expect(mixed.issues).toEqual({ undelivered: 0, ambiguous: 0, unclassified: 1 })
   })
 
+  it('WSF_RADIO_TRANSCEIVER 的 lazer_link/laser_link 归类为激光链路，并排除同序号上一跳卫通发送干扰', () => {
+    const { links, issues } = build([
+      transmit(1348.087, 'tiantong_sat', 'sat_link', 4733, 'kForwardSituation'),
+      receive(1348.21, 'mission_uav_05', 'sat_link', 4733, 'kForwardSituation'),
+      transmit(1348.21, 'mission_uav_05', 'lazer_link', 4733, 'kForwardSituation'),
+      receive(1348.21, 'mission_uav_03', 'lazer_link', 4733, 'kForwardSituation'),
+    ], {
+      platforms: ['tiantong_sat', 'mission_uav_05', 'mission_uav_03'],
+      devices: [
+        ['tiantong_sat', 'sat_link', 'WSF_RADIO_TRANSCEIVER'],
+        ['mission_uav_05', 'sat_link', 'WSF_RADIO_TRANSCEIVER'],
+        ['mission_uav_05', 'lazer_link', 'WSF_RADIO_TRANSCEIVER'],
+        ['mission_uav_03', 'lazer_link', 'WSF_RADIO_TRANSCEIVER'],
+      ],
+    })
+    expect(issues).toEqual({ undelivered: 0, ambiguous: 0, unclassified: 0 })
+    const laserLink = links.find(link => link.type === 'LASER')
+    expect(laserLink).toMatchObject({
+      type: 'LASER',
+      sourcePlatformId: 'mission_uav_05',
+      targetPlatformId: 'mission_uav_03',
+      sourceDeviceId: 'lazer_link',
+      targetDeviceId: 'lazer_link',
+      direction: 'FORWARD',
+      messageCount: 1,
+    })
+  })
+
   it('同一消息发往多个接收方时发送设备唯一，判为来源明确而不是歧义', () => {
     const { links, issues } = build([
       transmit(1, 'A', 'c_band_uplink', 7),

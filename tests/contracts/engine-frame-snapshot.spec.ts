@@ -294,4 +294,120 @@ describe('引擎帧归一化及合同', () => {
       expect(validate(bad)).toBe(false)
     }
   })
+
+  it('兼容解析 candi_paths 候选路径比选、承载业务与干扰背景，并校验结构契约', () => {
+    const rawCandiPaths = [{
+      sim_time_s: 125.3,
+      uav_name: 'UAV-01',
+      direction: 'FW',
+      traffic_type: ['kForwardSituation', 'kForwardTarget'],
+      candidate_count: 2,
+      candidates: [
+        {
+          path_nodes: [
+            { plat_name: 'REAR-01', in_port: '', out_port: 'laser_link' },
+            { plat_name: 'RELAY-01', in_port: 'laser_link', out_port: 'mw_link' },
+            { plat_name: 'UAV-01', in_port: 'mw_link', out_port: '' },
+          ],
+          path_id: 'a1a5335a353a535',
+          hops: 2,
+          ber: 0.000123,
+          gxb_db: -2.7,
+          margin_db: 4.32,
+          delay_ms: 12.45,
+          rate_bps: 2000000,
+        },
+        {
+          path_nodes: [
+            { plat_name: 'REAR-01', in_port: '', out_port: 'sat_link' },
+            { plat_name: 'UAV-01', in_port: 'sat_link', out_port: '' },
+          ],
+          path_id: 'b2b6446b464b646',
+          hops: 1,
+          ber: 0.00001,
+          gxb_db: -999,
+          margin_db: 8.5,
+          delay_ms: 42.1,
+          rate_bps: 1000000,
+        },
+      ],
+      new_selected: 'a1a5335a353a535',
+      switch_reason: 'BER',
+      jammer_context: [{
+        jammer_name: 'JAM-01',
+        power_w: 150,
+        eirp_dbw: 52.4,
+        jam_freq_ghz: 8.2,
+        jam_bandwidth_hz: 10000000,
+      }],
+    }]
+    const topLevelFrame = adapt({ frame_id: 125.3, link_calc: { links: [] }, candi_paths: rawCandiPaths })
+    expect(topLevelFrame.candiPaths).toEqual([{
+      simTimeS: 125.3,
+      uavName: 'UAV-01',
+      direction: 'FORWARD',
+      trafficTypes: ['kForwardSituation', 'kForwardTarget'],
+      candidateCount: 2,
+      candidates: [
+        {
+          pathId: 'a1a5335a353a535',
+          nodes: [
+            { platformName: 'REAR-01', platformId: 'REAR-01', inPort: null, outPort: 'laser_link' },
+            { platformName: 'RELAY-01', platformId: 'RELAY-01', inPort: 'laser_link', outPort: 'mw_link' },
+            { platformName: 'UAV-01', platformId: 'UAV-01', inPort: 'mw_link', outPort: null },
+          ],
+          hops: 2,
+          ber: 0.000123,
+          gxbDb: -2.7,
+          marginDb: 4.32,
+          delayMs: 12.45,
+          rateBps: 2000000,
+        },
+        {
+          pathId: 'b2b6446b464b646',
+          nodes: [
+            { platformName: 'REAR-01', platformId: 'REAR-01', inPort: null, outPort: 'sat_link' },
+            { platformName: 'UAV-01', platformId: 'UAV-01', inPort: 'sat_link', outPort: null },
+          ],
+          hops: 1,
+          ber: 0.00001,
+          gxbDb: -999,
+          marginDb: 8.5,
+          delayMs: 42.1,
+          rateBps: 1000000,
+        },
+      ],
+      newSelected: 'a1a5335a353a535',
+      switchReason: 'BER',
+      jammerContext: [{
+        jammerName: 'JAM-01',
+        powerW: 150,
+        eirpDbw: 52.4,
+        jamFreqGHz: 8.2,
+        jamBandwidthHz: 10000000,
+      }],
+    }])
+    expect(isEngineFrameSnapshot(topLevelFrame)).toBe(true)
+    expect(validate(topLevelFrame), JSON.stringify(validate.errors)).toBe(true)
+
+    const nestedCalcFrame = adapt({
+      frame_id: 126,
+      link_calc: { links: [], candi_paths: [{ ...rawCandiPaths[0], direction: 'RT' }] },
+    })
+    expect(nestedCalcFrame.candiPaths?.[0]?.direction).toBe('REVERSE')
+    expect(isEngineFrameSnapshot(nestedCalcFrame)).toBe(true)
+
+    const nestedManagerFrame = adapt({
+      frame_id: 127,
+      link_calc: { links: [] },
+      link_manager: { candi_paths: [{ ...rawCandiPaths[0], direction: 'RT' }] },
+    })
+    expect(nestedManagerFrame.candiPaths?.[0]?.direction).toBe('REVERSE')
+    expect(isEngineFrameSnapshot(nestedManagerFrame)).toBe(true)
+
+    const bad = structuredClone(topLevelFrame) as any
+    bad.candiPaths[0].candidates[0].ber = '0.000123'
+    expect(isEngineFrameSnapshot(bad)).toBe(false)
+    expect(validate(bad)).toBe(false)
+  })
 })

@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { EngineLinkSegment, EnginePathNode, LinkType, Link, EngineFrameSnapshot } from '../../contracts/domain-models'
+import type { EngineCandidatePath, EngineCandidatePathDecision, EngineLinkSegment, EnginePathNode, LinkType, Link, EngineFrameSnapshot } from '../../contracts/domain-models'
 import { useRuntimeQualityStore, type EngineAlarmContext } from '../../stores/runtime-quality'
 import { useSimulationStore } from '../../stores/simulation'
 import { engineSegmentDisplayStatus, engineSegmentStatusLabel, formatEngineSegmentError } from '../../features/situation/engine-link-statuses'
 import { engineSegmentLossRows } from '../../features/reports/engine-segment-details'
 import { reportLinkLabel } from '../../features/reports/report-link-label'
 import { formatSimulationTime, LINK_TYPE_LABELS, PLATFORM_TYPE_LABELS, qualityNodeOptionLabel } from '../../features/situation/situation-model'
-import { deriveActiveEngineRoutes, engineSwitchKey, includesEngineSimulationTime, resolveEngineSwitchHighlights, type ActiveEngineRoute, type EngineSwitchEntry, type EngineSwitchHighlights } from '../../features/situation/engine-route-highlights'
+import { deriveActiveEngineRoutes, engineSwitchKey, includesEngineSimulationTime, matchCandidateDecisionForSwitch, resolveEngineSwitchHighlights, type ActiveEngineRoute, type EngineSwitchEntry, type EngineSwitchHighlights } from '../../features/situation/engine-route-highlights'
 import type { EngineReplayEvidence } from '../../features/replays/engine-replay'
 import type { SituationMapNode } from '../../features/situation/initial-nodes'
 import { nodeCategory } from '../../config/map.config'
@@ -150,6 +150,43 @@ function formatRouteMetric(v: number | null | undefined): string {
   if (v == null || !Number.isFinite(v)) return '暂无数据'
   return Number.isInteger(v) ? String(v) : String(Number(v.toFixed(3)))
 }
+function formatCandidateBer(v: number | null | undefined): string {
+  if (v == null || !Number.isFinite(v)) return '暂无数据'
+  if (v === 0) return '0'
+  return Math.abs(v) < 1e-3 ? v.toExponential(2) : String(Number(v.toFixed(6)))
+}
+function formatCandidateDb(v: number | null | undefined): string {
+  if (v == null || !Number.isFinite(v)) return '暂无数据'
+  return `${Number(v.toFixed(2))} dB`
+}
+function formatCandidateGxb(v: number | null | undefined): string {
+  if (v == null || !Number.isFinite(v)) return '暂无数据'
+  if (v <= -998.5) return '无干扰'
+  return `${Number(v.toFixed(2))} dB`
+}
+function formatCandidateDelay(v: number | null | undefined): string {
+  if (v == null || !Number.isFinite(v)) return '暂无数据'
+  return `${Number(v.toFixed(2))} ms`
+}
+function formatCandidateRate(bps: number | null | undefined): string {
+  if (bps == null || !Number.isFinite(bps)) return '暂无数据'
+  if (bps >= 1e9) return `${Number((bps / 1e9).toFixed(2))} Gbps`
+  if (bps >= 1e6) return `${Number((bps / 1e6).toFixed(2))} Mbps`
+  if (bps >= 1e3) return `${Number((bps / 1e3).toFixed(1))} kbps`
+  return `${Number(bps.toFixed(0))} bps`
+}
+function formatCandidateJamFreq(ghz: number | null | undefined): string {
+  if (ghz == null || !Number.isFinite(ghz)) return '暂无数据'
+  return `${Number(ghz.toFixed(4))} GHz`
+}
+function candidateHopCount(candidate: EngineCandidatePath): number {
+  return candidate.hops != null && Number.isFinite(candidate.hops)
+    ? candidate.hops
+    : Math.max(0, candidate.nodes.length - 1)
+}
+function isSelectedCandidate(decision: EngineCandidatePathDecision, candidate: EngineCandidatePath): boolean {
+  return Boolean(decision.newSelected && candidate.pathId && decision.newSelected === candidate.pathId)
+}
 function shortIdentifier(id: string | null | undefined): string {
   if (!id) return '暂无数据'
   return id.length > 16 ? `${id.slice(0, 8)}…` : id
@@ -158,6 +195,7 @@ const labels: Record<string, string> = { UP: '正常', DEGRADED: '劣化', DOWN:
   BARRAGE: '宽带压制', SPOT: '瞄准式', SWEEP: '扫频', DETECTED: '已侦测', NOT_DETECTED: '未侦测到目标',
   UNDETECTED: '未侦测到目标', NO_TARGET: '未侦测到目标', IDLE: '未侦测到目标', NONE: '未侦测到目标',
   ON: '开启', OFF: '关闭', JAM_ON: '起扰', JAM_OFF: '停扰',
+  BER: '链路劣化切换', BEYOND: '超视距切换', ALARM: '链路告警切换', FW: '前向', RT: '返向',
   beyond_weitch: '超视距切换', ber_switch: '链路劣化切换', alarm_switch: '链路告警切换', into_detect: '进入探测圈',
   into_jamm: '进入干扰圈', release_detect: '离开探测圈', release_jamm: '离开干扰圈', esm_info: '敌方探测消息', bey_switch: '超视距切换' }
 const label = (v: string | null | undefined) => v == null ? '暂无数据' : labels[v] ?? v
@@ -402,6 +440,46 @@ const orderedSwitches = computed<EngineSwitchEntry[]>(() =>
     .sort((a, b) => (b.item.simulationTime - a.item.simulationTime) || (b.item.frameId - a.item.frameId) || (b.index - a.index))
     .map(entry => entry.item),
 )
+const allCandidateDecisions = computed(() => {
+  const stored = quality.value.engineCandidateDecisions ?? []
+  if (stored.length) return stored
+  const frame = quality.value.engineFrame
+  if (!frame?.candiPaths?.length) return []
+  return frame.candiPaths.map(decision => ({
+    frameId: frame.frameId,
+    simulationTime: decision.simTimeS ?? frame.simulationTime,
+    decision,
+  }))
+})
+function candidateDecisionForSwitch(item: EngineSwitchEntry): EngineCandidatePathDecision | undefined {
+  if (item.candidateDecision) return item.candidateDecision
+  const frameDecisions = allCandidateDecisions.value
+    .filter(entry => entry.frameId === item.frameId)
+    .map(entry => entry.decision)
+  const currentFrameDecisions = item.frameId === quality.value.engineFrame?.frameId
+    ? (quality.value.engineFrame?.candiPaths ?? [])
+    : []
+  return matchCandidateDecisionForSwitch(
+    frameDecisions.length ? frameDecisions : currentFrameDecisions,
+    item.route,
+  )
+}
+const switchCandidateDecisionMap = computed(() => {
+  const map = new Map<string, EngineCandidatePathDecision>()
+  for (const item of orderedSwitches.value) {
+    const decision = candidateDecisionForSwitch(item)
+    if (decision) map.set(engineSwitchKey(item), decision)
+  }
+  return map
+})
+const orderedStandaloneCandidateDecisions = computed(() => {
+  const matched = new Set<EngineCandidatePathDecision>(switchCandidateDecisionMap.value.values())
+  return allCandidateDecisions.value
+    .filter(entry => !matched.has(entry.decision))
+    .map((entry, index) => ({ entry, index }))
+    .sort((a, b) => (b.entry.simulationTime - a.entry.simulationTime) || (b.entry.frameId - a.entry.frameId) || (b.index - a.index))
+    .map(item => item.entry)
+})
 const initRoutes = computed(() => quality.value.engineFrame?.initRouting ?? [])
 const activeRoutes = computed<ActiveEngineRoute[]>(() => deriveActiveEngineRoutes(initRoutes.value, quality.value.engineSwitches))
 const switchedActiveRouteCount = computed(() => activeRoutes.value.filter(item => item.switchCount > 0).length)
@@ -419,6 +497,12 @@ const decisionNodes = computed<string[]>(() => {
     for (const node of entry.route.oldNodes) add(node.platformId)
     for (const node of entry.route.nodes) add(node.platformId)
   }
+  for (const entry of allCandidateDecisions.value) {
+    add(entry.decision.uavName)
+    for (const candidate of entry.decision.candidates) {
+      for (const node of candidate.nodes) add(node.platformId ?? node.platformName)
+    }
+  }
   for (const entry of mergedAlarms.value) {
     add(entry.context?.link?.sourcePlatformId); add(entry.context?.link?.targetPlatformId)
     add(entry.context?.path?.sourcePlatformId); add(entry.context?.path?.targetPlatformId)
@@ -426,7 +510,7 @@ const decisionNodes = computed<string[]>(() => {
   return [...ids]
 })
 const hasDecisionFilters = computed(() => Boolean(decisionDirectionFilter.value || decisionNodeFilter.value))
-const showDecisionFilterBar = computed(() => orderedSwitches.value.length > 0 || mergedAlarms.value.length > 0 || activeRoutes.value.length > 0)
+const showDecisionFilterBar = computed(() => orderedSwitches.value.length > 0 || orderedStandaloneCandidateDecisions.value.length > 0 || mergedAlarms.value.length > 0 || activeRoutes.value.length > 0)
 const routeMatchesNode = (
   sourceId: string | null | undefined,
   targetId: string | null | undefined,
@@ -439,6 +523,18 @@ const filteredSwitches = computed(() => orderedSwitches.value.filter(entry => {
     && !routeMatchesNode(entry.route.sourcePlatformId, entry.route.targetPlatformId, entry.route.nodes, decisionNodeFilter.value)
     && !routeMatchesNode(entry.route.sourcePlatformId, entry.route.targetPlatformId, entry.route.oldNodes, decisionNodeFilter.value)) {
     return false
+  }
+  return true
+}))
+const filteredStandaloneCandidateDecisions = computed(() => orderedStandaloneCandidateDecisions.value.filter(({ decision }) => {
+  if (decisionDirectionFilter.value && decision.direction !== decisionDirectionFilter.value) return false
+  if (decisionNodeFilter.value) {
+    const nodeId = decisionNodeFilter.value
+    const matchedUav = decision.uavName === nodeId
+    const matchedCandidate = decision.candidates.some(candidate =>
+      candidate.nodes.some(node => node.platformId === nodeId || node.platformName === nodeId),
+    )
+    if (!matchedUav && !matchedCandidate) return false
   }
   return true
 }))
@@ -467,7 +563,7 @@ const filteredAlarms = computed(() => mergedAlarms.value.filter(item => {
   }
   return true
 }))
-const initRoutingExpanded = computed(() => initRoutingManualOpen.value ?? (orderedSwitches.value.length === 0 && mergedAlarms.value.length === 0))
+const initRoutingExpanded = computed(() => initRoutingManualOpen.value ?? (orderedSwitches.value.length === 0 && orderedStandaloneCandidateDecisions.value.length === 0 && mergedAlarms.value.length === 0))
 function onInitRoutingToggle(event: Event): void {
   const target = event.target as HTMLDetailsElement | null
   if (target) initRoutingManualOpen.value = target.open
@@ -699,6 +795,7 @@ function eventParticipantsText(event: EngineFrameSnapshot['events'][number]): st
     <template v-else-if="section === 'decisions'">
       <div class="decision-overview" data-testid="decision-summary" aria-label="选路判定摘要">
         <span class="decision-overview__chip" :class="{ 'is-active': orderedSwitches.length > 0 }">切换 {{ orderedSwitches.length }} 次</span>
+        <span v-if="allCandidateDecisions.length" class="decision-overview__chip is-info">候选判定 {{ allCandidateDecisions.length }} 次</span>
         <span class="decision-overview__chip" :class="{ 'is-danger': mergedAlarms.length > 0 }">告警 {{ mergedAlarms.length }} 项</span>
         <span class="decision-overview__chip" :class="{ 'is-info': switchedActiveRouteCount > 0 }">
           生效路由 {{ activeRoutes.length }} 条<template v-if="switchedActiveRouteCount">（{{ switchedActiveRouteCount }} 已切换）</template>
@@ -791,8 +888,8 @@ function eventParticipantsText(event: EngineFrameSnapshot['events'][number]): st
 
             <div class="decision-business" aria-label="承载业务">
               <span class="decision-label">承载业务</span>
-              <div v-if="businessLabels(item.route.transTypes).length" class="decision-business__tags">
-                <el-tag v-for="biz in businessLabels(item.route.transTypes)" :key="biz" size="small" effect="plain" type="info">{{ biz }}</el-tag>
+              <div v-if="businessLabels([...item.route.transTypes, ...(switchCandidateDecisionMap.get(engineSwitchKey(item))?.trafficTypes ?? [])]).length" class="decision-business__tags">
+                <el-tag v-for="biz in businessLabels([...item.route.transTypes, ...(switchCandidateDecisionMap.get(engineSwitchKey(item))?.trafficTypes ?? [])])" :key="biz" size="small" effect="plain" type="info">{{ biz }}</el-tag>
               </div>
               <span v-else class="decision-empty">暂无数据</span>
             </div>
@@ -805,21 +902,208 @@ function eventParticipantsText(event: EngineFrameSnapshot['events'][number]): st
 
             <div class="decision-reasons">
               <span class="decision-label">切换原因</span>
-              <span v-if="!item.route.reasons.length" class="decision-empty">暂无数据</span>
-              <div v-else class="decision-reason-list">
+              <div v-if="item.route.reasons.length" class="decision-reason-list">
                 <div v-for="(reason, r) in item.route.reasons" :key="r" class="decision-reason-row">
                   <el-tag v-for="(cause, c) in reason.reasons" :key="c" size="small" type="warning" effect="plain">{{ label(cause) }}</el-tag>
                   <span v-if="reason.linkId" class="decision-reason-link" :title="reason.linkId">{{ linkDisplayName(reason.linkId) }}</span>
                   <span v-for="threshold in switchReasonThresholds(item, reason)" :key="threshold" class="decision-reason-threshold" data-testid="switch-threshold-reason">{{ threshold }}</span>
                 </div>
               </div>
+              <div v-else-if="switchCandidateDecisionMap.get(engineSwitchKey(item))?.switchReason" class="decision-reason-list">
+                <el-tag size="small" type="warning" effect="plain">{{ label(switchCandidateDecisionMap.get(engineSwitchKey(item))!.switchReason) }}</el-tag>
+              </div>
+              <span v-else class="decision-empty">暂无数据</span>
             </div>
+
+            <details
+              v-if="switchCandidateDecisionMap.get(engineSwitchKey(item))"
+              class="decision-candidates"
+              open
+              data-testid="switch-candidate-details"
+              @click.stop
+            >
+              <summary class="decision-candidates__summary">
+                <span>候选路径比选（{{ switchCandidateDecisionMap.get(engineSwitchKey(item))!.candidateCount ?? switchCandidateDecisionMap.get(engineSwitchKey(item))!.candidates.length }} 条）</span>
+                <el-tag
+                  v-if="switchCandidateDecisionMap.get(engineSwitchKey(item))!.switchReason"
+                  size="small"
+                  type="warning"
+                  effect="plain"
+                >{{ label(switchCandidateDecisionMap.get(engineSwitchKey(item))!.switchReason) }}</el-tag>
+              </summary>
+              <div class="decision-candidate-list">
+                <div
+                  v-for="(candidate, cIdx) in switchCandidateDecisionMap.get(engineSwitchKey(item))!.candidates"
+                  :key="candidate.pathId ?? cIdx"
+                  class="decision-candidate-card"
+                  :class="{ 'is-selected': isSelectedCandidate(switchCandidateDecisionMap.get(engineSwitchKey(item))!, candidate) }"
+                  data-testid="decision-candidate-card"
+                >
+                  <div class="decision-candidate-card__head">
+                    <span class="decision-candidate-card__title">候选 #{{ cIdx + 1 }} · {{ candidateHopCount(candidate) }} 跳</span>
+                    <el-tag
+                      v-if="isSelectedCandidate(switchCandidateDecisionMap.get(engineSwitchKey(item))!, candidate)"
+                      size="small"
+                      type="success"
+                      effect="dark"
+                      data-testid="selected-candidate-badge"
+                    >已选中</el-tag>
+                  </div>
+                  <div class="decision-hops decision-hops--compact">
+                    <template v-if="candidate.nodes.length">
+                      <template v-for="(hop, h) in routeHops(candidate.nodes)" :key="h">
+                        <span class="decision-hop__node">{{ hop.nodeName }}</span>
+                        <template v-if="h < candidate.nodes.length - 1">
+                          <span class="decision-hop__arrow" aria-hidden="true">→</span>
+                          <span v-if="hop.linkLabel" class="decision-hop__link">{{ hop.linkLabel }}</span>
+                          <span v-if="hop.linkLabel" class="decision-hop__arrow" aria-hidden="true">→</span>
+                        </template>
+                      </template>
+                    </template>
+                    <span v-else class="decision-empty">{{ shortIdentifier(candidate.pathId) }}</span>
+                  </div>
+                  <dl class="decision-candidate-metrics">
+                    <div><dt>BER</dt><dd>{{ formatCandidateBer(candidate.ber) }}</dd></div>
+                    <div><dt>余量</dt><dd>{{ formatCandidateDb(candidate.marginDb) }}</dd></div>
+                    <div><dt>干信比</dt><dd>{{ formatCandidateGxb(candidate.gxbDb) }}</dd></div>
+                    <div><dt>时延</dt><dd>{{ formatCandidateDelay(candidate.delayMs) }}</dd></div>
+                    <div><dt>速率</dt><dd>{{ formatCandidateRate(candidate.rateBps) }}</dd></div>
+                  </dl>
+                </div>
+              </div>
+              <div
+                v-if="switchCandidateDecisionMap.get(engineSwitchKey(item))!.jammerContext.length"
+                class="decision-jammer-context"
+                data-testid="candidate-jammer-context"
+              >
+                <span class="decision-label">切换时干扰背景（{{ switchCandidateDecisionMap.get(engineSwitchKey(item))!.jammerContext.length }} 台）</span>
+                <ul class="decision-jammer-context__list">
+                  <li v-for="(jammer, jIdx) in switchCandidateDecisionMap.get(engineSwitchKey(item))!.jammerContext" :key="`${jammer.jammerName ?? jIdx}`">
+                    <strong>{{ name(jammer.jammerName) }}</strong>
+                    <span>功率 {{ formatJammerPower(jammer.powerW) }}</span>
+                    <span>EIRP {{ jammer.eirpDbw != null && Number.isFinite(jammer.eirpDbw) ? `${Number(jammer.eirpDbw.toFixed(2))} dBW` : '暂无数据' }}</span>
+                    <span>频点 {{ formatCandidateJamFreq(jammer.jamFreqGHz) }}</span>
+                    <span>带宽 {{ formatFrequencyHz(jammer.jamBandwidthHz) }}</span>
+                  </li>
+                </ul>
+              </div>
+            </details>
 
             <footer v-if="interactiveSwitches" class="decision-card__action" data-testid="switch-map-action">
               <span v-if="isSwitchActive(item)" class="decision-card__action-active">已在地图高亮本次切换 · 再次点击取消</span>
               <span v-else-if="hasHighlightableSwitch(item)">点击在地图高亮切换路径</span>
               <span v-else>点击在地图定位目标节点</span>
             </footer>
+          </article>
+        </div>
+      </section>
+
+      <section
+        v-if="orderedStandaloneCandidateDecisions.length"
+        class="decision-group"
+        aria-label="候选选路明细"
+        data-testid="standalone-candidate-decisions"
+      >
+        <header class="decision-group__head">
+          <h4>候选选路明细</h4>
+          <el-tag size="small" :type="filteredStandaloneCandidateDecisions.length ? 'warning' : 'info'" effect="plain">
+            <template v-if="hasDecisionFilters && filteredStandaloneCandidateDecisions.length !== orderedStandaloneCandidateDecisions.length">{{ filteredStandaloneCandidateDecisions.length }} / {{ orderedStandaloneCandidateDecisions.length }} 次</template>
+            <template v-else>{{ orderedStandaloneCandidateDecisions.length }} 次</template>
+          </el-tag>
+        </header>
+        <p v-if="!filteredStandaloneCandidateDecisions.length" class="decision-empty">暂无符合筛选条件的候选选路明细</p>
+        <div v-else class="decision-card-list" role="list">
+          <article
+            v-for="(entry, sIdx) in filteredStandaloneCandidateDecisions"
+            :key="`${entry.frameId}:${entry.simulationTime}:${entry.decision.uavName ?? sIdx}:${entry.decision.direction}:${entry.decision.newSelected ?? ''}`"
+            class="decision-card decision-card--switch"
+            role="listitem"
+          >
+            <header class="decision-card__head">
+              <div class="decision-card__title">
+                <el-tag size="small" :type="entry.decision.direction === 'FORWARD' ? 'primary' : 'success'" effect="plain">
+                  {{ entry.decision.direction === 'FORWARD' ? '前向' : '返向' }}
+                </el-tag>
+                <strong>{{ name(entry.decision.uavName) }}</strong>
+              </div>
+              <span class="decision-card__time">{{ formatSimulationTime(entry.simulationTime) }}</span>
+            </header>
+
+            <div v-if="businessLabels(entry.decision.trafficTypes).length" class="decision-business" aria-label="承载业务">
+              <span class="decision-label">承载业务</span>
+              <div class="decision-business__tags">
+                <el-tag v-for="biz in businessLabels(entry.decision.trafficTypes)" :key="biz" size="small" effect="plain" type="info">{{ biz }}</el-tag>
+              </div>
+            </div>
+
+            <div v-if="entry.decision.switchReason" class="decision-reasons">
+              <span class="decision-label">切换原因</span>
+              <div class="decision-reason-list">
+                <el-tag size="small" type="warning" effect="plain">{{ label(entry.decision.switchReason) }}</el-tag>
+              </div>
+            </div>
+
+            <div class="decision-candidates decision-candidates--inline">
+              <div class="decision-candidates__summary">
+                <span>候选路径比选（{{ entry.decision.candidateCount ?? entry.decision.candidates.length }} 条）</span>
+              </div>
+              <div class="decision-candidate-list">
+                <div
+                  v-for="(candidate, cIdx) in entry.decision.candidates"
+                  :key="candidate.pathId ?? cIdx"
+                  class="decision-candidate-card"
+                  :class="{ 'is-selected': isSelectedCandidate(entry.decision, candidate) }"
+                  data-testid="decision-candidate-card"
+                >
+                  <div class="decision-candidate-card__head">
+                    <span class="decision-candidate-card__title">候选 #{{ cIdx + 1 }} · {{ candidateHopCount(candidate) }} 跳</span>
+                    <el-tag
+                      v-if="isSelectedCandidate(entry.decision, candidate)"
+                      size="small"
+                      type="success"
+                      effect="dark"
+                      data-testid="selected-candidate-badge"
+                    >已选中</el-tag>
+                  </div>
+                  <div class="decision-hops decision-hops--compact">
+                    <template v-if="candidate.nodes.length">
+                      <template v-for="(hop, h) in routeHops(candidate.nodes)" :key="h">
+                        <span class="decision-hop__node">{{ hop.nodeName }}</span>
+                        <template v-if="h < candidate.nodes.length - 1">
+                          <span class="decision-hop__arrow" aria-hidden="true">→</span>
+                          <span v-if="hop.linkLabel" class="decision-hop__link">{{ hop.linkLabel }}</span>
+                          <span v-if="hop.linkLabel" class="decision-hop__arrow" aria-hidden="true">→</span>
+                        </template>
+                      </template>
+                    </template>
+                    <span v-else class="decision-empty">{{ shortIdentifier(candidate.pathId) }}</span>
+                  </div>
+                  <dl class="decision-candidate-metrics">
+                    <div><dt>BER</dt><dd>{{ formatCandidateBer(candidate.ber) }}</dd></div>
+                    <div><dt>余量</dt><dd>{{ formatCandidateDb(candidate.marginDb) }}</dd></div>
+                    <div><dt>干信比</dt><dd>{{ formatCandidateGxb(candidate.gxbDb) }}</dd></div>
+                    <div><dt>时延</dt><dd>{{ formatCandidateDelay(candidate.delayMs) }}</dd></div>
+                    <div><dt>速率</dt><dd>{{ formatCandidateRate(candidate.rateBps) }}</dd></div>
+                  </dl>
+                </div>
+              </div>
+              <div
+                v-if="entry.decision.jammerContext.length"
+                class="decision-jammer-context"
+                data-testid="candidate-jammer-context"
+              >
+                <span class="decision-label">切换时干扰背景（{{ entry.decision.jammerContext.length }} 台）</span>
+                <ul class="decision-jammer-context__list">
+                  <li v-for="(jammer, jIdx) in entry.decision.jammerContext" :key="`${jammer.jammerName ?? jIdx}`">
+                    <strong>{{ name(jammer.jammerName) }}</strong>
+                    <span>功率 {{ formatJammerPower(jammer.powerW) }}</span>
+                    <span>EIRP {{ jammer.eirpDbw != null && Number.isFinite(jammer.eirpDbw) ? `${Number(jammer.eirpDbw.toFixed(2))} dBW` : '暂无数据' }}</span>
+                    <span>频点 {{ formatCandidateJamFreq(jammer.jamFreqGHz) }}</span>
+                    <span>带宽 {{ formatFrequencyHz(jammer.jamBandwidthHz) }}</span>
+                  </li>
+                </ul>
+              </div>
+            </div>
           </article>
         </div>
       </section>
@@ -1214,6 +1498,23 @@ function eventParticipantsText(event: EngineFrameSnapshot['events'][number]): st
 .decision-reason-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
 .decision-reason-link { color: #8aa6b8; font-family: Consolas, "Microsoft YaHei", monospace; font-size: 11px; }
 .decision-reason-threshold { color: #ffd88a; font-family: Consolas, "Microsoft YaHei", monospace; font-size: 11px; font-variant-numeric: tabular-nums; }
+.decision-candidates { margin-top: 2px; padding-top: 8px; border-top: 1px solid rgba(36, 68, 85, .75); }
+.decision-candidates__summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; color: #9cf0ff; font-size: 11.5px; font-weight: 600; cursor: pointer; user-select: none; }
+.decision-candidates--inline .decision-candidates__summary { cursor: default; }
+.decision-candidate-list { display: grid; gap: 6px; margin-top: 6px; }
+.decision-candidate-card { display: grid; gap: 5px; padding: 7px 8px; border: 1px solid rgba(36, 68, 85, .9); border-radius: 5px; background: rgba(11, 29, 44, .65); }
+.decision-candidate-card.is-selected { border-color: rgba(75, 217, 242, .65); background: rgba(16, 52, 72, .72); }
+.decision-candidate-card__head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.decision-candidate-card__title { color: #d8eefc; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.decision-hops--compact { padding: 4px 6px; }
+.decision-candidate-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin: 0; }
+.decision-candidate-metrics > div { min-width: 0; padding: 3px 5px; border-radius: 4px; background: rgba(16, 40, 58, .5); }
+.decision-candidate-metrics dt { color: #8aa6b8; font-size: 10px; line-height: 1.3; }
+.decision-candidate-metrics dd { margin: 1px 0 0; color: #e7f0f8; font-family: Consolas, "Microsoft YaHei", monospace; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.decision-jammer-context { display: grid; gap: 4px; margin-top: 8px; padding-top: 6px; border-top: 1px dashed rgba(255, 102, 122, .35); }
+.decision-jammer-context__list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.decision-jammer-context__list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 4px 6px; border-radius: 4px; background: rgba(74, 24, 38, .35); color: #ffd4da; font-size: 11px; font-family: Consolas, "Microsoft YaHei", monospace; font-variant-numeric: tabular-nums; }
+.decision-jammer-context__list strong { color: #fff; font-family: inherit; }
 .decision-card__action { padding-top: 6px; border-top: 1px dashed rgba(36, 68, 85, .8); color: #78a3be; font-size: 11px; }
 .decision-card__action-active { color: #4bd9f2; font-weight: 600; }
 .decision-card__locate-btn { padding: 0; border: none; background: transparent; color: #4bd9f2; font: inherit; font-size: 11px; cursor: pointer; }

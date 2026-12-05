@@ -56,13 +56,13 @@ import { unwrapSuccessData } from '../../stores/api-envelope'
 import { isQualityDataset } from '../../features/data-exchange/quality-records'
 import { saveDownload } from '../../features/shared/download'
 import { engineSwitchKey, resolveMapSwitchStates, resolveRetainedOutageDetails, resolveRetainedOutageHopStatuses, resolveRetainedOutageStatuses, type EngineSwitchEntry } from '../../features/situation/engine-route-highlights'
-import { appendUncoveredEngineMapLinks, resolveEngineFrameConfiguredLinks, selectMapFocusLinks, selectVisibleMapLinks, type EngineConfiguredLinkStatus, type SituationMapLink } from '../../features/situation/engine-link-statuses'
+import { appendUncoveredActiveRouteMapLinks, appendUncoveredEngineMapLinks, appendUncoveredLiveMessageMapLinks, resolveEngineFrameConfiguredLinks, selectMapFocusLinks, selectVisibleMapLinks, type EngineConfiguredLinkStatus, type SituationMapLink } from '../../features/situation/engine-link-statuses'
 import { createEngineLinkHoverLookup } from '../../features/situation/engine-link-hover'
 import { fileReceptionLinks, fileReceptionScenarioId, playbackFileSource } from '../../features/situation/file-reception'
 import { canSendEngineControl } from '../../features/situation/engine-control'
 import { FramePlaybackClock, FRAME_PLAYBACK_RENDER_MS, FRAME_PLAYBACK_TIMEOUT_MS } from '../../features/situation/frame-playback-clock'
 
-type SummaryTab = 'nodes' | 'links' | 'interference' | 'timing'
+type SummaryTab = 'nodes' | 'links' | 'interference' | 'decisions'
 
 const BUSINESS_NODE_CAPACITY = 50
 const BUSINESS_NODE_TYPES = new Set([
@@ -72,7 +72,7 @@ const summaryTabs: ReadonlyArray<{ key: SummaryTab; label: string }> = [
   { key: 'nodes', label: '节点' },
   { key: 'links', label: '链路' },
   { key: 'interference', label: '干扰' },
-  { key: 'timing', label: '时序' },
+  { key: 'decisions', label: '选路判定' },
 ]
 
 const activeTab = ref<SummaryTab>('nodes')
@@ -415,7 +415,10 @@ const visibleMapLinkView = computed(() => {
   const hoverFor = createEngineLinkHoverLookup(runtimeQualityStore.engineFrame, runtimeQualityStore.engineSwitches.map(item => item.route))
   const retainedHopStatuses = resolveRetainedOutageHopStatuses(runtimeQualityStore.engineFrame, runtimeQualityStore.engineSwitches)
   const visibleConfigured = selectVisibleMapLinks(scene.config, mapFocusLinks.value, runtimeMapStatuses.value, engineSegmentStatusMap.value, hoverFor, retainedHopStatuses)
-  return appendUncoveredEngineMapLinks(scene.config, visibleConfigured, runtimeMapStatuses.value, runtimeQualityStore.engineFrame, hoverFor)
+  const withEngineLinks = appendUncoveredEngineMapLinks(scene.config, visibleConfigured, runtimeMapStatuses.value, runtimeQualityStore.engineFrame, hoverFor)
+  const withActiveRouteLinks = appendUncoveredActiveRouteMapLinks(scene.config, withEngineLinks.links, withEngineLinks.statuses, runtimeQualityStore.engineFrame, runtimeQualityStore.engineSwitches)
+  const referenceTimeS = pausedMission.value?.time ?? runtimeQualityStore.engineFrame?.simulationTime ?? missionPositionTime.value ?? simulationTime.value
+  return appendUncoveredLiveMessageMapLinks(scene.config, withActiveRouteLinks.links, withActiveRouteLinks.statuses, liveMessageState.value, referenceTimeS)
 })
 const mapConfiguredLinks = computed(() => visibleMapLinkView.value?.links)
 const mapConfiguredLinkStatuses = computed(() => visibleMapLinkView.value?.statuses ?? runtimeMapStatuses.value)
@@ -976,11 +979,29 @@ const engineSwitchMap = computed(() => resolveMapSwitchStates(
   runtimeQualityStore.engineSwitches,
   selectedDecisionSwitch.value,
 ))
-const hasDecisionAlertDot = computed(() => runtimeQualityStore.engineSwitches.length > 0 || runtimeQualityStore.engineAlarms.length > 0)
+const hasDecisionAlertDot = computed(() =>
+  runtimeQualityStore.engineSwitches.length > 0
+  || runtimeQualityStore.engineAlarms.length > 0
+  || runtimeQualityStore.engineCandidateDecisions.length > 0
+  || runtimeQualityStore.decisionEvents.length > 0,
+)
 function handleSelectDecisionSwitch(entry: EngineSwitchEntry | null): void {
   selectedDecisionSwitchKey.value = entry ? engineSwitchKey(entry) : null
   if (!entry) return
-  const visibleLinkIds = new Set([...mapConfiguredLinks.value.map(link => link.id), ...mapFocusLinks.value.map(link => link.id)])
+  const drawnLinks = mapConfiguredLinks.value ?? []
+  const laserHopLink = drawnLinks.find(link => link.type === 'LASER' && entry.route.nodes.some((node, idx) => {
+    const next = entry.route.nodes[idx + 1]
+    if (!next) return false
+    const fromId = node.platformId ?? node.platformName
+    const toId = next.platformId ?? next.platformName
+    return (link.sourcePlatformId === fromId && link.targetPlatformId === toId)
+      || (link.sourcePlatformId === toId && link.targetPlatformId === fromId)
+  }))
+  if (laserHopLink) {
+    requestMapFocus('link', laserHopLink.id)
+    return
+  }
+  const visibleLinkIds = new Set([...drawnLinks.map(link => link.id), ...mapFocusLinks.value.map(link => link.id)])
   const candidateLinks = [
     ...(entry.resolution?.after.linkIds ?? []),
     ...(entry.resolution?.before.linkIds ?? []),
@@ -1641,13 +1662,17 @@ function eventDescription(event: DetectionEvent | SwitchEvent): string {
       :class="{
         'situation-empty-map': !hasMapData,
         'situation-page__workspace--scene-collapsed': sceneSummaryCollapsed,
+        'situation-page__workspace--summary-decisions': activeTab === 'decisions' && !sceneSummaryCollapsed,
         'situation-page__workspace--telemetry-collapsed': telemetryPanelCollapsed,
       }"
     >
       <aside
         v-if="hasMapData"
         class="scene-summary"
-        :class="{ 'is-collapsed': sceneSummaryCollapsed }"
+        :class="{
+          'is-collapsed': sceneSummaryCollapsed,
+          'scene-summary--decisions': activeTab === 'decisions',
+        }"
         aria-label="场景配置"
         :data-collapsed="sceneSummaryCollapsed"
       >
@@ -1674,11 +1699,35 @@ function eventDescription(event: DetectionEvent | SwitchEvent): string {
             :aria-selected="activeTab === tab.key"
             :class="{ active: activeTab === tab.key }"
             @click="activeTab = tab.key"
-          >{{ tab.label }}</button>
+          ><span>{{ tab.label }}</span><i v-if="tab.key === 'decisions' && hasDecisionAlertDot" class="telemetry-tab-dot" aria-hidden="true" /></button>
         </div>
 
-        <div class="scene-summary__content" :aria-label="`${summaryTabs.find((tab) => tab.key === activeTab)?.label}摘要`">
-          <template v-if="selectedScene">
+        <div
+          class="scene-summary__content"
+          :class="{ 'scene-summary__content--decisions': activeTab === 'decisions' }"
+          :aria-label="`${summaryTabs.find((tab) => tab.key === activeTab)?.label}摘要`"
+        >
+          <div v-if="activeTab === 'decisions'" class="scene-summary__decisions" data-testid="scene-summary-decisions">
+            <EngineFramePanel
+              v-if="runtimeQualityStore.engineFrame"
+              section="decisions"
+              :ber-thresholds="selectedScene?.config.linkSettings?.linkCalc"
+              :node-platforms="mapNodes"
+              :source-label="engineSourceLabel"
+              :active-switch-key="selectedDecisionSwitch ? selectedDecisionSwitchKey : null"
+              interactive-switches
+              @select-switch="handleSelectDecisionSwitch"
+            />
+            <RuntimeLinkDecisionPanel
+              v-else-if="runtimeQualityStore.snapshot?.data.links.length || runtimeQualityStore.decisionEvents.length"
+              :statuses="runtimeStatusMap"
+              :candidates="runtimeQualityStore.routeCandidates"
+              :decisions="runtimeQualityStore.routeDecisions"
+              :events="runtimeQualityStore.decisionEvents"
+            />
+            <p v-else class="summary-empty-caption" data-testid="decisions-empty">暂无选路判定与切换明细，启动仿真后将在此展示候选路径与切换记录。</p>
+          </div>
+          <template v-else-if="selectedScene">
             <template v-if="activeTab === 'nodes'">
               <div v-for="group in savedNodeGroups" :key="group.title" class="summary-group">
                 <h3>{{ group.title }} · {{ group.platforms.length }} 个</h3>
@@ -1711,15 +1760,6 @@ function eventDescription(event: DetectionEvent | SwitchEvent): string {
                   </button>
                 </li>
               </ul>
-            </div>
-            <div v-else class="summary-group">
-              <h3>运行时序</h3>
-              <dl class="timing-list">
-                <div><dt>帧标识</dt><dd>暂无数据</dd></div>
-                <div><dt>任务 / 运行</dt><dd>{{ otherSceneRun ? '暂无数据' : `${simulationRun?.taskId} / ${simulationRun?.runId}` }}</dd></div>
-                <div><dt>仿真时刻</dt><dd>{{ otherSceneRun ? 0 : pausedMission?.time ?? missionPositionTime ?? simulationTime }} s</dd></div>
-                <div><dt>帧序号</dt><dd>暂无数据</dd></div>
-              </dl>
             </div>
           </template>
           <template v-else-if="activeTab === 'nodes'">
@@ -1807,26 +1847,6 @@ function eventDescription(event: DetectionEvent | SwitchEvent): string {
               </li>
             </ul>
             <p v-else class="summary-empty-caption">暂无干扰设备数据</p>
-          </div>
-
-          <div v-else-if="sourceState === 'FILE'" class="summary-group">
-            <h3>文件回放时序</h3>
-            <dl class="timing-list">
-              <div><dt>来源文件</dt><dd>{{ initialSnapshot?.fileName ?? '未知文件' }}</dd></div>
-              <div><dt>当前时刻</dt><dd>{{ fileTimeLabel(fileTime) }} ({{ fileTime.toFixed(1) }} s)</dd></div>
-              <div><dt>总时长</dt><dd>{{ fileTimeLabel(filePlayback.replay?.durationS ?? 0) }}</dd></div>
-              <div><dt>播放状态</dt><dd>{{ fileStatus === 'PLAYING' ? '播放中' : fileStatus === 'PAUSED' ? '已暂停' : '已就绪' }} · {{ ownsFilePlayback ? filePlayback.speed : 1 }}x</dd></div>
-            </dl>
-          </div>
-
-          <div v-else-if="frame" class="summary-group">
-            <h3>固定帧时序</h3>
-            <dl class="timing-list">
-              <div><dt>帧标识</dt><dd>{{ frame.frameId }}</dd></div>
-              <div><dt>任务 / 运行</dt><dd>{{ frame.taskId }} / {{ frame.runId }}</dd></div>
-              <div><dt>仿真时刻</dt><dd>{{ frame.simulationTime }} s</dd></div>
-              <div><dt>帧序号</dt><dd>{{ frame.sequence }}</dd></div>
-            </dl>
           </div>
         </div>
 
@@ -2022,23 +2042,6 @@ function eventDescription(event: DetectionEvent | SwitchEvent): string {
               </ol>
             </section>
           </el-tab-pane>
-          <el-tab-pane v-if="runtimeQualityStore.engineFrame || runtimeQualityStore.snapshot?.data.links.length || runtimeQualityStore.decisionEvents.length" label="选路判定" name="decisions" lazy class="telemetry-decisions-pane">
-            <template #label>
-              <span>选路判定</span><i v-if="hasDecisionAlertDot" class="telemetry-tab-dot" aria-hidden="true" />
-            </template>
-            <EngineFramePanel
-              v-if="runtimeQualityStore.engineFrame"
-              section="decisions"
-              :ber-thresholds="selectedScene?.config.linkSettings?.linkCalc"
-              :node-platforms="mapNodes"
-              :source-label="engineSourceLabel"
-              :active-switch-key="selectedDecisionSwitch ? selectedDecisionSwitchKey : null"
-              interactive-switches
-              @select-switch="handleSelectDecisionSwitch"
-            />
-            <RuntimeLinkDecisionPanel v-else :statuses="runtimeStatusMap" :candidates="runtimeQualityStore.routeCandidates"
-              :decisions="runtimeQualityStore.routeDecisions" :events="runtimeQualityStore.decisionEvents" />
-          </el-tab-pane>
         </el-tabs>
       </aside>
       <div v-if="!hasMapData" class="telemetry-empty" role="status" aria-label="态势数据加载状态" aria-live="polite">
@@ -2169,6 +2172,8 @@ function eventDescription(event: DetectionEvent | SwitchEvent): string {
 }
 .scene-summary, .telemetry-panel { position: absolute; z-index: 1100; top: .75rem; bottom: .75rem; min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--console-border); border-radius: 8px; background: rgba(8,25,39,.96); box-shadow: var(--console-shadow); transition: width .18s ease; }
 .scene-summary { left: .75rem; display: grid; width: 16rem; grid-template-rows: auto auto minmax(0, 1fr); }
+.scene-summary--decisions { width: 22.5rem; }
+.situation-page__workspace--summary-decisions { --scene-panel-clearance: 24rem; }
 .telemetry-panel { right: .75rem; display: flex; flex-direction: column; width: 22.5rem; border-color: #1e3448; background: #0f1f30; }
 .telemetry-tabs { flex: 1; min-width: 0; min-height: 0; }
 .telemetry-tabs :deep(.el-tabs__header) { flex: 0 0 auto; margin: 0; padding: 0 .65rem 0 2.45rem; }
@@ -2181,8 +2186,6 @@ function eventDescription(event: DetectionEvent | SwitchEvent): string {
 .telemetry-jammers-pane > .telemetry-section--jammer { flex: 1; min-height: 0; border-bottom: 0; }
 .telemetry-quality-pane { display: flex; flex-direction: column; height: 100%; min-height: 0; padding: .65rem; box-sizing: border-box; overflow: hidden; }
 .telemetry-quality-pane > .engine-evidence, .telemetry-quality-pane .quality-metric-panel { flex: 1; min-height: 0; height: auto; }
-.telemetry-decisions-pane { height: 100%; min-height: 0; overflow: auto; }
-.telemetry-decisions-pane > .engine-evidence { padding: .65rem; }
 .telemetry-tab-dot { display: inline-block; width: 6px; height: 6px; margin-left: 5px; border-radius: 50%; background: #f5b942; vertical-align: middle; box-shadow: 0 0 6px rgba(245, 185, 66, .65); }
 .quality-import-bar { display: flex; flex-wrap: wrap; flex: 0 0 auto; align-items: center; gap: .5rem; margin-bottom: .5rem; min-width: 0; font-size: var(--console-font-size-min); color: var(--console-text-muted); overflow-wrap: anywhere; }
 .quality-import-bar > span { flex: 1 1 8rem; min-width: 0; }
@@ -2207,11 +2210,13 @@ function eventDescription(event: DetectionEvent | SwitchEvent): string {
 .telemetry-panel .panel-heading__more { color: #4fd6ff; font-size: 12px; font-weight: 400; }
 .telemetry-panel .panel-heading__actions { display: flex; align-items: center; gap: .6rem; flex-shrink: 0; }
 .telemetry-panel .panel-heading .el-button { height: auto; padding: 0; font-size: 12px; }
-.scene-summary__tabs { display: grid; grid-template-columns: repeat(4,1fr); margin: .5rem .6rem 0; border: 1px solid var(--console-border); border-radius: 5px; overflow: hidden; }
-.scene-summary__tabs button { min-height: 1.75rem; border: 0; border-right: 1px solid var(--console-border); color: var(--console-text-muted); background: var(--console-bg-elevated); font-size: var(--console-font-size-min); cursor: pointer; }
+.scene-summary__tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.45fr); margin: .5rem .6rem 0; border: 1px solid var(--console-border); border-radius: 5px; overflow: hidden; }
+.scene-summary__tabs button { display: inline-flex; min-height: 1.75rem; align-items: center; justify-content: center; padding: 0 4px; border: 0; border-right: 1px solid var(--console-border); color: var(--console-text-muted); background: var(--console-bg-elevated); font-size: var(--console-font-size-min); white-space: nowrap; cursor: pointer; }
 .scene-summary__tabs button:last-child { border-right: 0; }
 .scene-summary__tabs button.active { color: var(--console-cyan); background: rgba(66,216,255,.1); }
 .scene-summary__content { min-height: 0; overflow-y: auto; padding: .5rem .6rem; }
+.scene-summary__content--decisions { padding: .55rem .65rem; }
+.scene-summary__decisions { min-width: 0; }
 .summary-empty-caption { margin: 0; padding: .6rem .85rem; color: var(--console-text-muted); font-size: var(--console-font-size-min); }
 .summary-group + .summary-group { margin-top: .55rem; }
 .summary-group h3 { margin: 0 0 .3rem; color: var(--console-text-muted); font-size: var(--console-font-size-min); font-weight: 600; }
@@ -2223,10 +2228,6 @@ function eventDescription(event: DetectionEvent | SwitchEvent): string {
 .scene-summary__tabs button:disabled { opacity: .45; cursor: not-allowed; }
 .summary-focus-button:focus-visible { outline: 1px solid var(--console-cyan); outline-offset: -1px; background: rgba(66,216,255,.1); }
 .summary-group li small { color: var(--console-text-muted); font-family: Consolas,monospace; font-size: var(--console-font-size-min); }
-.timing-list { display: grid; gap: .3rem; margin: 0; }
-.timing-list div { display: grid; gap: .12rem; padding: .4rem; background: rgba(16,40,58,.48); }
-.timing-list dt { color: var(--console-text-muted); font-size: var(--console-font-size-min); }
-.timing-list dd { margin: 0; font-family: Consolas,monospace; font-size: var(--console-font-size-min); }
 .situation-center { position: relative; display: grid; width: 100%; height: 100%; min-width: 0; min-height: 0; grid-template-rows: minmax(0,1fr); }
 .situation-center :deep(.offline-map__layer-status) { display: flex; flex: 0 0 100%; flex-wrap: wrap; justify-content: flex-end; gap: .25rem; }
 .offline-map__engine-source { color: var(--console-text-muted); font-size: var(--console-font-size-min); }
@@ -2290,13 +2291,17 @@ function eventDescription(event: DetectionEvent | SwitchEvent): string {
 .scene-summary .node-jammer-count{ position: absolute;  top:9px; left:62px; color: var(--console-cyan); font-size: var(--console-font-size-min);}
 @media (max-width: 1500px) {
   .situation-page__workspace { --scene-panel-clearance: 15.5rem; --telemetry-panel-clearance: 21.5rem; }
+  .situation-page__workspace--summary-decisions { --scene-panel-clearance: 21.5rem; }
   .scene-summary { width: 14rem; }
+  .scene-summary--decisions { width: 20rem; }
   .telemetry-panel { width: 20rem; }
   .situation-footer { gap: .65rem; }
 }
 @media (max-width: 1100px) {
   .situation-page__workspace { --scene-panel-clearance: 13.5rem; --telemetry-panel-clearance: 19.5rem; }
+  .situation-page__workspace--summary-decisions { --scene-panel-clearance: 19.5rem; }
   .scene-summary { width: 12rem; }
+  .scene-summary--decisions { width: 18rem; }
   .telemetry-panel { width: 18rem; }
   .situation-footer__sequence { display: none; }
 }

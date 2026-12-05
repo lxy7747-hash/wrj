@@ -4,7 +4,7 @@ import type {
   UiLinkStatus,
 } from '../../contracts/domain-models'
 import { createEngineLinkHoverLookup } from '../situation/engine-link-hover'
-import { appendUncoveredEngineMapLinks, resolveEngineFrameConfiguredLinks, selectMapFocusLinks, selectVisibleMapLinks, type SituationMapLink, type EngineConfiguredLinkStatus } from '../situation/engine-link-statuses'
+import { appendUncoveredActiveRouteMapLinks, appendUncoveredEngineMapLinks, appendUncoveredLiveMessageMapLinks, resolveEngineFrameConfiguredLinks, selectMapFocusLinks, selectVisibleMapLinks, type SituationMapLink, type EngineConfiguredLinkStatus } from '../situation/engine-link-statuses'
 import { resolveMapSwitchStates, resolveRetainedOutageDetails, resolveRetainedOutageHopStatuses, resolveRetainedOutageStatuses, type ConfiguredLinkSwitchState, type RetainedOutageDetail } from '../situation/engine-route-highlights'
 import { selectFileMessageLinks, type FileMessageLink } from '../situation/file-message-links'
 import { platformMapSide, type SituationMapNode } from '../situation/initial-nodes'
@@ -80,6 +80,7 @@ export function selectReplayMapNodes(
 export function selectReplayConfiguredLinks(
   sceneConfig: ReplayMapConfig,
   engineHistory: EngineReplaySnapshot,
+  replayMessageLinks?: readonly FileMessageLink[],
 ): ReplayConfiguredLinkView {
   const focusLinks = selectMapFocusLinks(sceneConfig)
   const frame: EngineFrameSnapshot | null = engineHistory.engineFrame
@@ -104,12 +105,29 @@ export function selectReplayConfiguredLinks(
   }
   const retainedHopStatuses = resolveRetainedOutageHopStatuses(frame, engineHistory.engineSwitches)
   const hoverFor = createEngineLinkHoverLookup(frame, engineHistory.engineSwitches.map(item => item.route))
-  const visible = appendUncoveredEngineMapLinks(
+  const withEngineLinks = appendUncoveredEngineMapLinks(
     sceneConfig,
     selectVisibleMapLinks(sceneConfig, focusLinks, statuses, segmentStatuses, hoverFor, retainedHopStatuses),
     statuses,
     frame,
     hoverFor,
+  )
+  const withActiveRouteLinks = appendUncoveredActiveRouteMapLinks(
+    sceneConfig,
+    withEngineLinks.links,
+    withEngineLinks.statuses,
+    frame,
+    engineHistory.engineSwitches,
+  )
+  const replayMessageLanes = replayMessageLinks?.length
+    ? selectReplayLiveMessageFlows(replayMessageLinks, frame.simulationTime, 1, false)
+    : []
+  const visible = appendUncoveredLiveMessageMapLinks(
+    sceneConfig,
+    withActiveRouteLinks.links,
+    withActiveRouteLinks.statuses,
+    replayMessageLanes.length ? { lanes: replayMessageLanes, latestSimTime: frame.simulationTime } : null,
+    frame.simulationTime,
   )
   const switches = resolveMapSwitchStates(frame, engineHistory.engineSwitches)
 

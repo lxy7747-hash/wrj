@@ -2,6 +2,8 @@ import type { EngineFrameSnapshot, EngineLinkSegment, Link, LinkType, Platform, 
 import { linkStatusWithBer, type BerThresholds } from '../scenarios/link-calc-defaults'
 import { isConfiguredLinkEnabled, readLinkSettings } from '../scenarios/link-settings'
 import type { createEngineLinkHoverLookup, EngineLinkHover } from './engine-link-hover'
+import { deriveActiveEngineRoutes, type EngineSwitchEntry } from './engine-route-highlights'
+import type { LiveMessageFlowLane, LiveMessageState } from './live-message-flows'
 import { formatEngineSegmentError, isBeyondLineOfSightError } from '../reports/engine-segment-details'
 export { formatEngineSegmentError, isBeyondLineOfSightError }
 
@@ -368,6 +370,209 @@ export function appendUncoveredEngineMapLinks(
       hover: hoverFor(hoverLookupId, [sourceId, targetId]),
     })
     statuses.set(id, status)
+  }
+
+  return { links, statuses }
+}
+
+/**
+ * 补齐当前生效路由（initRouting + switches）中已切入但未被 link_calc.links 上报的激光跳段
+ * （LinkCalcManager 在切至机间 lazer_link 转发时仅上报路由节点而不单独推送激光段质量）。
+ * 若场景已预配对应激光链路则直接复用该配置链路，否则生成动态激光链路，供态势与历史回放地图统一展示。
+ */
+export function appendUncoveredActiveRouteMapLinks(
+  config: Pick<ScenarioConfig, 'platforms' | 'linkSettings'> & Partial<Pick<ScenarioConfig, 'links'>>,
+  visibleLinks: readonly SituationMapLink[],
+  visibleStatuses: ReadonlyMap<string, UiLinkStatus>,
+  engineFrame: EngineFrameSnapshot | null | undefined,
+  engineSwitches: readonly EngineSwitchEntry[],
+): { links: SituationMapLink[]; statuses: Map<string, UiLinkStatus> } {
+  const links = [...visibleLinks]
+  const statuses = new Map(visibleStatuses)
+  if (!engineFrame && engineSwitches.length === 0) return { links, statuses }
+
+  const activeRoutes = deriveActiveEngineRoutes(engineFrame?.initRouting ?? [], engineSwitches)
+  if (!activeRoutes.length) return { links, statuses }
+
+  const settings = readLinkSettings(config)
+  const platformsById = new Map(config.platforms.map(platform => [platform.id, platform]))
+  const coveredHops = new Set<string>()
+  const usedIds = new Set(links.map(link => link.id))
+
+  for (const link of links) {
+    const band = link.type === 'DATALINK' ? (link.band ?? 'C') : undefined
+    const relayId = link.relayPlatformId
+    if (relayId && platformsById.has(relayId) && relayId !== link.sourcePlatformId && relayId !== link.targetPlatformId) {
+      coveredHops.add(directedHopKey(link.sourcePlatformId, relayId, link.type, band))
+      coveredHops.add(directedHopKey(relayId, link.targetPlatformId, link.type, band))
+    } else {
+      coveredHops.add(directedHopKey(link.sourcePlatformId, link.targetPlatformId, link.type, band))
+    }
+  }
+
+  const configuredLaserLinks = (config.links ?? []).filter(
+    link => link.type === 'LASER' && isConfiguredLinkEnabled(link, settings, config.platforms),
+  )
+  const thresholds = config.linkSettings?.linkCalc
+
+  for (const active of activeRoutes) {
+    const nodes = active.currentRoute.nodes
+    for (let i = 0; i < nodes.length - 1; i += 1) {
+      const from = nodes[i]!
+      const to = nodes[i + 1]!
+      const sourceId = from.platformId ?? from.platformName
+      const targetId = to.platformId ?? to.platformName
+      if (!sourceId || !targetId || sourceId === targetId) continue
+      if (!platformsById.has(sourceId) || !platformsById.has(targetId)) continue
+      const medium = inferEngineSegmentMedium(from.outPort, to.inPort)
+      if (medium?.type !== 'LASER') continue
+      const key = directedHopKey(sourceId, targetId, 'LASER')
+      if (coveredHops.has(key)) continue
+      coveredHops.add(key)
+
+      const matchedConfigured = configuredLaserLinks.find(
+        link => link.sourcePlatformId === sourceId && link.targetPlatformId === targetId && !usedIds.has(link.id),
+      ) ?? configuredLaserLinks.find(
+        link => ((link.sourcePlatformId === sourceId && link.targetPlatformId === targetId)
+          || (link.sourcePlatformId === targetId && link.targetPlatformId === sourceId))
+          && !usedIds.has(link.id),
+      )
+
+      if (matchedConfigured) {
+        usedIds.add(matchedConfigured.id)
+        links.push({
+          ...matchedConfigured,
+          sourcePlatformId: sourceId,
+          targetPlatformId: targetId,
+          direction: active.currentRoute.direction,
+          enabled: true,
+        })
+        statuses.set(matchedConfigured.id, 'UP')
+        continue
+      }
+
+      const baseId = `active-route:${sourceId}:${from.outPort ?? 'lazer_link'}:${targetId}:${to.inPort ?? 'lazer_link'}`
+      let id = baseId
+      let suffix = 1
+      while (usedIds.has(id)) {
+        suffix += 1
+        id = `${baseId}#${suffix}`
+      }
+      usedIds.add(id)
+      links.push({
+        id,
+        type: 'LASER',
+        direction: active.currentRoute.direction,
+        sourcePlatformId: sourceId,
+        targetPlatformId: targetId,
+        relayPlatformId: null,
+        frequency: 0,
+        bandwidth: 0,
+        txPower: 0,
+        antennaGain: { tx: 0, rx: 0 },
+        modulation: 'QPSK',
+        berThreshold: thresholds?.emergencyThreshold ?? 1e-5,
+        dataRate: 0,
+        enabled: true,
+        displayLabel: '动态激光转发',
+      })
+      statuses.set(id, 'UP')
+    }
+  }
+
+  return { links, statuses }
+}
+
+const LIVE_MESSAGE_LINK_ACTIVE_WINDOW_S = 15
+
+/**
+ * 补齐实时事件日志（scenario_events.csv）中近窗真实投递、但尚未被预配链路或引擎质量段覆盖的跳段
+ * （例如场景未预配机间激光段或 WebSocket 未单独推送该段质量时的 `mission_uav_05 → mission_uav_03` 激光转发），
+ * 使 2D 态势地图连线、右侧链路表与实时流向脉冲保持一致。
+ */
+export function appendUncoveredLiveMessageMapLinks(
+  config: Pick<ScenarioConfig, 'platforms' | 'linkSettings'>,
+  visibleLinks: readonly SituationMapLink[],
+  visibleStatuses: ReadonlyMap<string, UiLinkStatus>,
+  liveMessageState: Pick<LiveMessageState, 'lanes' | 'latestSimTime'> | null | undefined,
+  referenceTimeS?: number | null,
+  activeWindowS = LIVE_MESSAGE_LINK_ACTIVE_WINDOW_S,
+): { links: SituationMapLink[]; statuses: Map<string, UiLinkStatus> } {
+  const links = [...visibleLinks]
+  const statuses = new Map(visibleStatuses)
+  if (!liveMessageState?.lanes.length) return { links, statuses }
+
+  const rawRefTime = liveMessageState.latestSimTime ?? referenceTimeS ?? null
+  const refTime = typeof rawRefTime === 'number' && Number.isFinite(rawRefTime) ? rawRefTime : null
+  const platformsById = new Map(config.platforms.map(platform => [platform.id, platform]))
+  const coveredHops = new Set<string>()
+  const usedIds = new Set(links.map(link => link.id))
+
+  for (const link of links) {
+    const band = link.type === 'DATALINK' ? (link.band ?? 'C') : undefined
+    const relayId = link.relayPlatformId
+    if (relayId && platformsById.has(relayId) && relayId !== link.sourcePlatformId && relayId !== link.targetPlatformId) {
+      coveredHops.add(directedHopKey(link.sourcePlatformId, relayId, link.type, band))
+      coveredHops.add(directedHopKey(relayId, link.targetPlatformId, link.type, band))
+    } else {
+      coveredHops.add(directedHopKey(link.sourcePlatformId, link.targetPlatformId, link.type, band))
+    }
+  }
+
+  const latestByHop = new Map<string, { lane: LiveMessageFlowLane; band?: 'C' | 'L' }>()
+  for (const lane of liveMessageState.lanes) {
+    if (lane.sourcePlatformId === lane.targetPlatformId) continue
+    if (!platformsById.has(lane.sourcePlatformId) || !platformsById.has(lane.targetPlatformId)) continue
+    if (refTime !== null && (lane.firstTimeS > refTime || refTime - lane.lastTimeS > activeWindowS)) continue
+    const inferred = inferEngineSegmentMedium(lane.sourceDeviceId, lane.targetDeviceId)
+    const band = lane.type === 'DATALINK' ? (inferred?.band ?? 'C') : undefined
+    const key = directedHopKey(lane.sourcePlatformId, lane.targetPlatformId, lane.type, band)
+    if (coveredHops.has(key)) continue
+    const existing = latestByHop.get(key)
+    if (!existing || lane.lastTimeS >= existing.lane.lastTimeS) {
+      latestByHop.set(key, { lane, band })
+    }
+  }
+
+  const thresholds = config.linkSettings?.linkCalc
+  for (const { lane, band } of latestByHop.values()) {
+    const baseId = `live-message:${lane.sourcePlatformId}:${lane.sourceDeviceId}:${lane.targetPlatformId}:${lane.targetDeviceId}`
+    let id = baseId
+    let suffix = 1
+    while (usedIds.has(id)) {
+      suffix += 1
+      id = `${baseId}#${suffix}`
+    }
+    usedIds.add(id)
+
+    const direction = lane.direction ?? inferEngineSegmentDirection(
+      {
+        sourcePlatformId: lane.sourcePlatformId,
+        targetPlatformId: lane.targetPlatformId,
+        sourcePort: lane.sourceDeviceId,
+        targetPort: lane.targetDeviceId,
+      },
+      platformsById,
+    )
+    links.push({
+      id,
+      type: lane.type,
+      ...(lane.type === 'DATALINK' && band ? { band } : {}),
+      direction,
+      sourcePlatformId: lane.sourcePlatformId,
+      targetPlatformId: lane.targetPlatformId,
+      relayPlatformId: null,
+      frequency: 0,
+      bandwidth: 0,
+      txPower: 0,
+      antennaGain: { tx: 0, rx: 0 },
+      modulation: 'QPSK',
+      berThreshold: thresholds?.emergencyThreshold ?? 1e-5,
+      dataRate: 0,
+      enabled: true,
+      displayLabel: '动态转发链路',
+    })
+    statuses.set(id, 'UP')
   }
 
   return { links, statuses }

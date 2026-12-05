@@ -404,8 +404,11 @@ describe('态势主界面', () => {
     const losses = panel.get<HTMLDetailsElement>('.quality-card-details')
     expect(losses.get('summary').text()).toBe('分项损耗')
     expect(losses.element.open).toBe(false)
-    await tab('选路判定').trigger('click'); await flushPromises()
-    const decisions = wrapper.get('[data-testid="engine-decisions"]')
+    expect(wrapper.get('.telemetry-panel').findAll('.el-tabs__item').map(t => t.text())).not.toContain('选路判定')
+    const leftDecisionTab = wrapper.get('.scene-summary').findAll('[role="tab"]').find(t => t.text().includes('选路判定'))!
+    await leftDecisionTab.trigger('click'); await flushPromises()
+    expect(wrapper.get('.scene-summary').classes()).toContain('scene-summary--decisions')
+    const decisions = wrapper.get('.scene-summary [data-testid="engine-decisions"]')
     for (const label of ['当前生效路由', '初始热链', '切换记录', '旧路径', '新路径', '链路劣化切换', '告警']) expect(decisions.text()).toContain(label)
     expect(decisions.find('.engine-evidence__source').exists()).toBe(false)
     finishLoad(successResponse(null)); await flushPromises()
@@ -2426,7 +2429,7 @@ describe('态势主界面', () => {
     ])
   })
 
-  it('文件模式下左右抽屉完整展示链路、干扰与时序，支持切页定位与同帧事件联动', async () => {
+  it('文件模式下左右抽屉完整展示链路、干扰与选路判定，支持切页定位与同帧事件联动', async () => {
     const initial = structuredClone(INITIAL_NODES)
     initial.nodes[0]!.name = '指挥节点A'
     initial.nodes[1]!.name = '干扰平台B'
@@ -2459,10 +2462,10 @@ describe('态势主界面', () => {
     expect(wrapper.get('.scene-summary').text()).toContain('机载干扰设备')
     expect(wrapper.get('.scene-summary').text()).toContain('活动')
 
-    // 4. 切换至时序 Tab，展示文件回放时序
+    // 4. 切换至选路判定 Tab，左侧框展示选路判定区域与空态提示
     await tabs[3]!.trigger('click')
-    expect(wrapper.get('.scene-summary').text()).toContain('文件回放时序')
-    expect(wrapper.get('.scene-summary').text()).toContain('sample.csv')
+    expect(wrapper.get('.scene-summary').classes()).toContain('scene-summary--decisions')
+    expect(wrapper.get('.scene-summary [data-testid="decisions-empty"]').text()).toContain('暂无选路判定与切换明细')
 
     // 5. 右侧面板展示全链路状态、干扰卡片与同帧事件
     const panel = wrapper.get('.telemetry-panel')
@@ -3051,7 +3054,7 @@ describe('态势主界面', () => {
     expect(document.querySelector('[data-testid="selected-node-dialog"]')?.textContent).toContain('暂无运行数据')
     expect(wrapper.find('.saved-scene__config').exists()).toBe(false)
     expect(wrapper.get('.situation-page__workspace .situation-center').find('[data-testid="saved-scene-preview"]').exists()).toBe(true)
-    expect(summary.findAll('[role="tab"]').map(tab => tab.text())).toEqual(['节点', '链路', '干扰', '时序'])
+    expect(summary.findAll('[role="tab"]').map(tab => tab.text())).toEqual(['节点', '链路', '干扰', '选路判定'])
     await summary.findAll('[role="tab"]')[1]!.trigger('click')
     const mwLink = config.links.find(link => link.id === 'L-MW-01')!
     const linkButton = summary.get('[data-testid="focus-link-L-MW-01"]')
@@ -3110,9 +3113,8 @@ describe('态势主界面', () => {
     await summary.get(`[data-testid="focus-interference-${config.jammers[0]!.id}"]`).trigger('click')
     expect(mapControllerMock.controller.focusTarget).toHaveBeenLastCalledWith({ kind: 'node', targetId: config.jammers[0]!.platformId })
     await summary.findAll('[role="tab"]')[3]!.trigger('click')
-    expect(summary.text()).toContain('运行时序')
-    expect(summary.findAll('dt').map(item => item.text())).toEqual(['帧标识', '任务 / 运行', '仿真时刻', '帧序号'])
-    expect(summary.text()).toContain('暂无数据')
+    expect(summary.classes()).toContain('scene-summary--decisions')
+    expect(summary.get('[data-testid="decisions-empty"]').text()).toContain('暂无选路判定与切换明细')
     expect(summary.text()).not.toContain('F-00042')
     await summary.get('[data-testid="toggle-scene-summary"]').trigger('click')
     expect(summary.attributes('data-collapsed')).toBe('true')

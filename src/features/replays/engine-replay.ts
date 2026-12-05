@@ -1,5 +1,5 @@
-import type { EngineFrameSnapshot, Link } from '../../contracts/domain-models'
-import { isEngineFrameId, isEngineFrameSnapshot, isEngineLinkSegment } from '../data-exchange/engine-frame-snapshot'
+import type { EngineCandidatePathDecision, EngineFrameSnapshot, Link } from '../../contracts/domain-models'
+import { isEngineCandidatePathDecision, isEngineFrameId, isEngineFrameSnapshot, isEngineLinkSegment } from '../data-exchange/engine-frame-snapshot'
 import type { EngineLinkPreSwitchSnapshot, EngineRouteResolution, EngineSwitchEntry } from '../situation/engine-route-highlights'
 
 export type EngineReplayTimelineMarkerKind = 'DETECTION' | 'JAMMING' | 'ALARM' | 'SWITCH'
@@ -21,6 +21,7 @@ export interface EngineReplayEvidence {
   engineEvents: FrameItem<{ event: EngineFrameSnapshot['events'][number] }>[]
   engineSwitches: EngineSwitchEntry[]
   engineAlarms: FrameItem<{ alarm: EngineFrameSnapshot['routing']['alarms'][number] }>[]
+  engineCandidateDecisions?: FrameItem<{ decision: EngineCandidatePathDecision }>[]
 }
 export interface EngineReplaySnapshot extends EngineReplayEvidence {
   runId: string
@@ -102,9 +103,15 @@ export function isEngineReplaySnapshot(value: unknown): value is EngineReplaySna
   // Reuse the frame's nested payload validation for historical event rows.
   return isEngineFrameSnapshot({ ...v.engineFrame, events: v.engineEvents.map(item => item.event),
     routing: { switches: v.engineSwitches.map(item => item.route), alarms: v.engineAlarms.map(item => item.alarm) } })
-    && v.engineSwitches.every(({ route, resolution, beforeSnapshots }) => (
+    && v.engineSwitches.every(({ route, resolution, beforeSnapshots, candidateDecision }) => (
       (resolution === undefined || (
         isRouteResolution(resolution?.before, route.oldNodes.length) && isRouteResolution(resolution?.after, route.nodes.length)))
       && isPreSwitchSnapshots(beforeSnapshots, v.time)
+      && (candidateDecision === undefined || isEngineCandidatePathDecision(candidateDecision))
+    ))
+    && (v.engineCandidateDecisions === undefined || (
+      Array.isArray(v.engineCandidateDecisions)
+      && v.engineCandidateDecisions.length <= 200
+      && v.engineCandidateDecisions.every(item => item && isEngineFrameId(item.frameId) && number(item.simulationTime) && item.simulationTime <= v.time && isEngineCandidatePathDecision(item.decision))
     ))
 }

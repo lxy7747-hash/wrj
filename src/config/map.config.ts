@@ -65,6 +65,10 @@ export const MAP_CONFIG = {
     uavClusterMax: 10,
     /** 点击链路定位时的最高缩放级别，高于无人机聚合上限以便展开查看目标链路与端点。 */
     linkFocusMax: 13,
+    /** 短距机间链路（如编队内激光转发）定位时允许放大的最高缩放级别，避免机图标遮挡短线段。 */
+    shortLinkFocusMax: 15,
+    /** 判定为短距链路的端点跨度上限（米）。 */
+    shortLinkSpanMeters: 5000,
   },
   /** 任务区域的西南、东北边界；Leaflet 坐标顺序为 [纬度, 经度]。 */
   taskBounds: [[21.8, 117.0], [26.4, 123.0]],

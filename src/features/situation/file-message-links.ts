@@ -117,7 +117,7 @@ export const FILE_MESSAGE_TYPE_LABELS: Readonly<Record<string, string>> = {
 export const COMMUNICATION_PORT_LABELS: Readonly<Record<string, string>> = {
   sat_link: '卫通', sat_link_a: '卫通 A（前向）', sat_link_b: '卫通 B（返向）',
   microwave_link: '微波', c_band_uplink: 'C 波段上行', c_band_downlink: 'C 波段下行',
-  l_band_uplink: 'L 波段上行', l_band_downlink: 'L 波段下行', fiber_link: '光纤', lazer_link: '激光通信',
+  l_band_uplink: 'L 波段上行', l_band_downlink: 'L 波段下行', fiber_link: '光纤', lazer_link: '激光通信', laser_link: '激光通信',
 }
 
 export function formatMessageTypeLabel(messageType: string): string {

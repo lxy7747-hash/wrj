@@ -53,7 +53,7 @@ const mapFrame = computed(() => useSceneSituationMode.value ? engineHistory.valu
 const mapTimeS = computed(() => mapFrame.value?.simulationTime ?? currentTimeS.value)
 const mapNodes = computed(() => selectReplayMapNodes(localSnapshot.value, scenarioConfig.value, mapTimeS.value))
 const sceneLinkView = computed(() => (useSceneSituationMode.value && scenarioConfig.value && engineHistory.value
-  ? selectReplayConfiguredLinks(scenarioConfig.value, engineHistory.value)
+  ? selectReplayConfiguredLinks(scenarioConfig.value, engineHistory.value, localSnapshot.value?.initial.messageLinks)
   : null))
 // 传入空数组仍使用场景图层，缺帧时不能把累计投递画成当前链路。
 const mapConfiguredLinks = computed(() => useSceneSituationMode.value ? sceneLinkView.value?.configuredLinks ?? [] : undefined)
@@ -74,7 +74,20 @@ const configuredLinkSwitches = computed(() => {
 function handleSelectDecisionSwitch(entry: EngineSwitchEntry | null): void {
   selectedDecisionSwitchKey.value = entry ? engineSwitchKey(entry) : null
   if (!entry) return
-  const visibleLinkIds = new Set([...(mapConfiguredLinks.value ?? []).map(link => link.id), ...mapFocusLinks.value.map(link => link.id)])
+  const drawnLinks = mapConfiguredLinks.value ?? []
+  const laserHopLink = drawnLinks.find(link => link.type === 'LASER' && entry.route.nodes.some((node, idx) => {
+    const next = entry.route.nodes[idx + 1]
+    if (!next) return false
+    const fromId = node.platformId ?? node.platformName
+    const toId = next.platformId ?? next.platformName
+    return (link.sourcePlatformId === fromId && link.targetPlatformId === toId)
+      || (link.sourcePlatformId === toId && link.targetPlatformId === fromId)
+  }))
+  if (laserHopLink) {
+    focusTarget.value = { kind: 'link', targetId: laserHopLink.id }
+    return
+  }
+  const visibleLinkIds = new Set([...drawnLinks.map(link => link.id), ...mapFocusLinks.value.map(link => link.id)])
   const candidateLinks = [
     ...(entry.resolution?.after.linkIds ?? []),
     ...(entry.resolution?.before.linkIds ?? []),

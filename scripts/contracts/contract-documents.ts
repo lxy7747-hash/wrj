@@ -368,6 +368,7 @@ const EXPECTED_OPENAPI_ERROR_STATUSES = Object.freeze({
 const EXPECTED_COMPONENT_SCHEMA_LITERALS = Object.freeze([
   ["#/components/schemas/EngineRoute/properties/direction/enum", ["FORWARD","REVERSE"]],
   ["#/components/schemas/EngineRouteSwitch/properties/direction/enum", ["FORWARD","REVERSE"]],
+  ["#/components/schemas/EngineCandidatePathDecision/properties/direction/enum", ["FORWARD","REVERSE"]],
   ["#/components/schemas/EngineLinkSegment/properties/status/enum", ["UP","DEGRADED","DOWN","UNKNOWN"]],
   ["#/components/schemas/EngineJammer/properties/actions/items/properties/mode/enum", ["BARRAGE","SPOT","SWEEP",null]],
   ["#/components/schemas/EngineJammer/properties/freqBands/items/properties/mode/enum", ["BARRAGE","SPOT","SWEEP",null]],
