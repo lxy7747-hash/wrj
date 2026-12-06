@@ -61,21 +61,21 @@ describe('链路与业务编辑器的即时字段校验', () => {
     wrapper.unmount()
   })
 
-  it('嵌入业务将 business. 字段路径映射为对应输入框的警告', async () => {
+  it.each([false, true])('新增或编辑链路只展示并提交链路段字段（编辑=%s）', async editing => {
     const config = scenario()
     const wrapper = mount(LinkEditorDialog, {
       props: {
-        modelValue: true, link: structuredClone(config.links[0]!) as Link, demand: structuredClone(config.informationDemand[0]!) as InformationDemand,
-        editing: true, error: '', pending: false, locked: false, platforms: config.platforms as Platform[], linkTypeOptions,
+        modelValue: true, link: structuredClone(config.links[0]!) as Link,
+        editing, error: '', pending: false, locked: false, platforms: config.platforms as Platform[], linkTypeOptions,
         linkDirectionLabels: { FORWARD: '前向', REVERSE: '返向' }, minimumStep: 0.001,
-        validate: () => [{ severity: 'WARNING', code: 'BUSINESS_RATE', message: '业务速率接近链路上限', fieldPath: 'business.minDataRateMbps' }],
       },
       global: { plugins: [ElementPlus], stubs: { ElDialog: dialogStub } },
     })
 
     await flushPromises()
-    await waitForFormError()
-    expect(wrapper.text()).toContain('警告：业务速率接近链路上限')
+    expect(wrapper.text()).not.toMatch(/业务参数|信息类型|单报文信息量|传输频次/)
+    await wrapper.get('[data-testid="apply-link"]').trigger('click')
+    expect(wrapper.emitted('apply')?.[0]).toEqual([expect.objectContaining({ id: config.links[0]!.id })])
     wrapper.unmount()
   })
 

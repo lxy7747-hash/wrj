@@ -74,6 +74,21 @@ describe('新模板通信参数', () => {
     }
   })
 
+  it.each(['ScenarioConfig', 'ScenarioConfigWrite', 'ScenarioImportConfig'])('%s 接受显式热链业务和历史业务，拒绝两者都为空', schemaName => {
+    const validate = templateSchema(schemaName)
+    const candidate = createTemplateScenario().config
+    expect(validate(candidate)).toBe(true)
+    candidate.informationDemand = []
+    const link = candidate.links.find(item => item.direction === 'FORWARD')!
+    const hotLinks = { forward: [[link.id]], reverse: [] }
+    candidate.linkSettings = { ...candidate.linkSettings!, hotLinks }
+    expect(validate(candidate)).toBe(false)
+    candidate.linkSettings.hotLinks = { ...hotLinks, forwardParams: [null] }
+    expect(validate(candidate)).toBe(false)
+    candidate.linkSettings.hotLinks = { ...hotLinks, forwardParams: [{ traffics: [{ trafficType: 'kForwardTarget' }] }] }
+    expect(validate(candidate)).toBe(true)
+  })
+
   it('模板对照场景是完整的正向写入样例，并由冻结 ScenarioConfigWrite schema 接受', () => {
     const draft = createTemplateScenario()
     expect(inspectScenarioConfig(draft.config, 'write').result).toMatchObject({ valid: true, errors: [] })
@@ -448,13 +463,6 @@ it('deriveCommPortsFromLinks 自动推导激活端口，校验跳过已禁用链
     modulation: 'QPSK',
     berThreshold: 1e-6,
     enabled: true,
-  }, {
-    ...config.informationDemand[0]!,
-    id: 'DEMAND-MW-1',
-    linkId: 'mw_1',
-    sourcePlatformId: 'rear_comm_vehicle',
-    destinationPlatformIds: ['mission_uav_02'],
-    direction: 'REVERSE',
   })
   expect(Object.keys(config.deviceParameters.commPorts!.MISSION_UAV_PLATFORM!)).toContain('microwave_link')
 })

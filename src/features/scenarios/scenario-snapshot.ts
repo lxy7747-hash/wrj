@@ -51,6 +51,75 @@ export function scenarioSnapshotId(value: unknown): string | undefined {
   return typeof snapshot.config.scenario.id === 'string' ? snapshot.config.scenario.id : undefined
 }
 
+/** 只为存在多条激光链路的文件生成预览。选择作用于导入副本，原快照仍可重新选择或取消。 */
+export function previewLaserLinkImport(value: unknown) {
+  const snapshot = parseScenarioSnapshot(value)
+  const config = snapshot?.config
+  if (!snapshot || !isRecord(value) || !isRecord(config) || !Array.isArray(config.links)) return
+  const links: unknown[] = config.links
+  const lasers = links.filter((link): link is Record<string, unknown> => isRecord(link) && link.type === 'LASER')
+  if (lasers.length <= 1) return
+  const ids = new Set<string>()
+  for (const link of links) {
+    if (!isRecord(link) || typeof link.id !== 'string' || !link.id.trim() || ids.has(link.id)) {
+      throw new Error('链路编号缺失或重复，无法区分要保留的激光链路。请检查 JSON 中的 links。')
+    }
+    ids.add(link.id)
+  }
+  const names = new Map((Array.isArray(config.platforms) ? config.platforms.filter(isRecord) : []).map(p => [p.id, p.name]))
+  const endpoint = (id: unknown) => {
+    if (typeof id !== 'string' || !id) return '未填写端点'
+    const name = names.get(id)
+    return typeof name === 'string' && name && name !== id ? `${name}（${id}）` : id
+  }
+  const options = lasers.map(link => ({ id: link.id as string,
+    label: `${link.id} · ${endpoint(link.sourcePlatformId)} → ${endpoint(link.targetPlatformId)}` }))
+
+  const select = (keepId: string) => {
+    if (!options.some(option => option.id === keepId)) return
+    const removed = new Set(options.map(option => option.id).filter(id => id !== keepId))
+    const discarded = (id: unknown) => typeof id === 'string' && removed.has(id)
+    const next: Record<string, unknown> = { ...config, links: links.filter(link => !isRecord(link) || !discarded(link.id)) }
+    if (Array.isArray(config.platforms)) {
+      next.platforms = config.platforms.map(p => isRecord(p) && Array.isArray(p.linkIds)
+        ? { ...p, linkIds: p.linkIds.filter(id => !discarded(id)) } : p)
+    }
+    const detachedDemands: string[] = []
+    if (Array.isArray(config.informationDemand)) {
+      next.informationDemand = config.informationDemand.map(demand => {
+        if (!isRecord(demand) || !discarded(demand.linkId)) return demand
+        const copy = { ...demand }
+        delete copy.linkId
+        detachedDemands.push(String(demand.id))
+        return copy
+      })
+    }
+    const affectedChains: string[] = []
+    const settings = config.linkSettings
+    if (isRecord(settings) && isRecord(settings.hotLinks)) {
+      const hotLinks = { ...settings.hotLinks }
+      for (const direction of ['forward', 'reverse'] as const) {
+        const chains = hotLinks[direction]
+        if (!Array.isArray(chains)) continue
+        const removedIndices = new Set<number>()
+        chains.forEach((chain, i) => {
+          if (Array.isArray(chain) && chain.some(discarded)) {
+            removedIndices.add(i)
+            affectedChains.push(`${direction === 'forward' ? '前向' : '返向'}热链 ${i + 1}（${chain.join(' → ')}）`)
+          }
+        })
+        if (!removedIndices.size) continue
+        hotLinks[direction] = chains.filter((_, i) => !removedIndices.has(i))
+        const params = hotLinks[`${direction}Params`]
+        if (Array.isArray(params)) hotLinks[`${direction}Params`] = params.filter((_, i) => !removedIndices.has(i))
+      }
+      next.linkSettings = { ...settings, hotLinks }
+    }
+    return { value: snapshot.versioned ? { ...value, config: next } : next, detachedDemands, affectedChains }
+  }
+  return { options, select }
+}
+
 /** 比较文件与导入结果，提示已跳过的神通卫星及旧版纯配置补齐的运动字段。 */
 export function scenarioImportMigrationNotes(rawValue: unknown, imported: Pick<ScenarioDraft, 'config'>): string[] {
   const snapshot = parseScenarioSnapshot(rawValue)

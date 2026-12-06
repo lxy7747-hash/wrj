@@ -2,12 +2,11 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import type { BusinessInformationNodeType, CapabilityState, DeviceParameters, GeoPoint, InformationDemand, Jammer, JammerUiExtension, Link, LinkType, Platform, ScenarioConfig, ScenarioLinkSettings, SensorUiExtension, ValidationIssue } from '../../contracts/domain-models'
+import type { BusinessInformationNodeType, CapabilityState, DeviceParameters, GeoPoint, Jammer, JammerUiExtension, Link, LinkType, Platform, ScenarioConfig, ScenarioLinkSettings, SensorUiExtension, ValidationIssue } from '../../contracts/domain-models'
 import { LINK_PARAMETER_DEFAULTS, readLinkEnabled, readLinkSettings } from '../../features/scenarios/link-settings'
 import { formatScriptExecutionLog } from '../../features/scenarios/script-execution-status'
-import { applyLinkEdit, synchronizePlatformLinkIds } from '../../features/scenarios/link-edit'
+import { applyLinkEdit, synchronizePlatformLinkIds, updateLegacyLinkReferences } from '../../features/scenarios/link-edit'
 import { effectiveLinkFromPorts, isPlatformPortLinkField, overwriteLegacyLinkFromPorts, projectLinkPortParameters, resolveLinkPortFieldTarget } from '../../features/scenarios/link-port-parameters'
-import { BUSINESS_DEFAULTS } from '../../features/scenarios/business-defaults'
 import { createPlatformGrid } from '../../features/scenarios/platform-layout'
 import { PLATFORM_POINT_DEFAULT_ALTITUDE, PLATFORM_POSITION_RULES, REAR_DEFAULT_ORIGIN, RELAY_DEFAULT_ORIGIN, RELAY_DEFAULT_ROUTE, SATELLITE_GEO_POSITION } from '../../features/scenarios/platform-position-rules'
 import { saveScriptText } from '../../features/scenarios/script-file'
@@ -120,7 +119,6 @@ const linkEditorLink = ref<Link | null>(null)
 const linkEditorError = ref('')
 const linkFrequencyBelowMinimum = ref(false)
 const linkBandwidthBelowMinimum = ref(false)
-const linkBusiness = ref<InformationDemand | null>(null)
 const linkFocusPath = ref('')
 const jammerDialogVisible = ref(false)
 const editingJammerIndex = ref<number | null>(null)
@@ -196,11 +194,14 @@ function updateLinkSettings(settings: ScenarioLinkSettings): void {
   markDirty()
 }
 const jammerTypeCount = computed(() => new Set(draft.value?.config.jammers.map((jammer) => jammer.type) ?? []).size)
+function inspectEditorConfig(config: ScenarioConfig) {
+  return inspectScenarioConfig(config, 'write', scenarioStore.savedLaserLinks)
+}
 const liveValidation = computed(() => {
   if (!draft.value) return { valid: true, errors: [], warnings: [] }
   const config = draft.value.config
   const effectiveConfig = { ...config, links: config.links.map(link => effectiveLinkFromPorts(config, link)) }
-  const result = inspectScenarioConfig(effectiveConfig, 'write').result
+  const result = inspectEditorConfig(effectiveConfig).result
   const extensions = inspectScenarioUiExtensions(draft.value.uiExtensions, config.jammers.map(item => item.id), config.sensors.map(item => item.id)).result
   return { valid: result.valid && extensions.valid, errors: [...result.errors, ...extensions.errors], warnings: result.warnings }
 })
@@ -337,20 +338,29 @@ function validatePlatformFields(platform: Platform): ValidationIssue[] {
   const config = structuredClone(toRaw(draft.value.config))
   const index = editingPlatformIndex.value ?? config.platforms.length
   config.platforms[index] = structuredClone(toRaw(platform))
-  return relativeEditorIssues(inspectScenarioConfig(config, 'write').result, `platforms[${index}]`)
+  return relativeEditorIssues(inspectEditorConfig(config).result, `platforms[${index}]`)
 }
 
 function withPortInheritance(config: Pick<ScenarioConfig, 'deviceParameters' | 'platforms'>, link: Link): Link {
   return overwriteLegacyLinkFromPorts(config, link)
 }
 
+const legacyLaserScene = computed(() => scenarioStore.savedLaserLinks.length > 1)
+const retainedLaserOverflow = computed(() => legacyLaserScene.value && scenarioStore.hasMultipleLaserLinks)
+const editingSavedLaser = computed(() => {
+  const link = editingLinkIndex.value === null ? undefined : draft.value?.config.links[editingLinkIndex.value]
+  return legacyLaserScene.value && link?.type === 'LASER' ? scenarioStore.savedLaserLinks.find(saved => saved.id === link.id) : undefined
+})
 const laserLimitReached = computed(() => {
   if (!draft.value) return false
+  if (legacyLaserScene.value) return !editingSavedLaser.value
   return draft.value.config.links.some((link, index) => link.type === 'LASER' && index !== editingLinkIndex.value)
 })
 
 function laserEndpointIssue(platforms: readonly Platform[], link: Pick<Link, 'type' | 'sourcePlatformId' | 'targetPlatformId'>): string | null {
   if (link.type !== 'LASER') return null
+  const original = editingSavedLaser.value
+  if (original && original.sourcePlatformId === link.sourcePlatformId && original.targetPlatformId === link.targetPlatformId) return null
   const uavCount = platforms.filter(platform => templatePlatformType(platform) === 'MISSION_UAV_PLATFORM').length
   if (uavCount < 2) return '激光链路仅支持无人机之间互联，请至少配置 2 个无人机节点。'
   const source = platforms.find(platform => platform.id === link.sourcePlatformId)
@@ -368,24 +378,15 @@ function resolveEditorLinkPorts(link: Link) {
   return projectLinkPortParameters(config, link, previousId)
 }
 
-function validateLinkFields(link: Link, demand?: InformationDemand | null): ValidationIssue[] {
+function validateLinkFields(link: Link): ValidationIssue[] {
   if (!draft.value) return []
   const config = structuredClone(toRaw(draft.value.config))
   const index = editingLinkIndex.value ?? config.links.length
   config.links = config.links.map(item => effectiveLinkFromPorts(config, item))
   config.links[index] = effectiveLinkFromPorts(config, withPortInheritance(config, structuredClone(toRaw(link))))
   synchronizePlatformLinkIds(config, link.id)
-  let demandIndex = -1
-  if (demand) {
-    demandIndex = config.informationDemand.findIndex(item => item.id === demand.id)
-    if (demandIndex < 0) demandIndex = config.informationDemand.length
-    config.informationDemand[demandIndex] = { ...structuredClone(toRaw(demand)), linkId: link.id,
-      sourcePlatformId: link.sourcePlatformId, destinationPlatformIds: [link.targetPlatformId], direction: link.direction }
-  }
-  const result = inspectScenarioConfig(config, 'write').result
+  const result = inspectEditorConfig(config).result
   const issues = relativeEditorIssues(result, `links[${index}]`)
-  if (demandIndex >= 0) issues.push(...relativeEditorIssues(result, `informationDemand[${demandIndex}]`)
-    .map(issue => ({ ...issue, fieldPath: `business.${issue.fieldPath}` })))
   // 新模板卫通端口为“后方车 ↔ 任务无人机或卫星”：后方车与无人机之间须经卫星中继。
   if (link.type === 'SAT' && !config.platforms.some(platform => platform.type === 'COMMUNICATION_SATELLITE'
     && [link.sourcePlatformId, link.targetPlatformId, link.relayPlatformId].includes(platform.id))) {
@@ -412,7 +413,7 @@ function validateJammerFields(jammer: Jammer, extension: JammerUiExtension): Val
   const extensionIndex = existing < 0 ? extensions.jammers.length : existing
   extensions.jammers[extensionIndex] = { ...structuredClone(toRaw(extension)), jammerId: jammer.id }
   synchronizePlatformJammerIds(config, jammer.id)
-  const issues = relativeEditorIssues(inspectScenarioConfig(config, 'write').result, `jammers[${index}]`)
+  const issues = relativeEditorIssues(inspectEditorConfig(config).result, `jammers[${index}]`)
   issues.push(...relativeEditorIssues(inspectScenarioUiExtensions(extensions, config.jammers.map(item => item.id), config.sensors.map(item => item.id)).result,
     `uiExtensions.jammers[${extensionIndex}]`))
   if (jammerFrequencyBelowMinimum.value) issues.unshift({ severity: 'ERROR', code: 'JAMMER_FREQUENCY_INVALID', fieldPath: 'frequency', message: '干扰频率必须大于 0 MHz。' })
@@ -762,7 +763,7 @@ function applyPlatformEditor(editor: Platform, quantity = 1, spacingKm = 1): boo
       candidate.platforms.push(platform)
     }
   } else candidate.platforms[editingPlatformIndex.value] = editedPlatform
-  const issue = inspectScenarioConfig(candidate, 'write').result.errors.find((item) => (
+  const issue = inspectEditorConfig(candidate).result.errors.find((item) => (
     item.fieldPath.startsWith('platforms') || item.code === 'PLATFORM_REFERENCE_NOT_FOUND'
     || item.fieldPath.endsWith('.relayPlatformId') || item.fieldPath.startsWith('linkSettings.enabledSatellites')
   ))
@@ -873,7 +874,6 @@ function openNewLink(): void {
     direction: 'FORWARD',
   }
   editingLinkIndex.value = null
-  linkBusiness.value = createLinkBusiness(linkEditorLink.value)
   linkFocusPath.value = ''
   linkEditorError.value = ''
   resetLinkMinimumAttempts()
@@ -892,7 +892,6 @@ function openLinkEditor(link: Link, index: number): void {
   // 补默认值前先取原始对象，避免嵌套响应式代理导致弹框的深拷贝失败。
   linkEditorLink.value = { ...toRaw(link), enabled: readLinkEnabled(link, draft.value?.config.linkSettings) }
   editingLinkIndex.value = index
-  linkBusiness.value = draft.value?.config.informationDemand.find(item => item.linkId === link.id) ?? createLinkBusiness(link)
   linkFocusPath.value = ''
   linkEditorError.value = ''
   resetLinkMinimumAttempts()
@@ -905,7 +904,7 @@ function openLinkEditor(link: Link, index: number): void {
  * @returns 校验并写入成功时返回 `true`，否则返回 `false`。
  * @sideEffects 成功时同步保存修订及端点关联，并关闭对话框；不生成脚本或运行仿真。
  */
-async function applyLinkEditor(linkEditor: Link, demand?: InformationDemand): Promise<boolean> {
+async function applyLinkEditor(linkEditor: Link): Promise<boolean> {
   if (draft.value === null || pending.value || draft.value.locked) return false
   linkEditorError.value = ''
   if (linkFrequencyBelowMinimum.value) {
@@ -935,16 +934,7 @@ async function applyLinkEditor(linkEditor: Link, demand?: InformationDemand): Pr
   if (editedLink.inheritPortParameters && editedLink.parameterSource?.fields.some(field => isPlatformPortLinkField(editedLink.type, field))) {
     return showEditorValidationMessage('请先取消链路上的端口参数引用，再改用平台端口参数。')
   }
-  if (!demand) {
-    return showEditorValidationMessage('请填写该链路的业务参数。')
-  }
-  const previous = draft.value.config.informationDemand.find(item => item.id === demand.id)
-  if (previous?.linkId && previous.linkId !== editedLink.id) {
-    return showEditorValidationMessage('该业务已关联其他链路。')
-  }
-  const editedDemand = { ...structuredClone(toRaw(demand)), linkId: editedLink.id,
-    sourcePlatformId: editedLink.sourcePlatformId, destinationPlatformIds: [editedLink.targetPlatformId], direction: editedLink.direction }
-  const issue = validateLinkFields(editedLink, editedDemand).find(item => item.severity === 'ERROR')
+  const issue = validateLinkFields(editedLink).find(item => item.severity === 'ERROR')
   if (issue !== undefined) {
     return showEditorValidationMessage(issue.message)
   }
@@ -953,7 +943,7 @@ async function applyLinkEditor(linkEditor: Link, demand?: InformationDemand): Pr
   const previousSource = draft.value.config.links.find(link => link.id === previousLinkId)?.parameterSource
   if (!editedLink.parameterSource && !previousSource) {
     const candidate = structuredClone(toRaw(draft.value.config))
-    applyLinkEdit(candidate, editedLink, editedDemand, previousLinkId)
+    applyLinkEdit(candidate, editedLink, previousLinkId)
     draft.value.config = candidate
     markDirty()
     if (editingLinkIndex.value === null) linkPage.value = linkPageCount.value
@@ -962,12 +952,12 @@ async function applyLinkEditor(linkEditor: Link, demand?: InformationDemand): Pr
     return true
   }
   const epoch = scenarioStore.requestEpoch
-  const saved = await scenarioStore.saveLink(editedLink, editedDemand, previousLinkId, executionLifetime.signal)
+  const saved = await scenarioStore.saveLink(editedLink, previousLinkId, executionLifetime.signal)
   if (!active || epoch !== scenarioStore.requestEpoch) return false
   if (!saved) return showEditorValidationMessage(scenarioStore.resultMessage)
   if (editingLinkIndex.value === null) linkPage.value = linkPageCount.value
   linkDialogVisible.value = false
-  ElMessage.success('链路、关联业务及参数引用已保存。')
+  ElMessage.success('链路及参数引用已保存。')
   return true
 }
 
@@ -986,11 +976,7 @@ function removeLink(link: Link): boolean {
     return false
   }
   const candidate = structuredClone(toRaw(draft.value.config))
-  candidate.informationDemand = candidate.informationDemand.filter(item => item.linkId !== link.id)
-  if (candidate.informationDemand.length === 0) {
-    ElMessage.error('场景至少需要一项业务，不能删除最后一条带业务的链路。')
-    return false
-  }
+  updateLegacyLinkReferences(candidate, link.id)
   candidate.links.splice(index, 1)
   synchronizePlatformLinkIds(candidate, link.id)
   draft.value.config.links = candidate.links
@@ -1166,7 +1152,7 @@ function applyJammerEditor(jammerEditor: Jammer, jammerUiEditor: JammerUiExtensi
   synchronizePlatformJammerIds(candidate, editedJammer.id)
   const editedJammerPath = `jammers[${editingJammerIndex.value ?? candidate.jammers.length - 1}].`
   const issue = [
-    ...inspectScenarioConfig(candidate, 'write').result.errors,
+    ...inspectEditorConfig(candidate).result.errors,
     ...inspectScenarioUiExtensions(candidateExtensions, candidate.jammers.map((jammer) => jammer.id)).result.errors,
   ].find(item => {
     // 旧归属或超界参数可逐台修正；全部设备仍由整体校验和 PUT 阻断。
@@ -1318,29 +1304,6 @@ function removeSensor(index: number): void {
   synchronizeAllSensorIds()
 }
 
-/** 生成当前场景内未占用的信息需求 ID。 */
-function nextInformationDemandId(): string {
-  const ids = new Set(draft.value?.config.informationDemand.map((demand) => demand.id) ?? [])
-  let index = 1
-  while (ids.has(`INFO-${String(index).padStart(3, '0')}`)) index += 1
-  return `INFO-${String(index).padStart(3, '0')}`
-}
-
-/** 新业务属于当前链路，复用其方向和单一端点，不猜配历史业务。 */
-function createLinkBusiness(link: Link): InformationDemand {
-  return {
-    id: nextInformationDemandId(),
-    sourcePlatformId: link.sourcePlatformId,
-    destinationPlatformIds: [link.targetPlatformId],
-    direction: link.direction,
-    enabled: true,
-    ...BUSINESS_DEFAULTS[link.direction],
-    priority: 'NORMAL',
-    maxLatencyMs: 1000,
-  }
-}
-
-
 /**
  * 读取规范字段路径对应的页面输入标识。
  * @param fieldPath 校验结果中的规范字段路径。
@@ -1386,14 +1349,6 @@ function validationTargetId(fieldPath: string): string | undefined {
   const jammerField = /^(?:jammers|uiExtensions\.jammers)\[\d+\]\.(\w+)/.exec(fieldPath)?.[1]
   if (jammerField) return ({ id: 'jammer-id', platformId: 'jammer-platform', type: 'jammer-type', defaultPower: 'jammer-power',
     direction: 'jammer-direction', elevation: 'jammer-elevation', frequency: 'jammer-frequency', bandwidth: 'jammer-bandwidth', weaponBands: 'jammer-add-band', detectionRange: 'jammer-range', jammingRange: 'jammer-jamming-range', releaseRange: 'jammer-release-range', triggerTimeS: 'jammer-trigger-time', detectionDelayS: 'jammer-detection-delay', jammingDurationS: 'jammer-jamming-duration' } as Record<string, string>)[jammerField] ?? `jammer-${jammerField}`
-  const demandField = /^informationDemand\[\d+\]\.(\w+)/.exec(fieldPath)?.[1]
-  if (demandField && linkDialogVisible.value) {
-    const sharedTarget = ({ direction: 'link-direction', sourcePlatformId: 'link-source', destinationPlatformIds: 'link-target', linkId: 'link-id' } as Record<string, string>)[demandField]
-    if (sharedTarget) return sharedTarget
-  }
-  if (demandField) return ({ direction: 'demand-direction', informationType: 'demand-type',
-    sourcePlatformId: 'demand-source', destinationPlatformIds: 'demand-destinations', volumeMb: 'demand-volume', frequencyHz: 'demand-frequency',
-    maxLatencyMs: 'demand-latency', minDataRateMbps: 'demand-rate' } as Record<string, string>)[demandField]
   const linkField = /^links\[\d+\]\.(.+)$/.exec(fieldPath)?.[1]
   if (linkField) return ({
     enabled: 'link-enabled',
@@ -1508,17 +1463,6 @@ async function locateValidationIssue(issue: ValidationIssue): Promise<void> {
   if (targetPath.startsWith('linkSettings')) {
     linkSettingsVisible.value = true
     linkSettingsPanel.value?.revealField(targetPath.slice('linkSettings.'.length))
-  }
-  const demandIndex = Number(/^informationDemand\[(\d+)\]/.exec(targetPath)?.[1])
-  if (Number.isInteger(demandIndex) && draft.value?.config.informationDemand[demandIndex]) {
-    const demand = draft.value.config.informationDemand[demandIndex]!
-    const associatedIndex = draft.value.config.links.findIndex(link => link.id === demand.linkId)
-    if (associatedIndex >= 0) {
-      openLinkEditor(draft.value.config.links[associatedIndex]!, associatedIndex)
-      linkEditorError.value = issue.message
-      linkFocusPath.value = targetPath
-      return
-    }
   }
   if (Number.isInteger(platformIndex) && draft.value?.config.platforms[platformIndex] !== undefined) {
     openPlatformEditor(draft.value.config.platforms[platformIndex], platformIndex)
@@ -1652,6 +1596,11 @@ async function saveScenario(action: 'save' | 'generate' = 'save'): Promise<void>
       const current = () => editorCurrent() && draft.value === savedDraft && !dirty.value
       draftReviewed.value = true
       activeTab.value = validation.value.warnings.length > 0 ? 'validation' : 'scenario'
+      if (action === 'save' && scenarioStore.hasMultipleLaserLinks) {
+        ElMessage.success('场景已保存，已保留原有激光链路。生成脚本前请将激光链路减少至最多一条。')
+        if (!saved && props.managed) emit('saved')
+        return
+      }
       const generated = await generateScriptPreview()
       if (!current()) return
       const preview = currentScriptPreview.value
@@ -1735,7 +1684,7 @@ onMounted(() => {
     </header>
 
     <div class="scenario-workflow-bar">
-      <p v-if="draft" class="scenario-required-hint">* 为必填项。航点可不配置，新增后须完整填写。</p>
+      <p v-if="draft" class="scenario-required-hint">* 为必填项。航点可不配置，新增后须完整填写。<span v-if="retainedLaserOverflow"> 当前可保存历史链路，减少至最多一条激光链路后可生成脚本。</span></p>
       <div class="scenario-header__actions">
         <el-tag :type="panelState === 'ERROR' ? 'danger' : dirty ? 'warning' : 'success'">
           {{ dirty ? '未保存' : stateLabels[panelState] }}
@@ -1749,19 +1698,19 @@ onMounted(() => {
           :disabled="draft === null || draft?.locked || scenarioActionsBusy"
           :loading="scriptAction === 'save' || (scriptAction === null && pending)"
           data-testid="save-scenario"
-          title="校验并保存场景，生成 TXT。"
+          :title="retainedLaserOverflow ? '校验并保存场景，保留原有激光链路。' : '校验并保存场景，生成 TXT。'"
           @click="saveScenario()"
         >
           保存
         </el-button>
         <el-button
-          :disabled="draft === null || draft?.locked || scenarioActionsBusy"
+          :disabled="draft === null || draft?.locked || scenarioActionsBusy || retainedLaserOverflow"
           :loading="previewingScript"
           data-testid="generate-script"
           @click="openScriptPreview"
         >生成脚本预览</el-button>
         <el-button
-          :disabled="draft === null || draft?.locked || scenarioActionsBusy"
+          :disabled="draft === null || draft?.locked || scenarioActionsBusy || retainedLaserOverflow"
           :loading="scriptAction === 'generate'"
           data-testid="generate-script-file"
           @click="saveScenario('generate')"
@@ -2132,7 +2081,7 @@ onMounted(() => {
                     @update:model-value="setLinkEnabled(row, $event)" />
                 </template></el-table-column>
                 <el-table-column label="发送端" min-width="150" show-overflow-tooltip>
-                  <template #default="{ row }"><span class="scenario-cell-primary">{{ row.type === 'LASER' ? '无人机' : scenarioPlatformLabel(draft.config.platforms, row.sourcePlatformId, showIds) }}</span></template>
+                  <template #default="{ row }"><span class="scenario-cell-primary">{{ row.type === 'LASER' && !legacyLaserScene ? '无人机' : scenarioPlatformLabel(draft.config.platforms, row.sourcePlatformId, showIds) }}</span></template>
                 </el-table-column>
                 <el-table-column label="中继节点" min-width="140" show-overflow-tooltip>
                   <template #default="{ row }">
@@ -2142,7 +2091,7 @@ onMounted(() => {
                   </template>
                 </el-table-column>
                 <el-table-column label="接收端" min-width="150" show-overflow-tooltip>
-                  <template #default="{ row }"><span class="scenario-cell-primary">{{ row.type === 'LASER' ? '无人机' : scenarioPlatformLabel(draft.config.platforms, row.targetPlatformId, showIds) }}</span></template>
+                  <template #default="{ row }"><span class="scenario-cell-primary">{{ row.type === 'LASER' && !legacyLaserScene ? '无人机' : scenarioPlatformLabel(draft.config.platforms, row.targetPlatformId, showIds) }}</span></template>
                 </el-table-column>
                 <el-table-column label="频率（MHz）" min-width="110">
                   <template #default="{ row }"><span class="scenario-num-cell">{{ effectiveLinkFromPorts(draft.config, row).frequency }}</span></template>
@@ -2165,7 +2114,7 @@ onMounted(() => {
                   <template #default="{ row, $index }">
                     <div class="scenario-row-actions">
                       <el-button link type="primary" :disabled="pending || draft.locked" :data-testid="`edit-link-${linkPageOffset + $index}`" @click="openLinkEditor(row, linkPageOffset + $index)">编辑</el-button>
-                      <el-popconfirm title="确认删除该链路及其业务配置？" confirm-button-text="删除" cancel-button-text="取消" @confirm="removeLink(row)">
+                      <el-popconfirm title="确认删除该链路？" confirm-button-text="删除" cancel-button-text="取消" @confirm="removeLink(row)">
                         <template #reference><el-button link type="danger" :disabled="pending || draft.locked" :data-testid="`delete-link-${linkPageOffset + $index}`">删除</el-button></template>
                       </el-popconfirm>
                     </div>
@@ -2381,9 +2330,9 @@ onMounted(() => {
       :resolve-port-parameters="resolveEditorLinkPorts"
       :link-type-options="linkTypeOptions"
       :laser-limit-reached="laserLimitReached"
+      :preserve-laser-endpoints="!!editingSavedLaser"
       :link-direction-labels="linkDirectionLabels"
       :minimum-step="LINK_MHZ_MINIMUM_STEP"
-      :demand="linkBusiness"
       :parameter-catalog="scenarioStore.parameterCatalog"
       :parameter-catalog-state="scenarioStore.parameterCatalogState"
       :parameter-catalog-message="scenarioStore.parameterCatalogMessage"

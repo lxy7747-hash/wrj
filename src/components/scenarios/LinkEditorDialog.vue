@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, toRaw, watch } from 'vue'
 import { APP_CONFIG } from '../../config/app.config'
-import type { CapabilityState, InformationDemand, LaserLinkParameters, Link, LinkParameterField, LinkType, Platform, ScenarioParameterCatalog, ValidationIssue } from '../../contracts/domain-models'
+import type { CapabilityState, LaserLinkParameters, Link, LinkParameterField, LinkType, Platform, ScenarioParameterCatalog, ValidationIssue } from '../../contracts/domain-models'
 import { LINK_MODULATIONS, prepareLinkEquipment } from '../../features/scenarios/link-equipment-parameters'
 import { EQUIPMENT_LINK_TYPES, equipmentTypeIssue } from '../../features/admin/equipment-link-rules'
 import { prepareLinkMasterData } from '../../features/scenarios/link-master-parameters'
@@ -10,9 +10,7 @@ import { LINK_PARAMETER_DEFAULTS } from '../../features/scenarios/link-settings'
 import {
   datalinkRateTiers, directionalDataRateBounds, FIBER_DATA_RATE_MBPS, fixedLinkDataRate, formatDataRate, linkPowerMaxW, linkTypeDefaults,
 } from '../../features/scenarios/link-calc-defaults'
-import { changeBusinessDirection } from '../../features/scenarios/business-defaults'
 import { fieldValidationMessage } from '../../features/scenarios/validation-fields'
-import BusinessEditorDialog from './BusinessEditorDialog.vue'
 import { scenarioPlatformLabel } from '../../features/scenarios/scenario-basic'
 import { templatePlatformType } from '../../features/scenarios/template-defaults'
 
@@ -29,21 +27,21 @@ const props = defineProps<{
   platforms: readonly Platform[]
   linkTypeOptions: readonly LinkTypeOption[]
   laserLimitReached?: boolean
+  preserveLaserEndpoints?: boolean
   linkDirectionLabels: Record<Link['direction'], string>
   minimumStep: number
-  demand?: InformationDemand | null
   parameterCatalog?: ScenarioParameterCatalog | null
   parameterCatalogState?: CapabilityState
   parameterCatalogMessage?: string
   referenceDisabled?: boolean
   resolvePortParameters?: (link: Link) => LinkPortEditorProjection | null
   /** 由父级按当前场景上下文校验本弹框的临时副本。 */
-  validate?: (link: Link, demand?: InformationDemand | null) => ValidationIssue[]
+  validate?: (link: Link) => ValidationIssue[]
 }>()
 
 const emit = defineEmits<{
   'update:modelValue': [visible: boolean]
-  apply: [link: Link, demand?: InformationDemand]
+  apply: [link: Link]
   opened: []
   'frequency-input': [value: number | undefined]
   'bandwidth-input': [value: number | undefined]
@@ -60,13 +58,17 @@ type EditableLink = Omit<Link, 'frequency' | 'bandwidth' | 'txPower' | 'dataRate
   & { laser?: Partial<LaserLinkParameters> }
 
 const editor = ref<EditableLink | null>(null)
-const business = ref<InformationDemand | null>(null)
 const laserSwitchFields = [...Object.keys(linkTypeDefaults('LASER')), 'txPolarization', 'rxPolarization', 'inheritPortParameters', 'sourcePlatformId', 'targetPlatformId'] as (keyof EditableLink)[]
 let beforeLaser: EditableLink | null = null
 const laserUavPlatforms = computed(() => props.platforms.filter(platform => templatePlatformType(platform) === 'MISSION_UAV_PLATFORM'))
-const hasEnoughLaserUavs = computed(() => laserUavPlatforms.value.length >= 2)
+const missingLaserEndpoints = computed(() => !props.preserveLaserEndpoints && laserUavPlatforms.value.length < 2)
 /** 激光链路仅支持无人机之间互联，底层自动绑定两个不同无人机节点，不向操作员暴露具体机号。 */
 function ensureLaserEndpoints(target: EditableLink): void {
+  if (props.preserveLaserEndpoints && props.link) {
+    target.sourcePlatformId = props.link.sourcePlatformId
+    target.targetPlatformId = props.link.targetPlatformId
+    return
+  }
   const uavs = laserUavPlatforms.value
   if (uavs.length < 2) return
   const uavIds = new Set(uavs.map(platform => platform.id))
@@ -76,8 +78,6 @@ function ensureLaserEndpoints(target: EditableLink): void {
   target.sourcePlatformId = uavs[0]!.id
   target.targetPlatformId = uavs[1]!.id
 }
-/** 用于区分“打开弹框回显方向”和“用户实际切换方向”，避免回显时误改业务信息类型。 */
-let lastDirection: Link['direction'] | undefined
 const validationTick = ref(0)
 const usePlatformPorts = computed(() => props.resolvePortParameters !== undefined && editor.value?.type !== 'LASER')
 const portParameters = computed(() => {
@@ -185,18 +185,7 @@ function changeParameterSource(): void {
 onBeforeUnmount(() => emit('close-parameters'))
 
 /** 深度变更也要立即触发校验，不能等到点击确认后才显示字段提示。 */
-watch([editor, business], () => { validationTick.value += 1 }, { deep: true, flush: 'sync' })
-
-function validationDemand(link: Link): InformationDemand | null {
-  if (!business.value) return null
-  return {
-    ...structuredClone(toRaw(business.value)),
-    linkId: link.id.trim(),
-    sourcePlatformId: link.sourcePlatformId,
-    destinationPlatformIds: [link.targetPlatformId],
-    direction: link.direction,
-  }
-}
+watch(editor, () => { validationTick.value += 1 }, { deep: true, flush: 'sync' })
 
 /** 校验始终拿克隆后的编辑副本，校验函数不能触及父场景草稿。 */
 function validationLink(): Link | null {
@@ -213,7 +202,7 @@ const validationIssues = computed(() => {
   // 深度 watch 将嵌套输入同步到此计算属性。
   void validationTick.value
   const link = validationLink()
-  return link && props.validate ? props.validate(link, validationDemand(link)) : []
+  return link && props.validate ? props.validate(link) : []
 })
 /** 新增链路的默认端点只是占位。用户改过类型或端点之后，才显示端口组合错误。 */
 const revealEndpointConstraint = ref(false)
@@ -227,15 +216,6 @@ const portValidationMessages = computed(() => {
   return Array.from(new Set(PORT_MANAGED_LINK_FIELDS.map(field => fieldError(field)).filter(Boolean)))
 })
 const receiveDetails = ref<HTMLDetailsElement | null>(null)
-
-/** 嵌入业务组件使用业务相对路径；父级链路校验结果中的业务路径统一以 business. 开头。 */
-function validateBusiness(demand: InformationDemand): ValidationIssue[] {
-  const link = validationLink()
-  if (!link || !props.validate) return []
-  return props.validate(link, structuredClone(toRaw(demand)))
-    .filter(issue => issue.fieldPath === 'business' || issue.fieldPath.startsWith('business.'))
-    .map(issue => ({ ...issue, fieldPath: issue.fieldPath === 'business' ? '' : issue.fieldPath.slice('business.'.length) }))
-}
 
 /** 可选中继：卫星链路经通信卫星，微波 / 数传经高空中继节点；光纤、激光不支持中继。 */
 function relayCandidates(type: LinkType | undefined): Platform[] {
@@ -282,7 +262,7 @@ function changeType(type: LinkType): void {
   applyTypeDefaults()
 }
 
-/** 套用当前类型、波段与方向对应的文档端口默认值；不改动端点、调制和业务参数。 */
+/** 套用当前类型、波段与方向对应的文档端口默认值。 */
 function applyTypeDefaults(): void {
   if (!editor.value) return
   if (editor.value.type === 'LASER') return
@@ -297,7 +277,7 @@ const fiber = computed(() => editor.value?.type === 'FIBER')
 const laser = computed(() => editor.value?.type === 'LASER')
 const laserEndpointError = computed(() => {
   if (!laser.value) return ''
-  if (!hasEnoughLaserUavs.value) return '激光链路仅支持无人机之间互联，请至少配置 2 个无人机节点。'
+  if (missingLaserEndpoints.value) return '激光链路仅支持无人机之间互联，请至少配置 2 个无人机节点。'
   return fieldError('sourcePlatformId') || fieldError('targetPlatformId') || ''
 })
 /** 卫星、微波速率固定只读；天通卫星为 16 kbit/s。 */
@@ -335,20 +315,13 @@ function apply(): void {
   if (editor.value === null || props.pending || props.locked || parameterMismatch.value || parameterSelectionError.value) return
   if (laser.value) {
     ensureLaserEndpoints(editor.value)
-    if (!hasEnoughLaserUavs.value) return
+    if (missingLaserEndpoints.value) return
   }
   if (selectedSource.value) applyParameters()
   if (fixedDataRate.value !== null) editor.value.dataRate = fixedDataRate.value
   const receiveFields = laser.value ? ['rxFrequency', 'rxBandwidth'] : ['rxFrequency', 'rxBandwidth', 'txPolarization', 'rxPolarization', 'noiseFigureDb']
   if (receiveDetails.value && receiveFields.some(fieldError)) receiveDetails.value.open = true
-  const demand = business.value ? {
-    ...structuredClone(toRaw(business.value)),
-    linkId: editor.value.id.trim(),
-    sourcePlatformId: editor.value.sourcePlatformId,
-    destinationPlatformIds: [editor.value.targetPlatformId],
-    direction: editor.value.direction,
-  } : undefined
-  emit('apply', editor.value as Link, demand)
+  emit('apply', editor.value as Link)
 }
 
 watch(() => props.modelValue, (visible) => {
@@ -359,7 +332,6 @@ watch(() => props.modelValue, (visible) => {
   editor.value = props.link === null ? null : { ...LINK_PARAMETER_DEFAULTS, ...structuredClone(toRaw(props.link)) }
   // 旧数传链路缺省波段时按 C 波段展示，与生成器的缺省口径一致。
   if (editor.value?.type === 'DATALINK') editor.value.band ??= 'C'
-  lastDirection = editor.value?.direction
   // 旧链路没有单独的接收参数与极化时，按生成器缺省口径展示（接收同发射，微波水平、其余垂直）。
   if (editor.value && editor.value.type === 'LASER') {
     ensureLaserEndpoints(editor.value)
@@ -372,21 +344,12 @@ watch(() => props.modelValue, (visible) => {
     editor.value.txPolarization ??= defaults.txPolarization
     editor.value.rxPolarization ??= defaults.rxPolarization
   }
-  business.value = props.demand ? { enabled: true, ...structuredClone(toRaw(props.demand)) } : null
   // 回显使用独立的只读选项，只有用户选择目录条目时才重新填参。
   selectedParameter.value = savedParameter.value?.key ?? ''
   selectedEntry.value = editor.value?.parameterSource?.entryKey ?? ''
   sourceValues.value = editor.value ? appliedValues(editor.value) : ''
   if (editor.value?.parameterSource && !props.parameterCatalog && !parameterLoading.value) emit('load-parameters')
 }, { immediate: true })
-
-watch(() => editor.value?.direction, direction => {
-  if (!direction) return
-  // 打开弹框时的回显不算用户切换（lastDirection 已在赋值时同步为新方向）。
-  if (lastDirection === undefined || lastDirection === direction) { lastDirection = direction; return }
-  lastDirection = direction
-  if (business.value) changeBusinessDirection(business.value, direction, Boolean(props.demand?.linkId))
-})
 
 /** 数传上下行的频率、功率与速率档位不同，用户切换方向时套用对应默认值。 */
 function changeDirection(): void {
@@ -472,9 +435,11 @@ function setDirectionalRate(key: 'forwardDataRate' | 'reverseDataRate', value: n
         <div v-if="laser" class="link-laser-endpoints" data-testid="laser-endpoint-summary">
           <div class="link-laser-endpoints__row">
             <span class="link-laser-endpoints__label">连接范围</span>
-            <span class="link-laser-endpoints__value">无人机 ↔ 无人机</span>
+            <span class="link-laser-endpoints__value" v-if="preserveLaserEndpoints">{{ scenarioPlatformLabel(platforms, editor.sourcePlatformId, showIds) }} ↔ {{ scenarioPlatformLabel(platforms, editor.targetPlatformId, showIds) }}</span>
+            <span class="link-laser-endpoints__value" v-else>无人机 ↔ 无人机</span>
           </div>
-          <p class="link-laser-endpoints__hint">激光链路仅支持无人机之间互联，每个场景最多配置 1 条，不区分具体无人机编号。</p>
+          <p v-if="preserveLaserEndpoints" class="link-laser-endpoints__hint">历史激光链路的端点已锁定。生成脚本前请将激光链路减少至最多一条。</p>
+          <p v-else class="link-laser-endpoints__hint">激光链路仅支持无人机之间互联，每个场景最多配置 1 条，不区分具体无人机编号。</p>
           <p v-if="laserEndpointError" class="link-port-conflict" role="alert" data-testid="laser-endpoint-error">{{ laserEndpointError }}</p>
         </div>
         <div v-else class="link-editor-grid link-editor-grid--auto">
@@ -662,15 +627,10 @@ function setDirectionalRate(key: 'forwardDataRate' | 'reverseDataRate', value: n
         </div>
       </details>
 
-      <section v-if="business" class="link-editor-section" aria-labelledby="link-business-title">
-        <h4 id="link-business-title" class="link-editor-section__title">业务参数</h4>
-        <BusinessEditorDialog :key="business.id" embedded :model-value="true" :demand="business"
-          :editing="Boolean(demand?.linkId)" :disabled="pending || locked" :platforms="platforms" error="" :validate="validateBusiness" />
-      </section>
     </el-form>
     <template #footer>
       <el-button :disabled="pending" data-testid="cancel-link" @click="emit('update:modelValue', false)">取消</el-button>
-      <el-button type="primary" :loading="pending" :disabled="pending || locked || Boolean(parameterMismatch) || Boolean(parameterSelectionError) || (laser && !hasEnoughLaserUavs)" data-testid="apply-link" @click="apply">{{ selectedParameter || editor?.parameterSource || link?.parameterSource ? '保存' : '确认' }}</el-button>
+      <el-button type="primary" :loading="pending" :disabled="pending || locked || Boolean(parameterMismatch) || Boolean(parameterSelectionError) || (laser && missingLaserEndpoints)" data-testid="apply-link" @click="apply">{{ selectedParameter || editor?.parameterSource || link?.parameterSource ? '保存' : '确认' }}</el-button>
     </template>
   </el-dialog>
 </template>

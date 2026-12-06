@@ -53,11 +53,15 @@ describe('场景参数弹框的真实编辑路径', () => {
       { ...seed, id: 'L-R-1', type: 'SAT', sourcePlatformId: target!.id, targetPlatformId: source!.id, direction: 'REVERSE', enabled: true },
     ]
     const wrapper = mount(LinkSettingsPanel, {
-      props: { modelValue: readLinkSettings(config), dialogVisible: true, platforms: config.platforms, links, jammers: config.jammers, disabled: false, typeOptions },
+      props: { modelValue: readLinkSettings(config), dialogVisible: true, platforms: config.platforms, links, disabled: false, typeOptions },
       global: { plugins: [ElementPlus], stubs: { ElDialog: dialogStub } },
     })
     const typed = wrapper as unknown as VueWrapper<{
-      $props: { modelValue?: ScenarioLinkSettings; disabled: boolean }
+      $props: {
+        modelValue?: ScenarioLinkSettings
+        disabled: boolean
+        fieldMessage?: (relativeFieldPath: string) => string
+      }
       revealField: (path: string) => void
     }>
     const latest = () => wrapper.emitted('update:modelValue')!.at(-1)![0] as ScenarioLinkSettings
@@ -232,6 +236,13 @@ describe('场景参数弹框的真实编辑路径', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="hot-link-forward-0"]').exists()).toBe(true)
     expect(hotLinkHeader.get('[data-testid="hot-link-state"]').text()).toBe('已配置 2 条')
+
+    // 热链根级错误（如无任何业务配置）能在热链配置区内直接呈现提示文案。
+    await typed.setProps({
+      fieldMessage: (path: string) => path === 'hotLinks' ? '请在链路设置的热链配置中添加至少一项业务。' : '',
+    })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="hot-link-root-error"]').text()).toBe('请在链路设置的热链配置中添加至少一项业务。')
 
     const writes = wrapper.emitted('update:modelValue')!.length
     await typed.setProps({ disabled: true })

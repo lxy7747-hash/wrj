@@ -299,7 +299,7 @@ class ScenarioDocument {
       return { ok: false, code: 'VALIDATION_FAILED', status: 422, fieldPath: 'request', message: '场景校验请求结构不正确。' }
     }
 
-    const inspection = inspectScenarioConfig((value as unknown as ScenarioValidationRequest).config, 'write')
+    const inspection = inspectScenarioConfig((value as unknown as ScenarioValidationRequest).config, 'write', this.draft.config.links)
     if (inspection.result.valid && inspection.identity?.id !== scenarioId) {
       return {
         ok: true,
@@ -346,7 +346,7 @@ class ScenarioDocument {
     }
     // 先深拷贝：派生关联只做浅拷贝，原地删除旧字段不能改到调用方传入的对象。
     const candidate = dropRetiredScenarioFields(withDerivedPlatformAssociations(structuredClone(update.config)))
-    const inspection = inspectScenarioConfig(candidate, 'write')
+    const inspection = inspectScenarioConfig(candidate, 'write', this.draft?.config.links)
     if (!inspection.result.valid) {
       const issue = inspection.result.errors[0]!
       return {

@@ -1,4 +1,5 @@
-import { defineConfig } from 'vite'
+import { resolve } from 'node:path'
+import { defineConfig, normalizePath } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import * as vueCompiler from 'vue/compiler-sfc'
 import AutoImport from 'unplugin-auto-import/vite'
@@ -36,6 +37,7 @@ export default defineConfig(({ mode }) => ({
     },
   ],
   optimizeDeps: {
+    entries: ['index.html'],
     // 自动组件插件在懒路由转换时才注入样式，预构建可避免首次导航触发依赖重优化和整页重载。
     include: [
       'element-plus/es',
@@ -55,6 +57,12 @@ export default defineConfig(({ mode }) => ({
     host: loopbackHost,
     port: uiPort,
     strictPort: true,
+    watch: {
+      // 运行产物和浏览器测试记录可达数万份，逐个建立监听会阻塞首屏模块读取。
+      ignored: ['output', 'Release', 'tmp', '.playwright-cli'].map(dir =>
+        `${normalizePath(resolve(import.meta.dirname, dir))}/**`,
+      ),
+    },
   },
   preview: {
     host: loopbackHost,

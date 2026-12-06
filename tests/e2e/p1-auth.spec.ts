@@ -1207,7 +1207,7 @@ test.describe('P2-2 platform and waypoint acceptance', () => {
   })
 })
 
-test('P2-3 OPERATOR inherits platform ports and keeps link associations and business on reload', async ({ page, request }) => {
+test('P2-3 OPERATOR inherits platform ports without creating per-link business on reload', async ({ page, request }) => {
   const audit = auditConsole(page)
   const baseline = await loadScenarioDraft(request)
   Object.assign(baseline.config.jammers[0]!, { defaultPower: 1, bandwidth: 200 })
@@ -1242,11 +1242,7 @@ test('P2-3 OPERATOR inherits platform ports and keeps link associations and busi
   await expect(page.getByTestId('port-parameters-dialog')).toBeHidden()
   await page.getByTestId('add-link').click()
   await expect(page.getByTestId('link-dialog')).toBeVisible()
-  await expect(page.getByTestId('link-business-fields')).toBeVisible()
-  await expect(page.getByTestId('demand-direction')).toHaveCount(0)
-  await page.getByTestId('demand-volume-unit').click()
-  await page.getByRole('option', { name: 'MB', exact: true }).click()
-  await page.getByTestId('demand-volume').locator('input').fill('3')
+  await expect(page.getByTestId('link-business-fields')).toHaveCount(0)
 
   const addedRow = page.getByTestId('link-table').getByRole('row').filter({ hasText: 'L-CFG-001' })
   await expect(page.getByTestId('link-port-parameters')).toContainText('后方指挥节点（CMD-01） · microwave_link')
@@ -1271,9 +1267,10 @@ test('P2-3 OPERATOR inherits platform ports and keeps link associations and busi
   const power = page.getByTestId('port-REAR_COMM_PLATFORM-microwave_link-txPower').locator('input')
   await power.fill('43')
   await power.press('Tab')
+  await expect(power).toHaveValue('43')
   await page.getByTestId('close-port-parameters').click()
   await expect(page.getByTestId('port-parameters-dialog')).toBeHidden()
-  await expect(addedRow).toContainText('43')
+  await expect(addedRow).toContainText('915.125')
 
   await page.getByRole('tab', { name: '节点配置' }).click()
   const platformTable = page.getByTestId('platform-table')
@@ -1308,9 +1305,7 @@ test('P2-3 OPERATOR inherits platform ports and keeps link associations and busi
     rxFrequency: 8200,
   })
   expect(savedDraft.config.platforms.find((platform) => platform.id === 'CMD-01')?.linkIds).toContain('L-CFG-001')
-  expect(savedDraft.config.informationDemand.find(item => item.linkId === 'L-CFG-001')).toMatchObject({
-    sourcePlatformId: 'CMD-01', destinationPlatformIds: ['AIR-02'], direction: 'FORWARD', volumeMb: 3,
-  })
+  expect(savedDraft.config.informationDemand).toEqual(baseline.config.informationDemand)
   expect(savedDraft.config.platforms.find((platform) => platform.id === 'AIR-02')?.linkIds).toContain('L-CFG-001')
   expect(savedDraft.config.platforms.find((platform) => platform.id === 'UAV-01')?.linkIds).not.toContain('L-CFG-001')
 
@@ -1714,21 +1709,21 @@ test('P2-7 OPERATOR persists and reloads full data parameters without scenario o
   await expect(page.getByTestId('link-dialog')).toBeVisible()
   await expect(page.getByTestId('information-demand-table')).toHaveCount(0)
   await expect(page.getByTestId('link-legacy-demand')).toHaveCount(0)
-  await page.getByTestId('link-direction').click()
-  await page.getByRole('option', { name: '前向', exact: true }).click()
-  await page.getByTestId('demand-type').click()
+  await expect(page.getByTestId('link-business-fields')).toHaveCount(0)
+  await page.getByTestId('cancel-link').click()
+
+  const chainIndex = baseline.config.linkSettings?.hotLinks?.forward.length ?? 0
+  const hotChain = `hot-link-forward-${chainIndex}`
+  await page.getByTestId('open-link-settings').click()
+  await page.getByTestId('hot-link-settings').locator('summary').click()
+  await page.getByTestId('hot-link-forward-add').click()
+  await page.getByTestId(`${hotChain}-next`).click()
+  await page.getByRole('option').first().click()
+  await page.getByTestId(`${hotChain}-traffic-0-type`).click()
   await page.getByRole('option', { name: '目标指令', exact: true }).click()
-  await page.getByTestId('demand-volume-unit').click()
-  await page.getByRole('option', { name: 'MB', exact: true }).click()
-  await page.getByTestId('demand-volume').locator('input').fill('3')
-  await page.getByTestId('demand-frequency').locator('input').fill('2')
-  await expect(page.getByTestId('demand-id')).toHaveCount(0)
-  await expect(page.getByTestId('demand-enabled')).toHaveCount(0)
-  await expect(page.getByTestId('demand-priority')).toHaveCount(0)
-  await page.getByTestId('demand-latency').locator('input').fill('250')
-  await page.getByTestId('demand-rate').locator('input').fill('6')
-  await page.getByTestId('apply-link').click()
-  await expect(page.getByTestId('link-dialog')).toHaveCount(0)
+  await page.getByTestId(`${hotChain}-traffic-0-data-volume`).locator('input').fill('512')
+  await page.getByTestId(`${hotChain}-traffic-0-freq`).locator('input').fill('2')
+  await page.getByTestId('close-link-settings').click()
 
   const savedResponse = page.waitForResponse((response) => response.request().method() === 'PUT'
     && new URL(response.url()).pathname === SCENARIO_PATH)
@@ -1744,18 +1739,23 @@ test('P2-7 OPERATOR persists and reloads full data parameters without scenario o
   await expect(page.getByTestId('output-write-interval')).toHaveCount(0)
   await page.getByRole('tab', { name: '链路配置' }).click()
   await page.getByTestId('edit-link-0').click()
-  await expect(page.getByTestId('demand-type')).toContainText('目标指令')
-  await expect(page.getByTestId('demand-volume').locator('input')).toHaveValue('3')
-  await expect(page.getByTestId('demand-volume-unit')).toContainText('MB')
+  await expect(page.getByTestId('link-business-fields')).toHaveCount(0)
   await page.getByTestId('cancel-link').click()
+  await page.getByTestId('open-link-settings').click()
+  await page.getByTestId('hot-link-settings').locator('summary').click()
+  await expect(page.getByTestId(`${hotChain}-traffic-0-type`)).toContainText('目标指令')
+  await expect(page.getByTestId(`${hotChain}-traffic-0-data-volume`).locator('input')).toHaveValue('512')
+  await expect(page.getByTestId(`${hotChain}-traffic-0-freq`).locator('input')).toHaveValue('2')
+  await page.getByTestId('close-link-settings').click()
 
   const persisted = await loadScenarioDraft(request)
   expect(persisted.config.sensors).toEqual(baseline.config.sensors)
   expect(persisted.uiExtensions.sensors).toEqual(baseline.uiExtensions.sensors)
   expect(persisted.config.output).toEqual(APP_CONFIG.scenarioOutput)
-  expect(persisted.config.informationDemand.find(item => item.linkId === baseline.config.links[0]!.id)).toMatchObject({
-    informationType: '目标指令', direction: 'FORWARD', volumeMb: 3, frequencyHz: 2, priority: 'NORMAL', maxLatencyMs: 250, minDataRateMbps: 6,
-  })
+  expect(persisted.config.informationDemand).toEqual(baseline.config.informationDemand)
+  expect(persisted.config.linkSettings?.hotLinks?.forwardParams?.[chainIndex]?.traffics).toMatchObject([
+    { trafficType: 'kForwardTarget', dataVolumeBits: 512, transFrequencyHz: 2 },
+  ])
 
   for (const id of ['open-scenario-operations', 'import-scenario-snapshot', 'undo-scenario', 'reset-scenario', 'scenario-json-preview']) {
     await expect(page.getByTestId(id)).toHaveCount(0)

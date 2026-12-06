@@ -418,6 +418,28 @@ describe('1112 固定模板 + 受控替换生成器', () => {
     expect(arrayValues(pkg, 'comm_platform_MISSION_UAV.txt', 'rt_video_dsts')).toEqual(['command_vehicle', 'rear_comm_vehicle'])
   })
 
+  it('无历史 informationDemand 时，仅靠热链业务也能正确生成前向与返向目的地数组', () => {
+    const draft = createTemplateScenario()
+    draft.config.informationDemand = []
+    draft.config.linkSettings!.hotLinks = {
+      forward: [['fiber_forward', 'c_forward_uav2']],
+      reverse: [['c_return_uav2', 'fiber_return'], ['c_return_uav3']],
+      forwardParams: [{
+        traffics: [{ trafficType: 'kForwardTarget', dataVolumeBits: 512, transFrequencyHz: 10, rateBps: 4_000_000 }],
+      }],
+      reverseParams: [
+        { traffics: [{ trafficType: 'kReturnReconVideo', dataVolumeBits: 4096, transFrequencyHz: 5, rateBps: 8_000_000 }] },
+        { trafficTypes: ['kReturnReconStatus'] },
+      ],
+    }
+    expect(inspectScenarioConfig(draft.config, 'write').result.errors).toEqual([])
+    const pkg = buildMissionPackage(draft)
+    expect(arrayValues(pkg, 'comm_platform_REAR.txt', 'fw_sit_dst')).toEqual([])
+    expect(arrayValues(pkg, 'comm_platform_REAR.txt', 'fw_tgt_dst')).toEqual(['mission_uav_02'])
+    expect(arrayValues(pkg, 'comm_platform_MISSION_UAV.txt', 'rt_video_dsts')).toEqual(['rear_comm_vehicle'])
+    expect(arrayValues(pkg, 'comm_platform_MISSION_UAV.txt', 'rt_status_dsts')).toEqual(['command_vehicle'])
+  })
+
   it('LinkCalc 映射：周期/阈值/编码、业务、热链、端口、环境、干扰均来自场景配置', () => {
     const pkg = buildMissionPackage(createTemplateScenario())
     expect(scalarDirective(pkg, 'update_interval')).toBe(String(LINK_CALC_DEFAULTS.updateIntervalS) + ' sec')

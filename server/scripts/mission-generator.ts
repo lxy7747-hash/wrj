@@ -1685,7 +1685,7 @@ type InformationTypeName = (typeof INFORMATION_TYPE_NAMES)[keyof typeof INFORMAT
 
 /**
  * 由已进入 link_calc traffic_type 的业务推导 REAR/MISSION_UAV 数组目的地，避免生成指向不存在或无路由平台的引用。
- * 前向数组取 traffic_type 的键；返向数组取返向业务的接收平台。
+ * 前向数组取 traffic_type 的键；返向数组优先取显式配置了返向业务的热链终点，其余平台沿用历史信息需求。
  */
 function businessDestinations(
   config: ScenarioDraft['config'],
@@ -1700,8 +1700,31 @@ function businessDestinations(
       .map(([platform]) => platform)))
   }
   const destinations: string[] = []
+  const enabledLinks = config.links.filter(link => mapped.some(item => item.linkId === link.id))
+  const linkById = new Map(enabledLinks.map(link => [link.id, link]))
+  const hot = readHotLinks(readLinkSettings(config).hotLinks)
+  const handledSources = new Set<string>()
+  const hotOverriddenSources = new Set<string>()
+  hot.reverse.forEach((chainIds, index) => {
+    const first = chainIds[0] ? linkById.get(chainIds[0]) : undefined
+    const last = chainIds.at(-1) ? linkById.get(chainIds.at(-1)!) : undefined
+    const source = first?.sourcePlatformId
+    const destination = last?.targetPlatformId
+    if (!source || handledSources.has(source)) return
+    handledSources.add(source)
+    const params = hot.reverseParams?.[index]
+    const configuredTraffics = params?.traffics
+    const configuredTypes = params?.trafficTypes
+    if (!configuredTraffics?.length && !configuredTypes?.length) return
+    hotOverriddenSources.add(source)
+    const configured = configuredTraffics?.length
+      ? configuredTraffics.some(item => item.trafficType === type)
+      : Boolean(configuredTypes?.includes(type))
+    if (configured && destination) destinations.push(destination)
+  })
   config.informationDemand.forEach((demand, index) => {
     if (demand.enabled === false) return
+    if (hotOverriddenSources.has(demand.sourcePlatformId)) return
     if (demand.linkId !== undefined && !mapped.some(item => item.linkId === demand.linkId)) return
     if (INFORMATION_TYPE_NAMES[demand.informationType as keyof typeof INFORMATION_TYPE_NAMES] !== type) return
     const associatedDirection = demand.linkId === undefined ? undefined : mapped.find(item => item.linkId === demand.linkId)?.direction

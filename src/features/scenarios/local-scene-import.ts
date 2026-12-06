@@ -2,7 +2,7 @@ import type { InformationDemand, Link, PlatformType, SatelliteType, ScenarioConf
 import { isInitialNodeSnapshot, type InitialNodeSnapshot } from '../situation/initial-nodes'
 import { isPositionSnapshot, type PositionSnapshot } from '../situation/position-updates'
 import { selectFileCommunicationLinks } from '../situation/file-communication-links'
-import { inspectScenarioConfig, PLATFORM_TYPE_DOMAINS } from './scenario-validation'
+import { inspectScenarioConfig, PLATFORM_TYPE_DOMAINS, type SavedLinkEndpoints } from './scenario-validation'
 import { PLATFORM_POSITION_RULES } from './platform-position-rules'
 
 export interface LocalNodeChoice {
@@ -37,7 +37,7 @@ export function localImportLinks(initial: InitialNodeSnapshot, positions: Positi
 }
 
 /** 创建独立候选配置；只合并明确选择的节点/新链路，全部校验通过后才可原子应用。 */
-export function buildLocalSceneImport(base: ScenarioConfig, input: LocalSceneImport): { config?: ScenarioConfig; errors: ValidationIssue[] } {
+export function buildLocalSceneImport(base: ScenarioConfig, input: LocalSceneImport, savedLinks: readonly SavedLinkEndpoints[] = []): { config?: ScenarioConfig; errors: ValidationIssue[] } {
   const errors: ValidationIssue[] = []
   const fail = (message: string, fieldPath: string) => errors.push({ severity: 'ERROR', code: 'LOCAL_IMPORT_INVALID', message, fieldPath })
   if (!input.initial || !isInitialNodeSnapshot(input.initial) || !isPositionSnapshot(input.positions)) {
@@ -121,6 +121,6 @@ export function buildLocalSceneImport(base: ScenarioConfig, input: LocalSceneImp
   }
   if (errors.length) return { errors }
   const candidate = { ...config, platforms, links, informationDemand: demands }
-  const inspection = inspectScenarioConfig(candidate, 'write')
+  const inspection = inspectScenarioConfig(candidate, 'write', savedLinks)
   return inspection.result.valid ? { config: candidate as ScenarioConfig, errors: [] } : { errors: inspection.result.errors }
 }

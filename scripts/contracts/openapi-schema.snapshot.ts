@@ -3035,6 +3035,9 @@ export const OPENAPI_SCHEMA_SNAPSHOT: Readonly<Record<string, unknown>> = Object
       },
       {
         "$ref": "#/components/schemas/ScenarioConfigWriteConstraints"
+      },
+      {
+        "$ref": "#/components/schemas/ScenarioBusinessRequirement"
       }
     ]
   },
@@ -4159,6 +4162,77 @@ export const OPENAPI_SCHEMA_SNAPSHOT: Readonly<Record<string, unknown>> = Object
       }
     }
   },
+  "HotLinkParamsWithBusiness": {
+    "type": "array",
+    "contains": {
+      "type": "object",
+      "anyOf": [
+        {
+          "required": [
+            "traffics"
+          ]
+        },
+        {
+          "required": [
+            "trafficTypes"
+          ]
+        }
+      ]
+    }
+  },
+  "ScenarioBusinessRequirement": {
+    "description": "场景至少配置一项热链业务，旧场景也可沿用原有信息需求。",
+    "anyOf": [
+      {
+        "required": [
+          "informationDemand"
+        ],
+        "properties": {
+          "informationDemand": {
+            "minItems": 1
+          }
+        }
+      },
+      {
+        "required": [
+          "linkSettings"
+        ],
+        "properties": {
+          "linkSettings": {
+            "required": [
+              "hotLinks"
+            ],
+            "properties": {
+              "hotLinks": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "forwardParams"
+                    ],
+                    "properties": {
+                      "forwardParams": {
+                        "$ref": "#/components/schemas/HotLinkParamsWithBusiness"
+                      }
+                    }
+                  },
+                  {
+                    "required": [
+                      "reverseParams"
+                    ],
+                    "properties": {
+                      "reverseParams": {
+                        "$ref": "#/components/schemas/HotLinkParamsWithBusiness"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
   "HotLinkChainParams": {
     "type": [
       "object",
@@ -4522,6 +4596,11 @@ export const OPENAPI_SCHEMA_SNAPSHOT: Readonly<Record<string, unknown>> = Object
     }
   },
   "ScenarioConfig": {
+    "allOf": [
+      {
+        "$ref": "#/components/schemas/ScenarioBusinessRequirement"
+      }
+    ],
     "type": "object",
     "additionalProperties": false,
     "required": [
@@ -4593,7 +4672,6 @@ export const OPENAPI_SCHEMA_SNAPSHOT: Readonly<Record<string, unknown>> = Object
       },
       "informationDemand": {
         "type": "array",
-        "minItems": 1,
         "items": {
           "$ref": "#/components/schemas/InformationDemand"
         }

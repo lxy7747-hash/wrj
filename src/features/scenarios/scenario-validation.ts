@@ -791,12 +791,13 @@ function inspectLink(value: unknown, index: number, platformIds: ReadonlySet<str
  * @param value 未受信任的链路设置。
  * @param platforms 未受信任的节点集合，用于核对卫星类型。
  * @param errors 接收错误的数组；错误路径用于页面定位。
+ * @returns 热链中是否已显式配置业务。
  */
 function inspectLinkSettings(value: unknown, platforms: unknown, errors: ValidationIssue[], mode: 'read' | 'write',
-  links: unknown = []): void {
+  links: unknown = []): boolean {
   if (!isClosedObject(value, ['enabledSatellites', 'switchCooldownS'], ['messageIntervalS', 'enabledTypes', ...RETIRED_LINK_SETTINGS_KEYS, 'linkCalc', 'hotLinks', 'switchStableChecks', 'switchConsistencyCheck', 'minimumGxbDb', 'maximumBer', 'minimumGxbImprovementDb', 'minimumBerImprovementFactor', 'switchCooldownFrames', 'minimumSpatialIsolationDb', 'minimumReceivedPowerDbm', 'failureGxbDb', 'failureBer'])) {
     addError(errors, 'LINK_SETTINGS_INVALID', '链路启停与切换策略结构不正确。', 'linkSettings')
-    return
+    return false
   }
   if (Object.hasOwn(value, 'enabledTypes')) {
     const keys = mode === 'read' && typeof value.enabledTypes === 'object' && value.enabledTypes !== null && !Object.hasOwn(value.enabledTypes, 'FIBER')
@@ -851,15 +852,16 @@ function inspectLinkSettings(value: unknown, platforms: unknown, errors: Validat
   }
   if (Object.hasOwn(value, 'messageIntervalS') && !isPositiveFiniteNumber(value.messageIntervalS)) addError(errors, 'MESSAGE_INTERVAL_INVALID', '业务发送周期必须大于 0 秒。', 'linkSettings.messageIntervalS')
   if (Object.hasOwn(value, 'linkCalc')) inspectLinkCalc(value.linkCalc, errors)
-  if (Object.hasOwn(value, 'hotLinks')) inspectHotLinks(value.hotLinks, links, errors)
+  return Object.hasOwn(value, 'hotLinks') && inspectHotLinks(value.hotLinks, links, errors)
 }
 
-/** 校验热链配置：每条热链首尾相接、方向与所在列表一致，且可选速率/传输频次为正有限数值。 */
-function inspectHotLinks(value: unknown, links: unknown, errors: ValidationIssue[]): void {
+/** 校验热链路径与业务参数，并返回是否有已配置的业务类型。 */
+function inspectHotLinks(value: unknown, links: unknown, errors: ValidationIssue[]): boolean {
   if (!isClosedObject(value, ['forward', 'reverse'], ['forwardParams', 'reverseParams'])) {
     addError(errors, 'HOT_LINKS_INVALID', '热链配置结构不正确。', 'linkSettings.hotLinks')
-    return
+    return false
   }
+  let hasTraffic = false
   const knownLinks = Array.isArray(links) ? links.filter((link): link is Link => typeof link === 'object' && link !== null) : []
   for (const [key, direction, paramsKey] of [['forward', 'FORWARD', 'forwardParams'], ['reverse', 'REVERSE', 'reverseParams']] as const) {
     const chains = value[key]
@@ -904,6 +906,7 @@ function inspectHotLinks(value: unknown, links: unknown, errors: ValidationIssue
                 addError(errors, 'HOT_LINK_TRAFFIC_TYPE_DUPLICATED', '同一条热链内不能配置重复的业务类型。', `${itemPath}.trafficType`)
               } else {
                 seenTypes.add(item.trafficType)
+                hasTraffic = true
               }
               if (Object.hasOwn(item, 'dataVolumeBits') && item.dataVolumeBits !== undefined && (!isFiniteNumber(item.dataVolumeBits, 0) || item.dataVolumeBits <= 0)) {
                 addError(errors, 'HOT_LINK_DATA_VOLUME_INVALID', '热链数据量必须大于 0 bit。', `${itemPath}.dataVolumeBits`)
@@ -922,7 +925,8 @@ function inspectHotLinks(value: unknown, links: unknown, errors: ValidationIssue
             && entry.trafficTypes.length > 0
             && entry.trafficTypes.every(item => typeof item === 'string' && allowedTypes.has(item))
             && new Set(entry.trafficTypes).size === entry.trafficTypes.length
-          if (!validTypes) {
+          if (validTypes) hasTraffic = true
+          else {
             addError(
               errors,
               'HOT_LINK_TRAFFIC_TYPE_INVALID',
@@ -946,6 +950,7 @@ function inspectHotLinks(value: unknown, links: unknown, errors: ValidationIssue
       })
     }
   }
+  return hasTraffic
 }
 
 /** 校验 link_calc 全局阈值、干扰圈半径、信道编码与链路最大传输距离。 */
@@ -1647,14 +1652,17 @@ function inspectPlatformReferences(
   })
 }
 
+export type SavedLinkEndpoints = Pick<Link, 'type' | 'id' | 'sourcePlatformId' | 'targetPlatformId' | 'relayPlatformId'>
+
 /**
  * 校验场景配置 1.0 的全部规范字段，并读取安全配置对象。
  * @param value 待校验的完整场景配置。
  * @param mode 读取兼容旧卫星与旧干扰距离；写入要求明确子类型及 1～24 海里距离。
+ * @param savedLinks 仅保存已有草稿时传入其已持久化的链路，用于核对历史超限链路的编号和端点。
  * @returns 校验结果；通过时额外返回重建后的场景身份对象。
  * @remarks 覆盖平台、链路、干扰器、传感器、输出和信息需求，不修改原始配置。
  */
-export function inspectScenarioConfig(value: unknown, mode: 'read' | 'write' = 'read'): ScenarioInspection {
+export function inspectScenarioConfig(value: unknown, mode: 'read' | 'write' = 'read', savedLinks: readonly SavedLinkEndpoints[] = []): ScenarioInspection {
   const errors: ValidationIssue[] = []
   const warnings: ValidationIssue[] = []
   if (!isClosedObject(value, ROOT_KEYS, ['linkSettings', 'jammingEnabled', 'deviceParameters'])) {
@@ -1667,8 +1675,12 @@ export function inspectScenarioConfig(value: unknown, mode: 'read' | 'write' = '
   if (!Array.isArray(value.jammers)) addError(errors, 'JAMMERS_INVALID', '干扰设备配置格式不正确。', 'jammers')
   if (!Array.isArray(value.sensors)) addError(errors, 'SENSORS_INVALID', '传感器配置格式不正确。', 'sensors')
   if (typeof value.output !== 'object' || value.output === null || Array.isArray(value.output)) addError(errors, 'OUTPUT_INVALID', '输出配置格式不正确。', 'output')
-  if (!Array.isArray(value.informationDemand) || value.informationDemand.length === 0) addError(errors, 'INFORMATION_DEMAND_INVALID', '场景至少需要一项信息需求。', 'informationDemand')
-  if (Object.hasOwn(value, 'linkSettings')) inspectLinkSettings(value.linkSettings, value.platforms, errors, mode, value.links)
+  const hasHotLinkTraffic = Object.hasOwn(value, 'linkSettings') && inspectLinkSettings(value.linkSettings, value.platforms, errors, mode, value.links)
+  if (!Array.isArray(value.informationDemand)) {
+    addError(errors, 'INFORMATION_DEMAND_INVALID', '历史信息需求须为列表。', 'informationDemand')
+  } else if (value.informationDemand.length === 0 && !hasHotLinkTraffic) {
+    addError(errors, 'INFORMATION_DEMAND_INVALID', '请在链路设置的热链配置中添加至少一项业务。', 'linkSettings.hotLinks')
+  }
   if (Object.hasOwn(value, 'jammingEnabled') && typeof value.jammingEnabled !== 'boolean') addError(errors, 'JAMMING_ENABLED_INVALID', '干扰总开关必须为布尔值。', 'jammingEnabled')
 
   if (!isClosedObject(value.scenario, SCENARIO_KEYS, ['phases', 'realtime'])) {
@@ -1902,14 +1914,21 @@ export function inspectScenarioConfig(value: unknown, mode: 'read' | 'write' = '
       : undefined
     if (linkIds.size !== value.links.length) addError(errors, 'LINK_ID_DUPLICATED', '链路 ID 不允许为空或重复。', 'links')
     if (mode === 'write') {
-      const laserIndices = value.links
-        .map((link, index) => (typeof link === 'object' && link !== null && (link as { type?: unknown }).type === 'LASER' ? index : -1))
-        .filter(index => index >= 0)
-      if (laserIndices.length > 1) {
-        for (const duplicateIndex of laserIndices.slice(1)) {
-          addError(errors, 'LASER_LINK_LIMIT_EXCEEDED', '每个场景最多只能配置 1 条激光链路。', `links[${duplicateIndex}]`)
+      const savedLasers = new Map(savedLinks.filter(link => link.type === 'LASER').map(link => [link.id, link]))
+      let laserCount = 0
+      value.links.forEach((link, index) => {
+        if (link?.type !== 'LASER') return
+        laserCount++
+        if (savedLasers.size > 1) {
+          const original = savedLasers.get(link.id)
+          if (!original || original.sourcePlatformId !== link.sourcePlatformId || original.targetPlatformId !== link.targetPlatformId
+            || (original.relayPlatformId ?? null) !== (link.relayPlatformId ?? null)) {
+            addError(errors, 'LASER_LINK_LIMIT_EXCEEDED', '历史场景只能保留或删除原有激光链路，不能新增或更换端点。', `links[${index}]`)
+          }
+        } else if (laserCount > 1) {
+          addError(errors, 'LASER_LINK_LIMIT_EXCEEDED', '每个场景最多只能配置 1 条激光链路。', `links[${index}]`)
         }
-      }
+      })
     }
     value.links.forEach((link, index) => {
       inspectLink(link, index, platformIds, errors, mode)

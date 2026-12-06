@@ -56,6 +56,20 @@ function fillLaser(wrapper: VueWrapper): void {
 }
 
 describe('激光链路编辑器', () => {
+  it('历史超限链路只读回显已存端点，修改其他字段不会重新选择端点', async () => {
+    const original = link('LASER')
+    const platforms = (fixtureSource.scenario.platforms as Platform[]).filter(p => [original.sourcePlatformId, original.targetPlatformId].includes(p.id))
+    const wrapper = mountEditor(original, { platforms, preserveLaserEndpoints: true })
+    expect(wrapper.get('[data-testid="laser-endpoint-summary"]').text()).toContain('历史激光链路的端点已锁定')
+    expect(wrapper.find('[data-testid="link-source"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="link-target"]').exists()).toBe(false)
+    numberInput(wrapper, 'link-power').vm.$emit('update:modelValue', 7)
+    await wrapper.get('[data-testid="apply-link"]').trigger('click')
+    expect(wrapper.emitted('apply')?.[0]?.[0]).toMatchObject({
+      id: original.id, sourcePlatformId: original.sourcePlatformId, targetPlatformId: original.targetPlatformId, txPower: 7,
+    })
+    wrapper.unmount()
+  })
   it('切换激光时采用 1112 lazer_link 9 项有效物理参数，并隐藏不落脚本的冗余字段', async () => {
     const wrapper = mountEditor(link())
     await switchToLaser(wrapper)

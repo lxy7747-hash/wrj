@@ -292,18 +292,14 @@ export function createVersaTilesPlugin(): Plugin {
     try {
       while (Date.now() < deadline) {
         const state = await probeMapService(probeTimeoutMs)
-        if (state === 'compatible') {
-          return
-        }
-        if (state === 'occupied') {
-          throw new Error(
-            `地图端口 ${mapPort} 已被不匹配的服务占用，未启动第二个服务，也未终止未知进程。`,
-          )
-        }
         if (processFailure) {
           const details = stderr.trim()
           throw new Error(details ? `${processFailure}：${details}` : processFailure)
         }
+        if (state === 'compatible') {
+          return
+        }
+        // 自启进程开始监听后，两份 TileJSON 可能尚未全部就绪。
         await delay(startupPollIntervalMs)
       }
 

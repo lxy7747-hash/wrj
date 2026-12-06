@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, toRaw, watch } from 'vue'
 import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { ScenarioDraft } from '../../contracts/domain-models'
-import { createScenarioSnapshot, scenarioSnapshotId, scenarioImportMigrationNotes } from '../../features/scenarios/scenario-snapshot'
+import { createScenarioSnapshot, previewLaserLinkImport, scenarioSnapshotId, scenarioImportMigrationNotes } from '../../features/scenarios/scenario-snapshot'
+import { parseJsonText } from '../../features/scenarios/scenario-validation'
 import { saveScriptText } from '../../features/scenarios/script-file'
 import { formatDateTime } from '../../features/shared/date-time'
 import { useScenarioStore } from '../../stores/scenario'
@@ -21,8 +22,16 @@ const selecting = ref(false)
 const templateDialog = ref(false)
 const templateId = ref('')
 const templateName = ref('')
-const busy = computed(() => selecting.value || ['LOADING', 'VALIDATING', 'EXECUTING'].includes(store.listState))
+const laserImport = shallowRef<{ preview: NonNullable<ReturnType<typeof previewLaserLinkImport>>, current: () => boolean }>()
+const selectedLaserId = ref('')
+const removeAffectedChains = ref(false)
+const laserChoice = computed(() => laserImport.value?.preview.select(selectedLaserId.value))
+watch(selectedLaserId, () => { removeAffectedChains.value = false }, { flush: 'sync' })
+const busy = computed(() => selecting.value || !!laserImport.value || ['LOADING', 'VALIDATING', 'EXECUTING'].includes(store.listState))
 const canWrite = computed(() => auth.authorize('SCENARIO_DRAFT_WRITE').allowed)
+watch([() => store.requestEpoch, () => auth.principal?.userId, canWrite], () => {
+  if (laserImport.value && !laserImport.value.current()) laserImport.value = undefined
+})
 const selectedScenes = ref<ScenarioDraft[]>([])
 watch(() => store.scenes, () => { selectedScenes.value = [] })
 
@@ -232,23 +241,54 @@ async function importJson(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (!file || !canWrite.value) return
+  if (!file || !canWrite.value || busy.value) return
   importError.value = ''
   if (file.size > 4 * 1024 * 1024) { importError.value = '场景 JSON 文件不能超过 4 MiB。'; return }
-  let text: string
-  try { text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()) }
-  catch { importError.value = '文件不是有效的 UTF-8 文本。'; return }
-  if (!active) return
-  const existing = (() => { try { return scenarioSnapshotId(JSON.parse(text)) } catch { return undefined } })()
+  const epoch = store.requestEpoch
+  const userId = auth.principal?.userId
+  const current = () => active && !editing.value && canWrite.value && store.requestEpoch === epoch && auth.principal?.userId === userId
+  selecting.value = true
+  try {
+    let text: string
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()) }
+    catch { importError.value = '文件不是有效的 UTF-8 文本。'; return }
+    if (!current()) return
+    const parsed = parseJsonText(text)
+    if (!parsed.valid) { importError.value = `场景快照 JSON ${parsed.issue.message}`; return }
+    let preview
+    try { preview = previewLaserLinkImport(parsed.value) }
+    catch (error) { importError.value = error instanceof Error ? error.message : '无法预览场景链路。'; return }
+    if (preview) {
+      selectedLaserId.value = ''
+      removeAffectedChains.value = false
+      laserImport.value = { preview, current }
+      return
+    }
+    await submitJson(parsed.value, current)
+  } finally { selecting.value = false }
+}
+
+async function confirmLaserImport(): Promise<void> {
+  const pending = laserImport.value
+  const choice = laserChoice.value
+  if (!pending?.current() || !choice || selecting.value || (choice.affectedChains.length && !removeAffectedChains.value)) return
+  laserImport.value = undefined
+  selecting.value = true
+  try { await submitJson(choice.value, pending.current) }
+  finally { selecting.value = false }
+}
+
+async function submitJson(value: unknown, current: () => boolean): Promise<void> {
+  const existing = scenarioSnapshotId(value)
   if (existing && store.scenes.some(scene => scene.config.scenario.id === existing)) {
     try {
       await ElMessageBox.confirm(`场景编号 ${existing} 已存在，导入将以文件内容覆盖该场景（可在编辑页撤销）。`, '导入场景 JSON', { type: 'warning', confirmButtonText: '覆盖导入', cancelButtonText: '取消' })
     } catch { return }
   }
-  selecting.value = true
+  if (!current()) return
   try {
-    const imported = await store.importScenarioSnapshot(text)
-    if (!active) return
+    const imported = await store.importScenarioSnapshot(JSON.stringify(value))
+    if (!current()) return
     if (!imported) {
       const fieldPath = store.validation.errors[0]?.fieldPath
       importError.value = `${store.resultMessage}${fieldPath ? `（字段：${fieldPath.replace(/^items\[0\]\./, '')}）` : ''}`
@@ -256,17 +296,15 @@ async function importJson(event: Event): Promise<void> {
       return
     }
     const name = store.draft?.config.scenario.name ?? ''
-    let migrationNotes: string[] = []
-    try { migrationNotes = store.draft ? scenarioImportMigrationNotes(JSON.parse(text), store.draft) : [] } catch { migrationNotes = [] }
+    const migrationNotes = store.draft ? scenarioImportMigrationNotes(value, store.draft) : []
     if (migrationNotes.length > 0) ElMessage.info(migrationNotes.join('；'))
     const result = await generateImportedScript()
-    if (!active || !result) return
+    if (!current() || !result) return
     if (result.ok) ElMessage.success(`已导入场景“${name}”。`)
     else ElMessage.warning(`已导入场景“${name}”，但 TXT 未生成：${result.message} 可进入场景点击“保存”重试。`)
     store.resetToSafeEmpty()
   } finally {
-    selecting.value = false
-    await store.loadScenes()
+    if (active) await store.loadScenes()
   }
 }
 
@@ -394,6 +432,27 @@ onMounted(() => { void refreshScenes() })
       </div>
     </div>
 
+    <el-dialog :model-value="!!laserImport" class="scenario-dialog" title="预览旧场景的激光链路" width="min(600px, calc(100vw - 2rem))" @update:model-value="laserImport = undefined">
+      <template v-if="laserImport">
+        <p>文件中有 {{ laserImport.preview.options.length }} 条激光链路。请选择一条导入，原 JSON 文件保持完整。</p>
+        <el-form label-position="top">
+          <el-form-item label="保留的激光链路" required>
+            <el-select v-model="selectedLaserId" filterable placeholder="按链路编号或节点名称选择" style="width: 100%" data-testid="laser-import-select">
+              <el-option v-for="link in laserImport.preview.options" :key="link.id" :value="link.id" :label="link.label" />
+            </el-select>
+          </el-form-item>
+        </el-form>
+        <div v-if="laserChoice && (laserChoice.detachedDemands.length || laserChoice.affectedChains.length)" class="laser-import-references">
+          <p v-if="laserChoice.detachedDemands.length">以下业务将保留配置并解除原链路关联：{{ laserChoice.detachedDemands.join('、') }}。</p>
+          <p v-if="laserChoice.affectedChains.length">以下热链引用了未保留的链路：{{ laserChoice.affectedChains.join('、') }}。</p>
+        </div>
+        <el-checkbox v-if="laserChoice?.affectedChains.length" v-model="removeAffectedChains" data-testid="laser-import-chains">同意从导入副本移除上述整条热链及其业务参数</el-checkbox>
+      </template>
+      <template #footer>
+        <el-button data-testid="laser-import-cancel" @click="laserImport = undefined">取消</el-button>
+        <el-button type="primary" data-testid="laser-import-confirm" :disabled="!canWrite || !laserChoice || (!!laserChoice.affectedChains.length && !removeAffectedChains)" @click="confirmLaserImport">确认选择并导入</el-button>
+      </template>
+    </el-dialog>
     <el-dialog v-model="templateDialog" class="scenario-dialog" title="从模板创建场景" width="min(480px, calc(100vw - 2rem))" :close-on-click-modal="!selecting" :show-close="!selecting">
       <el-form label-position="top">
         <el-form-item label="场景模板"><el-select v-model="templateId" style="width: 100%" :loading="store.templateState === 'LOADING'" :disabled="selecting" placeholder="请选择场景模板" data-testid="scene-template-select">
@@ -409,6 +468,11 @@ onMounted(() => { void refreshScenes() })
 </template>
 
 <style scoped>
+.laser-import-references {
+  max-height: 20vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
 .scene-list {
   display: grid;
   align-content: start;

@@ -42,7 +42,7 @@ function existing(row: LocalNodeChoice) {
 function inspectNode(row: LocalNodeChoice): string {
   if (!initial.value || !store.draft) return ''
   if (!row.type) return '请选择场景类型'
-  return buildLocalSceneImport(toRaw(store.draft.config), input([{ ...row, selected: true }])).errors.map(error => error.message).join('；')
+  return buildLocalSceneImport(toRaw(store.draft.config), input([{ ...row, selected: true }]), store.savedLaserLinks).errors.map(error => error.message).join('；')
 }
 function chooseType(row: LocalNodeChoice, value: PlatformType): void {
   row.type = value
@@ -103,7 +103,7 @@ function input(choices = nodes.value): ImportInput {
 async function apply(): Promise<void> {
   if (disabled.value || loading.value || confirming.value || !initial.value || !store.draft) return
   const candidate = structuredClone(input())
-  const result = buildLocalSceneImport(toRaw(store.draft.config), candidate)
+  const result = buildLocalSceneImport(toRaw(store.draft.config), candidate, store.savedLaserLinks)
   errors.value = result.errors
   if (!result.config) return
   const expected = { ...context }

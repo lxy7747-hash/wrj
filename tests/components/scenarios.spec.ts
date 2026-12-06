@@ -112,6 +112,44 @@ function confirmation(): ConfirmationContext {
 }
 
 describe('P2-1 场景管理页面', () => {
+  it('旧场景改名可保存全部激光链路，保存不触发生成，显式预览及新建副本仍受单条限制', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useAuthStore().$patch({ principal: OPERATOR, role: 'OPERATOR', permissions: [...OPERATOR.permissions] })
+    const scenario = useScenarioStore()
+    const old = draft()
+    const laser = old.config.links.find(link => link.type === 'LASER')!
+    const extra = { ...laser, id: 'L-HISTORY', enabled: false }
+    old.config.links.push(extra)
+    for (const p of old.config.platforms.filter(p => p.linkIds.includes(laser.id))) p.linkIds.push(extra.id)
+    const saved = structuredClone(old)
+    saved.config.scenario.name = '历史场景保留全部链路'
+    saved.revision++
+    const fetchSpy = vi.fn().mockResolvedValueOnce(response(old)).mockResolvedValueOnce(response(saved))
+    vi.stubGlobal('fetch', fetchSpy)
+    expect(await scenario.loadScenario()).toBe(true)
+    const wrapper = mount(ScenariosPage, { props: { managed: true }, global: { plugins: [pinia, ElementPlus] } })
+    const message = vi.spyOn(ElMessage, 'success')
+    expect(wrapper.get('[data-testid="generate-script"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="generate-script-file"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('[data-testid="scenario-name"]').setValue(saved.config.scenario.name)
+    await wrapper.get('[data-testid="save-scenario"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('saved')).toHaveLength(1)
+    expect(JSON.parse(fetchSpy.mock.calls[1]![1].body).config.links.filter((l: { type: string }) => l.type === 'LASER')).toEqual([laser, extra])
+    expect(message).toHaveBeenCalledWith(expect.stringContaining('已保留原有激光链路'))
+    expect(await scenario.generateScriptPreview()).toBe(false)
+    expect(scenario.scriptResultMessage).toContain('最多一条')
+    scenario.draft!.config.links.find(link => link.id === extra.id)!.targetPlatformId = 'AIR-02'
+    scenario.markDirty()
+    expect(await scenario.saveScenario()).toBe(false)
+    expect(scenario.validation.errors).toContainEqual(expect.objectContaining({ code: 'LASER_LINK_LIMIT_EXCEEDED' }))
+    expect(scenario.prepareSceneCopy(old.config, old.uiExtensions, '新的副本')).toBe(true)
+    expect(await scenario.saveScenario()).toBe(false)
+    expect(scenario.validation.errors).toContainEqual(expect.objectContaining({ message: '每个场景最多只能配置 1 条激光链路。' }))
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+  })
+
   it('关联资源只在节点详情展示，查看不修改草稿，锁定仍可查看且切换草稿关闭详情', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)
@@ -567,6 +605,16 @@ describe('P2-1 场景管理页面', () => {
     setActivePinia(pinia)
     useAuthStore().$patch({ principal: OPERATOR, role: 'OPERATOR', permissions: [...OPERATOR.permissions] })
     let persisted = draft()
+    const existingLink = persisted.config.links[0]!
+    Object.assign(persisted.config.informationDemand[0]!, {
+      linkId: existingLink.id, direction: existingLink.direction,
+      sourcePlatformId: existingLink.sourcePlatformId, destinationPlatformIds: [existingLink.targetPlatformId],
+      volumeMb: 3, frequencyHz: 2,
+    })
+    persisted.config.linkSettings = { ...readLinkSettings(persisted.config), hotLinks: {
+      forward: [['L-DL-05', 'L-DL-06']], reverse: [],
+      forwardParams: [{ traffics: [{ trafficType: 'kForwardTarget', dataVolumeBits: 512, transFrequencyHz: 9 }] }],
+    } }
     vi.stubGlobal('fetch', vi.fn(async (_url: unknown, options?: RequestInit) => {
       if (options?.method === 'PUT') {
         const body = JSON.parse(String(options.body))
@@ -588,14 +636,10 @@ describe('P2-1 场景管理页面', () => {
     const dialog = wrapper.findComponent({ name: 'LinkEditorDialog' })
     expect(document.querySelector('[data-testid="link-legacy-demand"]')).toBeNull()
     expect(document.querySelector('[data-testid="business-dialog"]')).toBeNull()
-    expect(dialog.props('demand')).toMatchObject({ direction: 'FORWARD', informationType: '态势信息', volumeMb: 0.000256 })
-    expect(document.querySelector('[data-testid="demand-direction"]')).toBeNull()
-    expect(document.querySelector('[data-testid="demand-source"]')).toBeNull()
-    const direction = dialog.findAllComponents({ name: 'ElSelect' }).find(item => item.attributes('data-testid') === 'link-direction')!
-    direction.vm.$emit('update:modelValue', 'REVERSE')
+    expect(document.querySelector('[data-testid="link-business-fields"]')).toBeNull()
+    const selector = (id: string) => dialog.findAllComponents({ name: 'ElSelect' }).find(item => item.attributes('data-testid') === id)!
+    selector('link-direction').vm.$emit('update:modelValue', 'REVERSE')
     await flushPromises()
-    expect(dialog.findAllComponents({ name: 'ElSelect' }).find(item => item.attributes('data-testid') === 'demand-volume-unit')!.props('modelValue')).toBe('MB')
-    expect(dialog.findAllComponents({ name: 'ElInputNumber' }).find(item => item.attributes('data-testid') === 'demand-volume')!.props('modelValue')).toBe(2)
     document.querySelector<HTMLElement>('[data-testid="cancel-link"]')!.click()
     await flushPromises()
     expect(scenario.draft!.config).toEqual(original)
@@ -603,48 +647,22 @@ describe('P2-1 场景管理页面', () => {
 
     await wrapper.get('[data-testid="add-link"]').trigger('click')
     await flushPromises()
-    const selector = (id: string) => dialog.findAllComponents({ name: 'ElSelect' }).find(item => item.attributes('data-testid') === id)!
-    const initialDemand = structuredClone(toRaw(dialog.props('demand')!))
-    selector('demand-volume-unit').vm.$emit('update:modelValue', 'MB')
-    await flushPromises()
-    const volume = dialog.findAllComponents({ name: 'ElInputNumber' }).find(item => item.attributes('data-testid') === 'demand-volume')!
-    volume.vm.$emit('update:modelValue', -1)
-    document.querySelector<HTMLElement>('[data-testid="apply-link"]')!.click()
-    await flushPromises()
-    expect(document.querySelector('.el-message--warning')?.textContent).toContain('数据量不能小于')
-    expect(dialog.props('error')).toBe('')
-    expect(scenario.draft!.config).toEqual(original)
-    volume.vm.$emit('update:modelValue', 3)
     selector('link-direction').vm.$emit('update:modelValue', 'REVERSE')
     // 新模板微波端口为“后方指挥节点 ↔ 任务/中继无人机”，目标选任务无人机 AIR-01。
     selector('link-target').vm.$emit('update:modelValue', 'AIR-01')
     await flushPromises()
     document.querySelector<HTMLElement>('[data-testid="apply-link"]')!.click()
     await flushPromises()
-    const savedDemand = { ...initialDemand, linkId: 'L-CFG-001', direction: 'REVERSE', informationType: '侦察信息', frequencyHz: 30, minDataRateMbps: 2, volumeMb: 3, destinationPlatformIds: ['AIR-01'] }
-    expect(scenario.draft!.config.informationDemand).toEqual([...original.informationDemand, savedDemand])
+    expect(scenario.draft!.config.informationDemand).toEqual(original.informationDemand)
     expect(scenario.draft!.config.links.at(-1)).toMatchObject({ id: 'L-CFG-001', direction: 'REVERSE', targetPlatformId: 'AIR-01' })
     expect(wrapper.find('[data-testid="information-demand-table"]').exists()).toBe(false)
     expect(await scenario.saveScenario()).toBe(true)
     expect(await scenario.loadScenario()).toBe(true)
-    expect(scenario.draft!.config.informationDemand).toEqual([...original.informationDemand, savedDemand])
+    expect(scenario.draft!.config.informationDemand).toEqual(original.informationDemand)
     await flushPromises()
     await wrapper.get(`[data-testid="edit-link-${original.links.length}"]`).trigger('click')
     await flushPromises()
-    expect(dialog.props('demand')).toEqual(savedDemand)
-    dialog.vm.$emit('update:modelValue', false)
-    await nextTick()
-    await wrapper.get('[data-testid="save-scenario"]').trigger('click')
-    await flushPromises()
-    wrapper.findComponent({ name: 'ValidationPanel' }).vm.$emit('locate', {
-      severity: 'ERROR', code: 'TEST', message: '请检查通信方向', fieldPath: `informationDemand[${original.informationDemand.length}].direction`,
-    })
-    await flushPromises()
-    expect(dialog.props('modelValue')).toBe(true)
-    expect(dialog.props('error')).toBe('请检查通信方向')
-    dialog.vm.$emit('opened')
-    await flushPromises()
-    await vi.waitFor(() => expect(document.activeElement?.closest('[data-testid="link-direction"]')).not.toBeNull())
+    expect(document.querySelector('[data-testid="link-business-fields"]')).toBeNull()
     const snapshot = structuredClone(toRaw(scenario.draft!.config))
     scenario.draft!.locked = true
     document.querySelector<HTMLElement>('[data-testid="apply-link"]')!.click()
@@ -658,6 +676,22 @@ describe('P2-1 场景管理页面', () => {
     await nextTick()
     expect(scenario.draft!.config.informationDemand).toEqual(original.informationDemand)
     expect(scenario.draft!.config.links).toEqual(original.links)
+    expect(scenario.draft!.config.linkSettings?.hotLinks).toEqual(original.linkSettings?.hotLinks)
+
+    await wrapper.get('[data-testid="edit-link-0"]').trigger('click')
+    await flushPromises()
+    document.querySelector<HTMLElement>('[data-testid="apply-link"]')!.click()
+    await flushPromises()
+    expect(dialog.props('modelValue')).toBe(false)
+    expect(scenario.draft!.config.informationDemand).toEqual(original.informationDemand)
+
+    const deleteExisting = wrapper.findAllComponents({ name: 'ElPopconfirm' }).find(item => item.find('[data-testid="delete-link-0"]').exists())!
+    deleteExisting.vm.$emit('confirm', new MouseEvent('click'))
+    await nextTick()
+    const legacy = structuredClone(original.informationDemand[0]!)
+    delete legacy.linkId
+    expect(scenario.draft!.config.informationDemand).toEqual([legacy])
+    expect(scenario.draft!.config.linkSettings?.hotLinks).toEqual(original.linkSettings?.hotLinks)
   })
   it('缩短场景时长后旧触发时间仅提示不阻止保存，弹框不再提供触发时间', async () => {
     const pinia = createPinia()
@@ -1096,12 +1130,12 @@ describe('P2-1 场景管理页面', () => {
     await wrapper.get('#tab-links').trigger('click')
     await wrapper.get('[data-testid="edit-link-0"]').trigger('click')
     const editorDialog = wrapper.findComponent({ name: 'LinkEditorDialog' })
-    editorDialog.vm.$emit('apply', editorDialog.props('link'), { ...structuredClone(toRaw(editorDialog.props('demand')!)), informationType: '目标指令' })
+    editorDialog.vm.$emit('apply', editorDialog.props('link'))
     await nextTick()
     await wrapper.get('[data-testid="add-link"]').trigger('click')
     await nextTick()
     const linkDialog = wrapper.findComponent({ name: 'LinkEditorDialog' })
-    linkDialog.vm.$emit('apply', linkDialog.props('link'), linkDialog.props('demand'))
+    linkDialog.vm.$emit('apply', linkDialog.props('link'))
     await nextTick()
     const lastDelete = wrapper.findAllComponents({ name: 'ElPopconfirm' }).find(item => item.find(`[data-testid="delete-link-${scenario.draft!.config.links.length - 1}"]`).exists())!
     lastDelete.vm.$emit('confirm', new MouseEvent('click'))

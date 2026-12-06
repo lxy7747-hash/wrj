@@ -3,7 +3,7 @@ import { expect, it } from 'vitest'
 import { createTemplateScenario } from '../fixtures/template-scenario'
 import legacy50Nodes from '../fixtures/SCN-TYPICAL-20261113-50NODES.json'
 import type { ScenarioDraft } from '../../src/contracts/domain-models'
-import { createScenarioSnapshot, parseScenarioSnapshot } from '../../src/features/scenarios/scenario-snapshot'
+import { createScenarioSnapshot, parseScenarioSnapshot, previewLaserLinkImport } from '../../src/features/scenarios/scenario-snapshot'
 import { readDeviceParameters } from '../../src/features/scenarios/template-defaults'
 import { withScenarioBasicDefaults } from '../../src/features/scenarios/scenario-basic'
 const { mkdtemp, rm } = await import('node:fs/' + 'promises')
@@ -21,8 +21,14 @@ it('旧场景导入只跳过神通及依赖它的热链和业务，其他配置�
     if (!server.httpServer.listening) await once(server.httpServer, 'listening')
     const api = request(server.httpServer)
     const headers = { Origin: 'http://127.0.0.1:5173', 'X-Demo-Role': 'ADMIN' }
-    const imported = await api.post('/api/v1/scenarios/import').set(headers).send({ items: [legacy50Nodes] }).expect(200)
+    const keepId = 'laser_mission_uav_47_mission_uav_48'
+    const selected = (file: unknown) => previewLaserLinkImport(file)!.select(keepId)!.value
+    const direct = await api.post('/api/v1/scenarios/import').set(headers).send({ items: [legacy50Nodes] }).expect(422)
+    expect(direct.body.error.message).toContain('最多只能配置 1 条激光链路')
+    const imported = await api.post('/api/v1/scenarios/import').set(headers).send({ items: [selected(legacy50Nodes)] }).expect(200)
     let draft: ScenarioDraft = imported.body.data.drafts[0]
+    expect(draft.config.links.filter(link => link.type === 'LASER').map(link => link.id)).toEqual([keepId])
+    expect(legacy50Nodes.config.links.filter(link => link.type === 'LASER')).toHaveLength(46)
     expect(draft.config.platforms.filter(p => p.type === 'COMMUNICATION_SATELLITE').map(p => p.satelliteType)).toEqual(['TIANTONG'])
     expect(draft.config.linkSettings!.enabledSatellites).toEqual({ TIANTONG: true })
     const path = `/api/v1/scenarios/${draft.config.scenario.id}`
@@ -48,12 +54,12 @@ it('旧场景导入只跳过神通及依赖它的热链和业务，其他配置�
     })
     const file = { ...snapshot, config: { ...config, links: [...config.links, ...retiredLinks] } }
     for (const item of [file, file.config]) {
-      const migrated = await api.post('/api/v1/scenarios/import').set(headers).send({ items: [item] }).expect(200)
+      const migrated = await api.post('/api/v1/scenarios/import').set(headers).send({ items: [selected(item)] }).expect(200)
       draft = migrated.body.data.drafts[0]
       expect(draft.config).toEqual(baseline)
     }
     file.config.linkSettings.hotLinks.forward.push(['unrelated-missing-link'])
-    const bad = await api.post('/api/v1/scenarios/import').set(headers).send({ items: [file] }).expect(422)
+    const bad = await api.post('/api/v1/scenarios/import').set(headers).send({ items: [selected(file)] }).expect(422)
     expect(bad.body.error.message).toContain('unrelated-missing-link')
     expect((await api.get(path).set(headers).expect(200)).body.data).toEqual(draft)
     for (const enabled of [false, true]) {

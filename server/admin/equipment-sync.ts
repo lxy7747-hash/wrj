@@ -44,8 +44,8 @@ export function prepareEquipmentScenes(record: EquipmentParameter, references: E
     }
     Object.assign(link, prepared.link)
   }
-  for (const { after } of updates.values()) {
-    const validation = inspectScenarioConfig(after.config, 'write').result
+  for (const { before, after } of updates.values()) {
+    const validation = inspectScenarioConfig(after.config, 'write', before.config.links).result
     if (!validation.valid) {
       const issue = validation.errors[0]!
       return { ok: false, status: 422, code: 'VALIDATION_FAILED', fieldPath: `scenarios[${after.config.scenario.id}].${issue.fieldPath}`, message: `引用场景 ${after.config.scenario.id} 校验失败：${issue.message}` }

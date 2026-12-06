@@ -13,6 +13,7 @@ import { configuredScenarioOutput } from '../../src/config/app.config'
 import { createScenarioSnapshot } from '../../src/features/scenarios/scenario-snapshot'
 import { inspectScenarioConfig } from '../../src/features/scenarios/scenario-validation'
 import { createTemplateScenario } from '../fixtures/template-scenario'
+import legacy50Nodes from '../fixtures/SCN-TYPICAL-20261113-50NODES.json'
 
 const { ScenarioProjection } = await import('../../server/scenarios/' + 'projection.js')
 const { TemplateProjection } = await import('../../server/templates/' + 'projection.js')
@@ -500,9 +501,12 @@ async function setupImport(options: { warnings?: boolean; previewFailure?: boole
 }
 
 async function importFile(wrapper: VueWrapper, draft: ScenarioDraft, version = 1, schemaVersion = '1.0'): Promise<void> {
-  const input = wrapper.get<HTMLInputElement>('[data-testid="scene-import-file"]')
   const snapshot = createScenarioSnapshot(draft)
-  const payload = { ...snapshot, version, config: { ...snapshot.config, schemaVersion } }
+  await uploadJson(wrapper, { ...snapshot, version, config: { ...snapshot.config, schemaVersion } })
+}
+
+async function uploadJson(wrapper: VueWrapper, payload: unknown): Promise<void> {
+  const input = wrapper.get<HTMLInputElement>('[data-testid="scene-import-file"]')
   const bytes = new TextEncoder().encode(JSON.stringify(payload))
   const file = new File([bytes], 'scene.json', { type: 'application/json' })
   Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes.buffer })
@@ -510,6 +514,67 @@ async function importFile(wrapper: VueWrapper, draft: ScenarioDraft, version = 1
   await input.trigger('change')
   await flushPromises()
 }
+
+it('旧 JSON 先预览，取消不写入，明确选择后才保留指定链路并处理已提示的引用', async () => {
+  const { wrapper, scenes, paths, fetchSpy } = await setupImport({ previewFailure: true })
+  const file = structuredClone(legacy50Nodes)
+  const config = file.config
+  const lasers = config.links.filter(link => link.type === 'LASER')
+  const first = lasers[0]!
+  const keep = lasers.at(-1)!
+  const demand = { ...config.informationDemand[0]!, id: 'OLD-DEMAND', sourcePlatformId: first.sourcePlatformId,
+    destinationPlatformIds: [first.targetPlatformId], linkId: first.id }
+  config.informationDemand.push(demand)
+  const originalChains = structuredClone(config.linkSettings.hotLinks.forward)
+  const originalParams = [{ trafficTypes: ['kForwardSituation'], transFrequencyHz: 2 }]
+  config.linkSettings.hotLinks.forward.unshift([first.id])
+  Object.assign(config.linkSettings.hotLinks, { forwardParams: [{ trafficTypes: ['kForwardTarget'] }, ...originalParams] })
+  await uploadJson(wrapper, file)
+  expect(wrapper.text()).toContain('46 条激光链路')
+  expect(wrapper.get('[data-testid="laser-import-confirm"]').attributes('disabled')).toBeDefined()
+  expect(paths()).toEqual([])
+  await wrapper.get('[data-testid="laser-import-cancel"]').trigger('click')
+  expect(paths()).toEqual([])
+  expect(scenes.get(config.scenario.id).ok).toBe(false)
+
+  await uploadJson(wrapper, file)
+  wrapper.findComponent(ElSelect).vm.$emit('update:modelValue', keep.id)
+  await flushPromises()
+  expect(wrapper.text()).toContain('OLD-DEMAND')
+  expect(wrapper.text()).toContain(`前向热链 1（${first.id}）`)
+  expect(wrapper.get('[data-testid="laser-import-confirm"]').attributes('disabled')).toBeDefined()
+  await wrapper.get('[data-testid="laser-import-chains"] input').setValue(true)
+  await wrapper.get('[data-testid="laser-import-confirm"]').trigger('click')
+  await flushPromises()
+  const posts = fetchSpy.mock.calls.filter(([url]) => url.endsWith('/scenarios/import'))
+  expect(posts).toHaveLength(1)
+  const sent = JSON.parse(String(posts[0]![1]?.body)).items[0].config as ScenarioDraft['config']
+  expect(sent.links.filter(link => link.type === 'LASER')).toEqual([keep])
+  expect(sent.platforms.flatMap(p => p.linkIds)).not.toContain(first.id)
+  expect(sent.platforms.flatMap(p => p.linkIds)).toContain(keep.id)
+  expect(sent.linkSettings!.hotLinks!.forward).toEqual(originalChains)
+  expect(sent.linkSettings!.hotLinks!.forwardParams).toEqual(originalParams)
+  const { linkId: _removed, ...unbound } = demand
+  expect(sent.informationDemand.find(d => d.id === demand.id)).toEqual(unbound)
+  expect(scenes.get(config.scenario.id).data.config.links.filter((l: { type: string }) => l.type === 'LASER')).toEqual([keep])
+})
+
+it('旧版纯 JSON 与已有场景同号时先选链路，取消覆盖仍保留已存场景', async () => {
+  const { wrapper, scenes, paths } = await setupImport()
+  const original = scenes.get('SCN-001')
+  const config = structuredClone(legacy50Nodes.config)
+  config.scenario.id = 'SCN-001'
+  const overwrite = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValue('cancel')
+  await uploadJson(wrapper, config)
+  expect(overwrite).not.toHaveBeenCalled()
+  wrapper.findComponent(ElSelect).vm.$emit('update:modelValue', 'laser_mission_uav_47_mission_uav_48')
+  await flushPromises()
+  await wrapper.get('[data-testid="laser-import-confirm"]').trigger('click')
+  await flushPromises()
+  expect(overwrite).toHaveBeenCalledOnce()
+  expect(paths()).toEqual([])
+  expect(scenes.get('SCN-001')).toEqual(original)
+})
 
 it.each([{ version: 1, schemaVersion: '1.0' }, { version: 37, schemaVersion: '25.75' }])(
   'JSON 快照 $version / $schemaVersion 导入保存后写 TXT，刷新列表且不启动仿真', async ({ version, schemaVersion }) => {

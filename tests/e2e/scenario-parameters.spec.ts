@@ -26,7 +26,7 @@ async function choosePortSource(page: Page, port: string, label: RegExp): Promis
 
 async function confirmDeleteLink(page: Page, index: number): Promise<void> {
   await page.getByTestId(`delete-link-${index}`).click()
-  const confirmation = page.locator('.el-popconfirm').filter({ hasText: '确认删除该链路及其业务配置？' })
+  const confirmation = page.locator('.el-popconfirm').filter({ hasText: '确认删除该链路？' })
   await expect(confirmation).toBeVisible()
   await confirmation.getByRole('button', { name: '删除', exact: true }).click()
 }

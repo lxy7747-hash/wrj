@@ -5,7 +5,6 @@ import type {
   CapabilityState,
   ConfirmationContext,
   DeleteResult,
-  InformationDemand,
   Link,
   ScenarioConfig,
   ScenarioDraft,
@@ -17,7 +16,7 @@ import type {
   ValidationIssue,
   ValidationResult,
 } from '../contracts/domain-models'
-import { restoreRequiredMotionFields, dropRetiredScenarioFields, dropRetiredShentongPlatforms, dropRetiredUiExtensionFields, inspectScenarioConfig, inspectScenarioUiExtensions, parseJsonText } from '../features/scenarios/scenario-validation'
+import { restoreRequiredMotionFields, dropRetiredScenarioFields, dropRetiredShentongPlatforms, dropRetiredUiExtensionFields, inspectScenarioConfig, inspectScenarioUiExtensions, parseJsonText, type SavedLinkEndpoints } from '../features/scenarios/scenario-validation'
 import { parseScenarioSnapshot } from '../features/scenarios/scenario-snapshot'
 import { createEmptyScenarioDraft, withScenarioBasicDefaults } from '../features/scenarios/scenario-basic'
 import { configuredScenarioOutput } from '../config/app.config.js'
@@ -235,6 +234,7 @@ function readDeleteResult(payload: unknown): DeleteResult | undefined {
 export const useScenarioStore = defineStore('scenario', {
   state: () => ({
     draft: null as ScenarioDraft | null,
+    savedLaserLinks: [] as SavedLinkEndpoints[],
     currentScenarioId: null as ScenarioId | null,
     panelState: 'EMPTY' as CapabilityState,
     dirty: false,
@@ -266,7 +266,17 @@ export const useScenarioStore = defineStore('scenario', {
     parameterCatalogEpoch: 0,
   }),
 
+  getters: {
+    hasMultipleLaserLinks: state => (state.draft?.config.links.filter(link => link.type === 'LASER').length ?? 0) > 1,
+  },
+
   actions: {
+    acceptSavedDraft(saved: ScenarioDraft, draft = saved): void {
+      // 单独留存上一次保存的端点；不能用正在编辑的链路给自身授权。
+      this.savedLaserLinks = saved.config.links.filter(link => link.type === 'LASER')
+        .map(({ type, id, sourcePlatformId, targetPlatformId, relayPlatformId }) => ({ type, id, sourcePlatformId, targetPlatformId, relayPlatformId }))
+      this.draft = draft
+    },
     clearParameterCatalog(): void {
       this.parameterCatalogEpoch += 1
       parameterRequests.get(this)?.abort()
@@ -485,6 +495,7 @@ export const useScenarioStore = defineStore('scenario', {
       // 加载失败仍保留目标身份，不依赖即将清空的草稿。
       this.currentScenarioId = scenarioId
       this.draft = null
+      this.savedLaserLinks = []
       this.dirty = false
       this.lastConfirmation = null
       this.clearScriptPreview()
@@ -514,7 +525,7 @@ export const useScenarioStore = defineStore('scenario', {
         const draft = readScenarioDraft(payload)
         if (draft === undefined || draft.config.scenario.id !== scenarioId) throw new InvalidScenarioResponseError()
 
-        this.draft = draft
+        this.acceptSavedDraft(draft)
         this.currentScenarioId = draft.config.scenario.id
         this.dirty = false
         this.validation = { valid: true, errors: [], warnings: [] }
@@ -568,7 +579,7 @@ export const useScenarioStore = defineStore('scenario', {
         || !useAuthStore().authorize('SCENARIO_DRAFT_WRITE').allowed) {
         return [{ severity: 'ERROR', code: 'LOCAL_IMPORT_STALE', message: '草稿、权限或锁状态已变化，请重新打开导入预览。', fieldPath: 'scenario' }]
       }
-      const result = buildLocalSceneImport(toRaw(this.draft.config), input)
+      const result = buildLocalSceneImport(toRaw(this.draft.config), input, this.savedLaserLinks)
       if (!result.config) return result.errors
       this.draft.config = result.config
       this.markDirty()
@@ -629,7 +640,7 @@ export const useScenarioStore = defineStore('scenario', {
       }
 
       this.panelState = 'VALIDATING'
-      this.validation = inspectScenarioConfig(this.draft.config, 'write').result
+      this.validation = inspectScenarioConfig(this.draft.config, 'write', this.savedLaserLinks).result
       // 新草稿尚无服务端资源，使用同一规则本地预检；首次 POST 仍由服务端再次严格校验。
       if (this.draft.revision === 0) {
         const valid = this.validation.valid
@@ -702,7 +713,7 @@ export const useScenarioStore = defineStore('scenario', {
       }
 
       this.panelState = 'VALIDATING'
-      const inspection = inspectScenarioConfig(this.draft.config, 'write')
+      const inspection = inspectScenarioConfig(this.draft.config, 'write', this.savedLaserLinks)
       this.validation = inspection.result
       if (!inspection.result.valid || inspection.jammers === undefined) {
         const issue = inspection.result.errors[0]
@@ -745,7 +756,7 @@ export const useScenarioStore = defineStore('scenario', {
         const draft = readScenarioDraft(payload)
         if (draft === undefined || draft.config.scenario.id !== scenarioId) throw new InvalidScenarioResponseError()
 
-        this.draft = draft
+        this.acceptSavedDraft(draft)
         this.currentScenarioId = draft.config.scenario.id
         this.dirty = false
         this.validation = { valid: true, errors: [], warnings: [] }
@@ -761,8 +772,8 @@ export const useScenarioStore = defineStore('scenario', {
       }
     },
 
-    /** 只提交当前链路、关联业务和参数来源；其余本地草稿不随本次保存发送。 */
-    async saveLink(link: Link, demand: InformationDemand, previousLinkId = link.id, signal?: AbortSignal): Promise<boolean> {
+    /** 只提交当前链路和参数来源；其余本地草稿不随本次保存发送。 */
+    async saveLink(link: Link, previousLinkId = link.id, signal?: AbortSignal): Promise<boolean> {
       if (['LOADING', 'VALIDATING', 'EXECUTING'].includes(this.panelState)) return false
       const auth = useAuthStore()
       if (!auth.authorize('SCENARIO_DRAFT_WRITE').allowed) {
@@ -790,7 +801,6 @@ export const useScenarioStore = defineStore('scenario', {
       this.panelState = 'EXECUTING'
       try {
         const editedLink = copyScenarioEdit(link)
-        const editedDemand = copyScenarioEdit(demand)
         if (!current()) return false
         const response = await apiFetch(url, { signal, headers: { 'X-Demo-Role': auth.role } })
         if (!current()) return false
@@ -806,8 +816,8 @@ export const useScenarioStore = defineStore('scenario', {
           .some(platformId => platformId && !baseline.config.platforms.some(platform => platform.id === platformId))) {
           throw new Error('链路包含尚未保存的新节点，请先保存节点所在场景。')
         }
-        applyLinkEdit(baseline.config, editedLink, editedDemand, previousLinkId)
-        const inspection = inspectScenarioConfig(baseline.config, 'write')
+        applyLinkEdit(baseline.config, editedLink, previousLinkId)
+        const inspection = inspectScenarioConfig(baseline.config, 'write', baselineData.config.links)
         if (!inspection.result.valid) throw new Error(inspection.result.errors[0]?.message ?? '链路配置校验失败。')
         const savedResponse = await apiFetch(url, {
           method: 'PUT', signal, headers: { 'Content-Type': 'application/json', 'X-Demo-Role': auth.role },
@@ -819,21 +829,20 @@ export const useScenarioStore = defineStore('scenario', {
         if (!savedResponse.ok) throw readApiFailure(savedPayload) ?? new InvalidScenarioResponseError()
         const saved = readScenarioDraft(savedPayload)
         const savedLink = saved?.config.links.find(item => item.id === editedLink.id)
-        const savedDemand = saved?.config.informationDemand.find(item => item.id === editedDemand.id)
-        if (!saved || saved.config.scenario.id !== id || saved.revision !== baseline.revision + 1 || !savedLink || !savedDemand) {
+        if (!saved || saved.config.scenario.id !== id || saved.revision !== baseline.revision + 1 || !savedLink) {
           throw new InvalidScenarioResponseError()
         }
         const merged = copyScenarioEdit(local)
-        applyLinkEdit(merged.config, savedLink, savedDemand, previousLinkId)
+        applyLinkEdit(merged.config, savedLink, previousLinkId)
         merged.revision = saved.revision
         merged.locked = saved.locked
-        this.draft = merged
+        this.acceptSavedDraft(saved, merged)
         this.dirty = JSON.stringify(merged.config) !== JSON.stringify(saved.config)
           || JSON.stringify(merged.uiExtensions) !== JSON.stringify(saved.uiExtensions)
         this.validation = { valid: true, errors: [], warnings: [] }
         this.panelState = 'SUCCESS'
         this.resultCode = 'SUCCESS'
-        this.resultMessage = '链路、关联业务及参数引用已保存。'
+        this.resultMessage = '链路及参数引用已保存。'
         this.clearScriptPreview()
         return true
       } catch (error) {
@@ -1085,7 +1094,7 @@ export const useScenarioStore = defineStore('scenario', {
         if (!response.ok) throw readApiFailure(payload) ?? new InvalidScenarioResponseError()
         const draft = readScenarioDraft(payload)
         if (draft === undefined) throw new InvalidScenarioResponseError()
-        this.draft = draft
+        this.acceptSavedDraft(draft)
         this.currentScenarioId = draft.config.scenario.id
         this.dirty = false
         this.validation = { valid: true, errors: [], warnings: [] }
@@ -1231,8 +1240,8 @@ export const useScenarioStore = defineStore('scenario', {
         if (!response.ok) throw readApiFailure(payload) ?? new InvalidScenarioResponseError()
         const result = readScenarioImportResult(payload)
         if (result === undefined || result.imported !== 1 || result.rejected !== 0 || result.drafts.length !== 1) throw new InvalidScenarioResponseError()
-        this.draft = result.drafts[0]
-        this.currentScenarioId = this.draft.config.scenario.id
+        this.acceptSavedDraft(result.drafts[0])
+        this.currentScenarioId = result.drafts[0].config.scenario.id
         this.dirty = false
         this.validation = { valid: true, errors: [], warnings: [] }
         this.panelState = 'SUCCESS'
@@ -1283,7 +1292,7 @@ export const useScenarioStore = defineStore('scenario', {
         if (!response.ok) throw readApiFailure(payload) ?? new InvalidScenarioResponseError()
         const draft = readScenarioDraft(payload)
         if (draft === undefined) throw new InvalidScenarioResponseError()
-        this.draft = draft
+        this.acceptSavedDraft(draft)
         this.dirty = false
         this.validation = { valid: true, errors: [], warnings: [] }
         this.panelState = 'SUCCESS'
@@ -1309,6 +1318,12 @@ export const useScenarioStore = defineStore('scenario', {
         return false
       }
       const scriptEpoch = ++this.scriptEpoch
+      if (this.hasMultipleLaserLinks) {
+        this.scriptState = 'ERROR'
+        this.scriptResultCode = 'VALIDATION_FAILED'
+        this.scriptResultMessage = '生成脚本前请将激光链路减少至最多一条。'
+        return false
+      }
       const valid = await this.validateScenario()
       if (scriptEpoch !== this.scriptEpoch) return false
       if (!valid) {
@@ -1425,6 +1440,7 @@ export const useScenarioStore = defineStore('scenario', {
       this.scriptEpoch += 1
       this.invalidateLocalFileImport()
       this.draft = null
+      this.savedLaserLinks = []
       this.panelState = 'EMPTY'
       this.dirty = false
       this.validation = { valid: true, errors: [], warnings: [] }

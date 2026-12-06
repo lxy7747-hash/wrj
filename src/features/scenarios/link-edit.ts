@@ -1,4 +1,4 @@
-import type { InformationDemand, Link, ScenarioConfig } from '../../contracts/domain-models'
+import type { Link, ScenarioConfig } from '../../contracts/domain-models'
 import { toRaw } from 'vue'
 import { deriveCommPortsFromLinks } from './template-defaults'
 
@@ -21,18 +21,29 @@ export function synchronizePlatformLinkIds(config: ScenarioConfig, linkId: strin
   }
 }
 
+/** 保留旧业务内容；链路被删除或更换端点、方向时只解除失效的引用。 */
+export function updateLegacyLinkReferences(config: ScenarioConfig, previousId: string, replacementId?: string): void {
+  for (const demand of config.informationDemand) {
+    if (demand.linkId !== previousId) continue
+    if (replacementId === undefined) delete demand.linkId
+    else demand.linkId = replacementId
+  }
+}
+
 /** 同一链路编辑用于服务端候选和本地合并，避免覆盖其他草稿内容。 */
-export function applyLinkEdit(config: ScenarioConfig, link: Link, demand: InformationDemand, previousLinkId = link.id): void {
+export function applyLinkEdit(config: ScenarioConfig, link: Link, previousLinkId = link.id): void {
   const index = config.links.findIndex(item => item.id === previousLinkId)
-  if (index < 0) config.links.push(structuredClone(link))
-  else config.links[index] = structuredClone(link)
-  const demandIndex = config.informationDemand.findIndex(item => item.id === demand.id)
-  const previous = config.informationDemand[demandIndex]
-  if (previous?.linkId && previous.linkId !== previousLinkId && previous.linkId !== link.id) throw new Error('该业务已关联其他链路。')
-  const edited = { ...structuredClone(demand), linkId: link.id, sourcePlatformId: link.sourcePlatformId,
-    destinationPlatformIds: [link.targetPlatformId], direction: link.direction }
-  if (demandIndex < 0) config.informationDemand.push(edited)
-  else config.informationDemand[demandIndex] = edited
+  const previous = config.links[index]
+  if (previous) {
+    if (previous.sourcePlatformId !== link.sourcePlatformId || previous.targetPlatformId !== link.targetPlatformId || previous.direction !== link.direction) {
+      updateLegacyLinkReferences(config, previousLinkId)
+    } else if (previousLinkId !== link.id) {
+      updateLegacyLinkReferences(config, previousLinkId, link.id)
+    }
+    config.links[index] = structuredClone(link)
+  } else {
+    config.links.push(structuredClone(link))
+  }
   if (previousLinkId !== link.id) synchronizePlatformLinkIds(config, previousLinkId)
   synchronizePlatformLinkIds(config, link.id)
   if (config.deviceParameters?.commPorts !== undefined) {

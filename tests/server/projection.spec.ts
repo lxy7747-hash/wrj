@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest'
+import { configuredScenarioOutput } from '../../src/config/app.config.js'
 import type {
   DeterministicFixtureSet,
   ResetResult,
@@ -266,7 +267,7 @@ describe('fixture projection', () => {
     expect(scenario.get('SCN-001')).toMatchObject({
       ok: true,
       data: {
-        config: { sensors: [{ detectionRange: changed.config.sensors[0]!.detectionRange }], output: { directory: 'output', writeInterval: 5, linkQualityEnabled: false, linkSwitchEnabled: false }, informationDemand: [{ maxLatencyMs: changed.config.informationDemand[0]!.maxLatencyMs }] },
+        config: { sensors: [{ detectionRange: changed.config.sensors[0]!.detectionRange }], output: configuredScenarioOutput(changed.config.scenario.timeStep), informationDemand: [{ maxLatencyMs: changed.config.informationDemand[0]!.maxLatencyMs }] },
         uiExtensions: { sensors: [{ probability: 0.8 }] },
       },
     })
@@ -274,7 +275,7 @@ describe('fixture projection', () => {
     const invalidDemand = structuredClone(changed)
     invalidDemand.config.informationDemand = []
     expect(scenario.save('SCN-001', { config: invalidDemand.config, uiExtensions: invalidDemand.uiExtensions, expectedRevision: current.data.revision + 1 }))
-      .toMatchObject({ ok: false, fieldPath: 'informationDemand' })
+      .toMatchObject({ ok: false, fieldPath: 'linkSettings.hotLinks' })
 
     const changedExtensions = structuredClone(changed)
     changedExtensions.uiExtensions.sensors.push({
@@ -289,6 +290,25 @@ describe('fixture projection', () => {
       uiExtensions: changedExtensions.uiExtensions,
       expectedRevision: current.data.revision + 1,
     })).toMatchObject({ ok: false, fieldPath: 'uiExtensions.sensors' })
+  })
+
+  it.each(['forward', 'reverse'] as const)('仅有 %s 热链业务即可保存并重载，历史业务列表保持为空', direction => {
+    const scenario = new ScenarioProjection()
+    const { data } = scenario.get('SCN-001') as { ok: true; data: ScenarioDraft }
+    const config = structuredClone(data.config)
+    Object.assign(config.jammers[0]!, { defaultPower: 1, bandwidth: 200 })
+    config.informationDemand = []
+    const forward = direction === 'forward'
+    const hotLinks = {
+      forward: forward ? [['L-MW-01']] : [],
+      reverse: forward ? [] : [['L-DL-03']],
+      ...(forward
+        ? { forwardParams: [{ traffics: [{ trafficType: 'kForwardTarget' as const, dataVolumeBits: 512, transFrequencyHz: 2 }] }] }
+        : { reverseParams: [{ trafficTypes: ['kReturnReconStatus' as const] }] }),
+    }
+    config.linkSettings = { enabledSatellites: { TIANTONG: false }, switchCooldownS: 5, hotLinks }
+    expect(scenario.save('SCN-001', { config, uiExtensions: data.uiExtensions, expectedRevision: data.revision })).toMatchObject({ ok: true })
+    expect(scenario.get('SCN-001')).toMatchObject({ data: { config: { informationDemand: [], linkSettings: { hotLinks } } } })
   })
 
   it('模板投影关闭校验更新请求并拒绝删除未知模板', () => {

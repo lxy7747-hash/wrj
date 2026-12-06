@@ -90,6 +90,48 @@ afterEach(async () => {
 })
 
 describe('SQLite 场景开发持久化', () => {
+  it('已有多条激光链路按已存修订保存和减少，新建、替换端点及脚本预览仍受限', async () => {
+    const path = await databasePath()
+    const old = draft()
+    const original = old.config.links.find(link => link.type === 'LASER')!
+    const extra = { ...original, id: 'L-HISTORIC', enabled: false, sourcePlatformId: original.targetPlatformId, targetPlatformId: original.sourcePlatformId }
+    old.config.links.push(extra)
+    for (const p of old.config.platforms.filter(p => p.linkIds.includes(original.id))) p.linkIds.push(extra.id)
+    const seed = new ScenarioSqliteStorage(path)
+    try { expect(seed.save(old, undefined)).toBe(true) } finally { seed.close() }
+
+    const { api, storage } = await start(path)
+    const loaded: ScenarioDraft = (await api.get(endpoint).set(headers).expect(200)).body.data
+    loaded.config.scenario.name = '历史场景改名'
+    loaded.config.links.reverse()
+    expect((await api.post(endpoint + '/validate').set(headers).send({ config: loaded.config }).expect(200)).body.data.valid).toBe(true)
+    const saved: ScenarioDraft = (await api.put(endpoint).set(headers).send(update(loaded, loaded.revision)).expect(200)).body.data
+    expect(saved.config.links).toEqual(loaded.config.links)
+    expect(storage.load().config.scenario.name).toBe('历史场景改名')
+    const preview = await api.post('/api/v1/scripts/preview').set(headers).send({ scenarioId: old.config.scenario.id }).expect(422)
+    expect(preview.body.error.message).toContain('最多只能配置 1 条激光链路')
+    const copy = structuredClone(saved)
+    copy.config.scenario.id = 'SCN-NEW-LASERS'
+    const created = await api.post('/api/v1/scenarios').set(headers).send(update(copy)).expect(422)
+    expect(created.body.error.message).toContain('最多只能配置 1 条激光链路')
+
+    const otherLinks = saved.config.links.filter(link => link.type !== 'LASER')
+    const changedEndpoint = { ...extra, sourcePlatformId: original.sourcePlatformId, targetPlatformId: original.targetPlatformId }
+    for (const lasers of [[original, extra, { ...extra, id: 'NEW' }], [original, { ...extra, id: 'NEW' }], [original, changedEndpoint], [changedEndpoint]]) {
+      const config = { ...saved.config, links: [...otherLinks, ...lasers] }
+      const rejected = await api.put(endpoint).set(headers).send({ ...update(saved, saved.revision), config }).expect(422)
+      expect(rejected.body.error.message).toContain('不能新增或更换端点')
+      expect(storage.load()).toEqual(saved)
+    }
+    const reduced = { ...saved.config, links: [...otherLinks, extra] }
+    const kept: ScenarioDraft = (await api.put(endpoint).set(headers).send({ ...update(saved, saved.revision), config: reduced }).expect(200)).body.data
+    expect(kept.config.links.filter(link => link.type === 'LASER')).toEqual([extra])
+    const addedBack = await api.put(endpoint).set(headers).send(update(saved, kept.revision)).expect(422)
+    expect(addedBack.body.error.message).toContain('最多只能配置 1 条激光链路')
+    const single = { ...kept.config, links: [...otherLinks, changedEndpoint] }
+    await api.put(endpoint).set(headers).send({ ...update(kept, kept.revision), config: single }).expect(200)
+  })
+
   it('大气开关关闭、重新开启后可保存回读，保留所选模型及衰减率', async () => {
     const { api } = await start(await databasePath())
     const value = draft()

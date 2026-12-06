@@ -916,6 +916,7 @@ defineExpose({ revealField })
         </summary>
         <div v-if="expanded.hotLinks" class="link-settings__disclosure-body link-settings__hot-body">
         <p class="link-settings__empty">每张卡片对应一条独立热链（按起止平台区分）；上方拼接链路路径，下方配置该热链的业务参数。</p>
+        <p v-if="fieldMessage?.('hotLinks')" class="link-settings__error" data-testid="hot-link-root-error">{{ fieldMessage('hotLinks') }}</p>
         <section
           v-for="group in hotDirections"
           :key="group.key"
